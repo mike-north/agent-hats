@@ -1,0 +1,12 @@
+{
+  "types": {
+    "general-purpose": {},
+    "Explore": {},
+    "Plan": {},
+    "statusline-setup": {},
+    "claude": {},
+    "default": {},
+    "explorer": {},
+    "worker": {}
+  }
+}

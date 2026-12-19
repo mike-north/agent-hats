@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "compiler": {
+    "name": "agent-hats",
+    "version": "0.0.0"
+  },
+  "profile": "pm",
+  "inputsHash": "65f5390806e65ed046a3505a8831347acdba00bd4fc4b084764143449f899f3c",
+  "inputs": {
+    "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
+    "layers": [
+      {
+        "kind": "hat",
+        "name": "baseline",
+        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+      },
+      {
+        "kind": "hat",
+        "name": "avoid-coding",
+        "hash": "1f160a607724f5425fb21b561b115eb22dd2092c9aab8631f608fd691d58d961"
+      },
+      {
+        "kind": "hat",
+        "name": "product-manager",
+        "hash": "314fe32c2ba1ffdfa447721b00ab81062d9682c7e6d5bcb19fb9fb6993ac1983"
+      },
+      {
+        "kind": "profile",
+        "name": "pm",
+        "hash": "b243c4aa3bbae8bc6b2bcc0cafc6873f6f3ded48fd6189bb83f50195974f6108"
+      }
+    ],
+    "marketplaces": {}
+  },
+  "effectiveBand": [
+    {
+      "model": "claude-sonnet-5-5",
+      "effort": "medium"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "medium"
+    }
+  ],
+  "hosts": {
+    "claude-code": {
+      "status": "built",
+      "root": ".claude",
+      "model": {
+        "model": "claude-sonnet-5-5",
+        "effort": "medium"
+      },
+      "files": [
+        ".claude/CLAUDE.md",
+        ".claude/output-styles/agent-hats-pm.md",
+        ".claude/settings.json"
+      ],
+      "launch": {}
+    },
+    "codex": {
+      "status": "built",
+      "root": ".codex",
+      "model": {
+        "model": "gpt-6.1-sol",
+        "effort": "medium"
+      },
+      "files": [
+        ".codex/AGENTS.md",
+        ".codex/config.toml",
+        ".codex/rules/agent-hats.rules"
+      ],
+      "launch": {}
+    }
+  },
+  "permissionSources": {
+    "claude-code": [
+      {
+        "list": "allow",
+        "rule": "WebFetch(domain:linear.app)",
+        "layer": "product-manager"
+      },
+      {
+        "list": "ask",
+        "rule": "Edit",
+        "layer": "avoid-coding"
+      },
+      {
+        "list": "ask",
+        "rule": "Write",
+        "layer": "avoid-coding"
+      },
+      {
+        "list": "deny",
+        "rule": "Read(./.env)",
+        "layer": "baseline"
+      },
+      {
+        "list": "deny",
+        "rule": "Read(./secrets/**)",
+        "layer": "baseline"
+      }
+    ],
+    "codex": [
+      {
+        "layer": "baseline",
+        "lines": 1
+      }
+    ]
+  },
+  "findings": [
+    {
+      "severity": "soft",
+      "code": "model-set-in-settings",
+      "message": "profile pm sets model in its codex settings; the profile's model band decides it, so that value is replaced.",
+      "host": "codex",
+      "layer": "pm",
+      "path": "model"
+    }
+  ]
+}

@@ -1,0 +1,354 @@
+/**
+ * `hats run <profile> --host claude|codex` and `hats resume`.
+ *
+ * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
+ * missing host build) -> links for login and bookkeeping -> trust sync in -> start the host with
+ * its root env var -> on exit: restore links a host replaced, write trust grants back, record the
+ * session for resume.
+ */
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, realpath } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { BuildContributor, BuildJson, HostBuildStatus, HostId } from '../types.ts';
+import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
+import { build } from '../core/build.ts';
+import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
+import { checkFreshness, readBuildJson } from '../core/freshness.ts';
+import { claudeGlobalConfigPath, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
+import { discoverCodexSession } from './codex-sessions.ts';
+import {
+  type BookkeepingPolicy,
+  bookkeepingEnv,
+  bookkeepingLinks,
+  CODEX_BYPASS_HOOK_TRUST_FLAG,
+  claudeArgsChooseSession,
+  HOST_LABEL,
+  hostBinary,
+  SCRUBBED_ENV,
+} from './hosts.ts';
+import { describeLinkOutcomes, ensureLinks, type LinkOutcome, type LinkSpec } from './links.ts';
+import { LOGIN_ENV, type LoginPlan, pickLoginStrategy } from './login.ts';
+import {
+  type Env,
+  HOST_ENV,
+  PROFILE_ENV,
+  REAL_CLAUDE_DIR_ENV,
+  REAL_CODEX_HOME_ENV,
+  type RealHomes,
+  resolveOutDir,
+  resolveRealHomes,
+  SESSION_ENV,
+  stateDir as defaultStateDir,
+} from './paths.ts';
+import { saveSession, type SessionRecord } from './state.ts';
+import { startLaunchTrustWatcher } from '../watch/index.ts';
+
+/** Exit code when the profile has no build for the requested host. */
+export const EXIT_NO_BUILD = 3;
+
+export class MissingBuildError extends Error {
+  readonly exitCode = EXIT_NO_BUILD;
+}
+
+export type SpawnHost = (command: string, args: readonly string[], options: { env: Record<string, string>; cwd: string }) => Promise<number | null>;
+
+export interface RunOptions {
+  profile: string;
+  host: HostId;
+  /** Hats repo (default: cwd). */
+  repoDir: string;
+  /** Output folder; see resolveOutDir. */
+  out?: string;
+  /** Harness catalog file. */
+  catalog?: string;
+  /** Args after `--`, passed to the host as given. */
+  args?: readonly string[];
+  /** Folder the session runs in (default: process.cwd()). */
+  cwd?: string;
+  env?: Env;
+  /** Login strategy name; default from AGENT_HATS_LOGIN_CLAUDE / _CODEX, then per-root. */
+  login?: string;
+  /** 'none' links nothing from the real home (isolated / blind-subject launches). */
+  bookkeeping?: BookkeepingPolicy;
+  /** Trust sync in at launch and write-back at exit (default true). */
+  syncTrust?: boolean;
+  /** Watch trust while the session runs (default true when trust syncs; src/watch/). */
+  watchTrust?: boolean;
+  /** 'auto' rebuilds a stale profile; 'never' uses build.json as it is. */
+  rebuild?: 'auto' | 'never';
+  /** Freshness check without marketplace lookups (they count as unverified, not stale). */
+  offline?: boolean;
+  /** Codex only, opt-in: pass --dangerously-bypass-hook-trust. */
+  codexBypassHookTrust?: boolean;
+  /** Set by `hats resume`. */
+  resume?: { hostSessionId: string | undefined; from: SessionRecord };
+  /** Contributors for a rebuild (default: the CLI's defaultContributors()). */
+  contributors?: readonly BuildContributor[];
+  /** Test seams. */
+  spawnHost?: SpawnHost;
+  stateDir?: string;
+  platform?: NodeJS.Platform;
+  log?: (line: string) => void;
+  now?: () => Date;
+}
+
+export interface PreparedLaunch {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string;
+  root: string;
+  real: RealHomes;
+  login: LoginPlan;
+  links: LinkSpec[];
+  linkOutcomes: LinkOutcome[];
+  record: SessionRecord;
+  syncTrust: boolean;
+  notes: string[];
+  build: BuildJson;
+}
+
+function missingBuildMessage(profile: string, host: HostId, build: BuildJson | undefined, outDir: string): string {
+  if (!build) return `Profile "${profile}" has no build in ${outDir}. Run \`hats build ${profile}\` and check its findings.`;
+  const status = build.hosts[host];
+  const others = (Object.keys(build.hosts) as HostId[]).filter((h) => h !== host && build.hosts[h].status === 'built');
+  const reason = status && status.status === 'skipped' ? `${status.detail} (${status.reason})` : 'no record for this host';
+  const tail = others.length ? ` It is built for ${others.map((h) => HOST_LABEL[h]).join(', ')}.` : '';
+  return `Profile "${profile}" has no ${HOST_LABEL[host]} build: ${reason}.${tail}`;
+}
+
+export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
+  const profileOut = join(outDir, options.profile);
+  if (options.rebuild === 'never') return readBuildJson(profileOut);
+  const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
+  let fresh: boolean;
+  let reasons: string[] = [];
+  try {
+    const check = await checkFreshness({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, offline: options.offline });
+    fresh = check.fresh;
+    reasons = check.reasons ?? [];
+  } catch (error) {
+    const existing = await readBuildJson(profileOut);
+    if (!existing) throw error;
+    log(`hats: couldn't check whether "${options.profile}" is up to date (${(error as Error).message}); using the existing build.`);
+    return existing;
+  }
+  if (fresh) return readBuildJson(profileOut);
+  log(`hats: "${options.profile}" changed since its last build; rebuilding.`);
+  for (const reason of reasons) log(`hats:   ${reason}`);
+  const contributors = options.contributors ?? (await (await import('../contributors.ts')).defaultContributors());
+  const result = await build({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, contributors });
+  for (const f of result.build.findings) {
+    if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
+  }
+  return result.build;
+}
+
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string) {
+  const user = [...(options.args ?? [])];
+  const launchArgs = [...(status.launch.args ?? [])];
+  let hostSessionId: string | undefined;
+  let source: SessionRecord['hostSessionIdSource'] = 'unknown';
+  const args: string[] = [];
+  if (options.host === 'claude-code') {
+    for (const dir of status.launch.pluginDirs ?? []) args.push('--plugin-dir', resolve(profileOut, dir));
+    args.push(...launchArgs);
+    if (options.resume) {
+      hostSessionId = options.resume.hostSessionId;
+      if (hostSessionId) args.push('--resume', hostSessionId);
+      else args.push('--continue');
+      source = hostSessionId ? 'assigned' : 'unknown';
+    } else if (!claudeArgsChooseSession(user)) {
+      hostSessionId = sessionId;
+      source = 'assigned';
+      args.push('--session-id', sessionId);
+    }
+  } else {
+    args.push(...launchArgs);
+    if (options.codexBypassHookTrust) args.push(CODEX_BYPASS_HOOK_TRUST_FLAG);
+    if (options.resume) {
+      hostSessionId = options.resume.hostSessionId;
+      args.push('resume', ...(hostSessionId ? [hostSessionId] : ['--last']));
+      source = hostSessionId ? 'assigned' : 'unknown';
+    }
+  }
+  args.push(...user);
+  return { args, hostSessionId, source };
+}
+
+/** Everything up to starting the host. Writes links, synced files and nothing else. */
+export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch> {
+  const env: Env = options.env ?? process.env;
+  const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const now = options.now ?? (() => new Date());
+  if (options.codexBypassHookTrust && options.host !== 'codex') throw new Error('--codex-bypass-hook-trust applies to --host codex only.');
+
+  const repoDir = resolve(options.repoDir);
+  const outDir = resolveOutDir({ out: options.out, repoDir, env });
+  const buildJson = await freshBuild({ ...options, repoDir }, outDir, log);
+  const status = buildJson?.hosts?.[options.host];
+  if (!buildJson || !status || status.status !== 'built') {
+    throw new MissingBuildError(missingBuildMessage(options.profile, options.host, buildJson, outDir));
+  }
+
+  const profileOut = join(outDir, options.profile);
+  const rootPath = join(profileOut, HOST_ROOT_DIR[options.host]);
+  await mkdir(rootPath, { recursive: true });
+  // The same real path every time: Claude keys its Keychain entry to the config folder.
+  const root = await realpath(rootPath);
+  const real = await resolveRealHomes(env);
+  const state = options.stateDir ?? defaultStateDir(env, real.home);
+  const policy: BookkeepingPolicy = options.bookkeeping ?? 'link';
+  const syncTrust = options.syncTrust ?? policy === 'link';
+
+  const strategy = pickLoginStrategy(options.host, options.login ?? env[LOGIN_ENV[options.host]]);
+  const login = strategy.plan({ host: options.host, profile: options.profile, real, stateDir: state, platform: options.platform ?? process.platform });
+  const links = [...login.links, ...(policy === 'link' ? bookkeepingLinks(options.host, real) : [])];
+  const linkOutcomes = await ensureLinks(root, links, 'launch');
+  const notes = [...login.notes, ...describeLinkOutcomes(linkOutcomes)];
+
+  if (syncTrust) {
+    if (options.host === 'claude-code') {
+      const realFile = await claudeGlobalConfigPath(real.claudeDirIsDefault ? undefined : real.claudeDir, real.home);
+      await syncClaudeJsonIn({ realFile, profileFile: join(root, '.claude.json') });
+    } else {
+      const result = await carryCodexTrustIn({ realConfig: join(real.codexHome, 'config.toml'), profileConfig: join(root, 'config.toml') });
+      for (const r of result.refused) notes.push(`couldn't carry trust for ${r.path} into the profile: ${r.reason}`);
+    }
+  }
+
+  const id = randomUUID();
+  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id);
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
+  Object.assign(childEnv, status.launch.env ?? {}, bookkeepingEnv(options.host, real, policy));
+  childEnv[HOST_ROOT_ENV[options.host]] = root;
+  childEnv[PROFILE_ENV] = options.profile;
+  childEnv[HOST_ENV] = options.host;
+  childEnv[SESSION_ENV] = id;
+  childEnv[REAL_CLAUDE_DIR_ENV] = real.claudeDir;
+  childEnv[REAL_CODEX_HOME_ENV] = real.codexHome;
+
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const record: SessionRecord = {
+    schema: 1,
+    id,
+    profile: options.profile,
+    host: options.host,
+    cwd,
+    repoDir,
+    outDir,
+    startedAt: now().toISOString(),
+    ...(hostSessionId ? { hostSessionId } : {}),
+    hostSessionIdSource: source,
+    args: [...(options.args ?? [])],
+    login: login.strategy,
+    bookkeeping: policy,
+  };
+  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, syncTrust, notes, build: buildJson };
+}
+
+export interface FinishResult {
+  record: SessionRecord;
+  notes: string[];
+  trustWrittenBack: string[];
+}
+
+/** After the host exits: restore links, write trust back, record the session. */
+export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | null, options: Pick<RunOptions, 'stateDir' | 'env' | 'now'> = {}): Promise<FinishResult> {
+  const env: Env = options.env ?? process.env;
+  const now = options.now ?? (() => new Date());
+  const notes: string[] = [];
+  const outcomes = await ensureLinks(prepared.root, prepared.links, 'exit');
+  notes.push(...describeLinkOutcomes(outcomes));
+
+  let trustWrittenBack: string[] = [];
+  if (prepared.syncTrust) {
+    if (prepared.record.host === 'claude-code') {
+      const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
+      trustWrittenBack = await writeBackClaudeTrust({ realFile, profileFile: join(prepared.root, '.claude.json') });
+    } else {
+      const result = await writeBackCodexTrust({ realConfig: join(prepared.real.codexHome, 'config.toml'), profileConfig: join(prepared.root, 'config.toml') });
+      trustWrittenBack = result.changed;
+      for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
+    }
+  }
+
+  const endedAt = now();
+  const record: SessionRecord = { ...prepared.record, endedAt: endedAt.toISOString(), exitCode };
+  if (record.host === 'codex' && !record.hostSessionId) {
+    const match = await discoverCodexSession({
+      sessionsDir: join(prepared.root, 'sessions'),
+      cwd: record.cwd,
+      startedAt: new Date(record.startedAt),
+      endedAt,
+    });
+    if (match.id) record.hostSessionId = match.id;
+    record.hostSessionIdSource = match.source;
+  }
+  const state = options.stateDir ?? defaultStateDir(env, prepared.real.home);
+  await saveSession(state, record);
+  return { record, notes, trustWrittenBack };
+}
+
+export const defaultSpawnHost: SpawnHost = (command, args, options) =>
+  new Promise((resolvePromise, reject) => {
+    const child = spawn(command, [...args], { env: options.env, cwd: options.cwd, stdio: 'inherit' });
+    // The terminal sends Ctrl-C to the host itself; the launcher waits so it can finish up.
+    const ignore = () => {};
+    const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
+    const onTerm = forward('SIGTERM');
+    const onHup = forward('SIGHUP');
+    process.on('SIGINT', ignore);
+    process.on('SIGQUIT', ignore);
+    process.on('SIGTERM', onTerm);
+    process.on('SIGHUP', onHup);
+    const cleanup = () => {
+      process.off('SIGINT', ignore);
+      process.off('SIGQUIT', ignore);
+      process.off('SIGTERM', onTerm);
+      process.off('SIGHUP', onHup);
+    };
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      cleanup();
+      if (error.code === 'ENOENT') {
+        const variable = command.includes('codex') ? 'AGENT_HATS_CODEX_BIN' : 'AGENT_HATS_CLAUDE_BIN';
+        reject(new Error(`couldn't start "${command}": not found on PATH. Install it or set ${variable}.`));
+      } else reject(error);
+    });
+    child.on('exit', (code, signal) => {
+      cleanup();
+      resolvePromise(code ?? (signal ? 128 + (signalNumber(signal) ?? 0) : null));
+    });
+  });
+
+function signalNumber(signal: NodeJS.Signals): number | undefined {
+  const table: Partial<Record<NodeJS.Signals, number>> = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGKILL: 9, SIGTERM: 15 };
+  return table[signal];
+}
+
+/** The whole launch. Returns the host's exit code. */
+export async function runProfile(options: RunOptions): Promise<number> {
+  const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const prepared = await prepareLaunch(options);
+  for (const note of prepared.notes) log(`hats: ${note}`);
+  let code: number | null = null;
+  let failure: unknown;
+  // Trust granted on either side while the session runs (src/watch/); quiet until the host exits.
+  const watcher = options.watchTrust === false ? undefined : await startLaunchTrustWatcher(prepared);
+  try {
+    code = await (options.spawnHost ?? defaultSpawnHost)(prepared.command, prepared.args, { env: prepared.env, cwd: prepared.cwd });
+  } catch (error) {
+    failure = error;
+  }
+  const watched = await watcher?.stop();
+  const finished = await finishLaunch(prepared, code, options);
+  for (const note of finished.notes) log(`hats: ${note}`);
+  for (const problem of watched?.errors ?? []) log(`hats: trust watcher: ${problem}`);
+  const writtenBack = [...new Set([...(watched?.trustWrittenBack ?? []), ...finished.trustWrittenBack])].sort();
+  if (writtenBack.length) log(`hats: trusted in your own ${HOST_LABEL[options.host]} config too: ${writtenBack.join(', ')}`);
+  if (failure) throw failure;
+  return code ?? 1;
+}

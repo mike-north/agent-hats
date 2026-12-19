@@ -1,0 +1,12 @@
+{
+  "name": "agent-hats-dx",
+  "interface": { "displayName": "agent-hats DX research" },
+  "plugins": [
+    {
+      "name": "dx-research",
+      "source": { "source": "local", "path": "./plugins/dx-research" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "bug-handoff",
+  "version": "0.1.0",
+  "description": "File and read deferred-bug records."
+}

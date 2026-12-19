@@ -1,0 +1,145 @@
+/**
+ * `hats run` and `hats resume`. The core CLI (src/cli.ts) dispatches these two commands here;
+ * this file also runs on its own: `node src/launcher/cli.ts run pm --host claude`.
+ */
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { HOST_LABEL, hostFromCli } from './hosts.ts';
+import { LOGIN_STRATEGIES } from './login.ts';
+import { resolveRealHomes, stateDir } from './paths.ts';
+import { MissingBuildError, type RunOptions, runProfile } from './run.ts';
+import { findSession, listSessions } from './state.ts';
+
+export const LAUNCHER_HELP = `Usage:
+  hats run <profile> --host claude|codex [options] [-- host args...]
+  hats resume [session] [options] [-- host args...]
+  hats resume --list
+
+Run options:
+  --repo <dir>              Hats repo (default: current folder)
+  --out <dir>               Build output (default: $AGENT_HATS_OUT, then <repo>/out)
+  --catalog <file>          Harness catalog for a rebuild
+  --cwd <dir>               Folder to run the session in (default: current folder)
+  --login <strategy>        ${LOGIN_STRATEGIES.join(' | ')} (default: per-root;
+                            env AGENT_HATS_LOGIN_CLAUDE / AGENT_HATS_LOGIN_CODEX)
+  --isolated                Link nothing from your real home and sync no trust
+  --no-watch                Sync trust at launch and exit only, not while the session runs
+  --no-rebuild              Use build.json as it is, even when the hats changed
+  --offline                 Check freshness without looking up git marketplaces
+  --codex-bypass-hook-trust Pass --dangerously-bypass-hook-trust to Codex (opt-in, this launch only)
+
+Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
+newest session recorded for the current folder.
+`;
+
+const RUN_OPTIONS = {
+  host: { type: 'string' },
+  repo: { type: 'string' },
+  out: { type: 'string' },
+  catalog: { type: 'string' },
+  cwd: { type: 'string' },
+  login: { type: 'string' },
+  isolated: { type: 'boolean', default: false },
+  'no-rebuild': { type: 'boolean', default: false },
+  'no-watch': { type: 'boolean', default: false },
+  offline: { type: 'boolean', default: false },
+  'codex-bypass-hook-trust': { type: 'boolean', default: false },
+  list: { type: 'boolean', default: false },
+  help: { type: 'boolean', short: 'h', default: false },
+} as const;
+
+function splitPassthrough(argv: readonly string[]): { own: string[]; passthrough: string[] } {
+  const at = argv.indexOf('--');
+  return at === -1 ? { own: [...argv], passthrough: [] } : { own: argv.slice(0, at), passthrough: argv.slice(at + 1) };
+}
+
+export async function launcherMain(argv: readonly string[], seams: Partial<RunOptions> = {}): Promise<number> {
+  const [command, ...rest] = argv;
+  const { own, passthrough } = splitPassthrough(rest);
+  const { values, positionals } = parseArgs({ args: own, allowPositionals: true, options: RUN_OPTIONS });
+  if (values.help || (command !== 'run' && command !== 'resume')) {
+    process.stdout.write(LAUNCHER_HELP);
+    return values.help ? 0 : 2;
+  }
+  const env = seams.env ?? process.env;
+  const log = seams.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  const common = {
+    out: values.out,
+    catalog: values.catalog,
+    login: values.login,
+    rebuild: values['no-rebuild'] ? ('never' as const) : ('auto' as const),
+    offline: values.offline,
+    codexBypassHookTrust: values['codex-bypass-hook-trust'],
+    ...(values['no-watch'] ? { watchTrust: false } : {}),
+    args: passthrough,
+    ...(values.isolated ? { bookkeeping: 'none' as const, syncTrust: false } : {}),
+  };
+
+  try {
+    if (command === 'run') {
+      const [profile] = positionals;
+      if (!profile) throw new Error('hats run needs a profile name.');
+      return await runProfile({
+        ...seams,
+        ...common,
+        profile,
+        host: hostFromCli(values.host),
+        repoDir: resolve(values.repo ?? '.'),
+        cwd: values.cwd ? resolve(values.cwd) : seams.cwd,
+      });
+    }
+
+    const real = await resolveRealHomes(env);
+    const state = seams.stateDir ?? stateDir(env, real.home);
+    const records = await listSessions(state);
+    if (values.list) {
+      for (const r of records.slice(0, 30)) {
+        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}\n`);
+      }
+      return 0;
+    }
+    const cwd = values.cwd ? resolve(values.cwd) : (seams.cwd ?? process.cwd());
+    const record = findSession(records, positionals[0], cwd);
+    if (values.host && hostFromCli(values.host) !== record.host) throw new Error(`Session ${record.id} ran on ${HOST_LABEL[record.host]}.`);
+    if (record.hostSessionIdSource === 'ambiguous') log(`hats: the ${HOST_LABEL[record.host]} session id for ${record.id} was a best guess; check it's the right conversation.`);
+    if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
+    return await runProfile({
+      ...seams,
+      ...common,
+      out: values.out ?? record.outDir,
+      profile: record.profile,
+      host: record.host,
+      repoDir: resolve(values.repo ?? record.repoDir),
+      cwd: record.cwd,
+      login: values.login ?? record.login,
+      ...(values.isolated || record.bookkeeping === 'none' ? { bookkeeping: 'none' as const, syncTrust: false } : {}),
+      resume: { hostSessionId: record.hostSessionId, from: record },
+    });
+  } catch (error) {
+    if (error instanceof MissingBuildError) {
+      log(`hats: ${error.message}`);
+      return error.exitCode;
+    }
+    log(`hats: ${(error as Error).message}`);
+    return 1;
+  }
+}
+
+function isMain(): boolean {
+  try {
+    return process.argv[1] !== undefined && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+if (isMain()) {
+  launcherMain(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (error: unknown) => {
+      process.stderr.write(`hats: ${(error as Error).stack ?? String(error)}\n`);
+      process.exit(3);
+    },
+  );
+}

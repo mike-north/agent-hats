@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "compiler": {
+    "name": "agent-hats",
+    "version": "0.0.0"
+  },
+  "profile": "code-reviewer",
+  "inputsHash": "b0387c142e653b88bb25a989749b0b626b33589e580f044c4aaaa898fd9cf4f9",
+  "inputs": {
+    "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
+    "layers": [
+      {
+        "kind": "hat",
+        "name": "baseline",
+        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+      },
+      {
+        "kind": "hat",
+        "name": "code-reviewer",
+        "hash": "fbf53f691a5bcb1392215991bfc1e67372a72e2dfb7655811fa812d64281a202"
+      },
+      {
+        "kind": "profile",
+        "name": "code-reviewer",
+        "hash": "48014fa7bf726d69e7083f5bac8b7a8374d9dead17b76b3a720a7dfcb736e870"
+      }
+    ],
+    "marketplaces": {}
+  },
+  "effectiveBand": [
+    {
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "high"
+    }
+  ],
+  "hosts": {
+    "claude-code": {
+      "status": "built",
+      "root": ".claude",
+      "model": {
+        "model": "claude-opus-5-5",
+        "effort": "high"
+      },
+      "files": [
+        ".claude/CLAUDE.md",
+        ".claude/settings.json"
+      ],
+      "launch": {}
+    },
+    "codex": {
+      "status": "built",
+      "root": ".codex",
+      "model": {
+        "model": "gpt-6.1-sol",
+        "effort": "high"
+      },
+      "files": [
+        ".codex/AGENTS.md",
+        ".codex/config.toml",
+        ".codex/rules/agent-hats.rules"
+      ],
+      "launch": {}
+    }
+  },
+  "permissionSources": {
+    "claude-code": [
+      {
+        "list": "allow",
+        "rule": "Bash(git diff:*)",
+        "layer": "code-reviewer"
+      },
+      {
+        "list": "allow",
+        "rule": "Bash(git log:*)",
+        "layer": "code-reviewer"
+      },
+      {
+        "list": "deny",
+        "rule": "Read(./.env)",
+        "layer": "baseline"
+      },
+      {
+        "list": "deny",
+        "rule": "Read(./secrets/**)",
+        "layer": "baseline"
+      }
+    ],
+    "codex": [
+      {
+        "layer": "baseline",
+        "lines": 1
+      },
+      {
+        "layer": "code-reviewer",
+        "lines": 2
+      }
+    ]
+  },
+  "findings": []
+}

@@ -1,0 +1,41 @@
+{
+  "model": "claude-sonnet-5-5",
+  "cleanupPeriodDays": 7,
+  "env": {
+    "DISABLE_TELEMETRY": "1",
+    "PM_MODE": "1"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo pm-steer"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:linear.app)"
+    ],
+    "ask": [
+      "Edit",
+      "Write"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./secrets/**)"
+    ],
+    "defaultMode": "default"
+  },
+  "modelSettings": {
+    "claude-sonnet-5-5": {
+      "effortLevel": "medium"
+    }
+  },
+  "outputStyle": "agent-hats-pm"
+}

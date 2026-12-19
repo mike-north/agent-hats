@@ -1,0 +1,420 @@
+/**
+ * The plugins contributor: installs every plugin a profile's hats name, plus each layer's generated
+ * plugin, into the compiled Claude Code and Codex roots.
+ *
+ * Merge rule: hats only add, and the config nearest to execution wins. Plugins are a
+ * union in layer order. When two layers bring a plugin of the same name (from two marketplaces, or a
+ * marketplace plugin and a layer's own content), the later layer's wins and a soft finding names the
+ * one it replaced, since both would claim the same skill namespace.
+ *
+ * Install, per host (see hosts.ts for the layouts and where they were checked):
+ * - Claude Code: copy to `.claude/agent-hats/plugins/<marketplace>/<plugin>/`, and list each folder in
+ *   `launch.pluginDirs` for the launcher's `--plugin-dir`.
+ * - Codex: copy to `.codex/plugins/cache/<marketplace>/<plugin>/<version>/` and contribute
+ *   `[plugins."<plugin>@<marketplace>"] enabled = true` to `config.toml`.
+ * - Both: `agent-hats/plugins.lock.json` in the root records what was installed and from where.
+ *
+ * Any problem with one plugin is a hard finding for that host only; the other host still builds.
+ */
+
+import { createHash } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
+
+import type {
+  BuildContributor,
+  ContributorContext,
+  ContributorResult,
+  ExternalSource,
+  FileChange,
+  Finding,
+  HostId,
+  LoadedLayer,
+  PluginRef,
+} from '../types.ts';
+import { GENERATED_MARKETPLACE, buildGeneratedPlugin, type GeneratedPlugin } from './generated.ts';
+import {
+  CLAUDE_PLUGINS_DIR,
+  CODEX_CACHE_DIR,
+  LOCK_FILE,
+  claudeManifestName,
+  codexManifest,
+  codexPluginKey,
+  codexSegmentError,
+} from './hosts.ts';
+import { MarketplaceError, MarketplaceResolver, defaultGit, lookupPlugin, type GitRunner, type ResolvedMarketplace } from './marketplace.ts';
+import { readTree, treeText, TreeError, type Tree } from './tree.ts';
+
+export interface PluginsContributorOptions {
+  /** Where git marketplaces are checked out. Default: $XDG_CACHE_HOME/agent-hats/marketplaces. */
+  cacheDir?: string;
+  /** Use cached git marketplaces as they are, without fetching. */
+  offline?: boolean;
+  /** Injected git runner (tests). */
+  git?: GitRunner;
+}
+
+/** One plugin as a profile wears it, after the merge rule. */
+export interface PlannedPlugin {
+  plugin: string;
+  marketplace: string;
+  /** The layer that brought it (the nearest one, if several did). */
+  layer: string;
+  kind: 'marketplace' | 'generated';
+  ref?: PluginRef;
+  generatedFrom?: LoadedLayer;
+}
+
+export interface LockEntry {
+  plugin: string;
+  marketplace: string;
+  kind: 'marketplace' | 'generated';
+  layer: string;
+  /** Where it was installed, relative to out/<profile>/. */
+  installedAt: string;
+  /** sha256 over the installed files (sorted path, mode, bytes). */
+  contentHash: string;
+  version?: string;
+  source?: {
+    marketplace: { kind: 'local'; path: string } | { kind: 'git'; url: string; ref?: string; commit?: string };
+    registry: string;
+    path: string;
+  };
+}
+
+export interface PluginsLock {
+  schema: 1;
+  host: HostId;
+  plugins: LockEntry[];
+}
+
+export function createPluginsContributor(options: PluginsContributorOptions = {}): BuildContributor {
+  const resolvers = new WeakMap<object, MarketplaceResolver>();
+  const generated = new Map<string, Promise<GeneratedPlugin | undefined>>();
+
+  const resolverFor = (ctx: ContributorContext): MarketplaceResolver => {
+    let resolver = resolvers.get(ctx.profile);
+    if (resolver === undefined) {
+      resolver = new MarketplaceResolver({
+        repoDir: ctx.profile.repoDir,
+        marketplaces: ctx.profile.repoConfig.marketplaces ?? {},
+        ...(options.cacheDir === undefined ? {} : { cacheDir: options.cacheDir }),
+        ...(options.offline === undefined ? {} : { offline: options.offline }),
+        ...(options.git === undefined ? {} : { git: options.git }),
+      });
+      resolvers.set(ctx.profile, resolver);
+    }
+    return resolver;
+  };
+
+  // Projection covers both hosts in one call, so a layer's generated plugin is built once per build.
+  const generatedFor = (layer: LoadedLayer): Promise<GeneratedPlugin | undefined> => {
+    const key = `${layer.kind}:${layer.name}:${layer.hash}:${layer.dir}`;
+    let pending = generated.get(key);
+    if (pending === undefined) {
+      pending = buildGeneratedPlugin(layer, ['claude-code', 'codex']);
+      generated.set(key, pending);
+    }
+    return pending;
+  };
+
+  return {
+    name: 'plugins',
+    async contribute(ctx) {
+      return contributePlugins(ctx, resolverFor(ctx), generatedFor, options.git ?? defaultGit);
+    },
+  };
+}
+
+/** Applies the merge rule: union in layer order, the nearest layer wins a name. */
+export async function planPlugins(
+  layers: readonly LoadedLayer[],
+  generatedFor: (layer: LoadedLayer) => Promise<GeneratedPlugin | undefined>,
+): Promise<{ plan: PlannedPlugin[]; findings: Finding[] }> {
+  const byName = new Map<string, PlannedPlugin>();
+  const findings: Finding[] = [];
+  const add = (next: PlannedPlugin): void => {
+    const previous = byName.get(next.plugin);
+    if (previous !== undefined && previous.marketplace !== next.marketplace) {
+      findings.push({
+        severity: 'soft',
+        code: 'plugin-shadowed',
+        message: `${next.layer} brings ${next.plugin}@${next.marketplace}, which replaces ${previous.plugin}@${previous.marketplace} from ${previous.layer} (same plugin name)`,
+        layer: next.layer,
+        path: next.plugin,
+      });
+    }
+    // Delete first so the entry takes the nearest layer's position.
+    byName.delete(next.plugin);
+    byName.set(next.plugin, next);
+  };
+  for (const layer of layers) {
+    for (const ref of layer.plugins) {
+      add({ plugin: ref.plugin, marketplace: ref.marketplace, layer: layer.name, kind: 'marketplace', ref });
+    }
+    const gen = await generatedFor(layer);
+    if (gen !== undefined) {
+      add({ plugin: gen.name, marketplace: GENERATED_MARKETPLACE, layer: layer.name, kind: 'generated', generatedFrom: layer });
+    }
+  }
+  return { plan: [...byName.values()], findings };
+}
+
+async function contributePlugins(
+  ctx: ContributorContext,
+  resolver: MarketplaceResolver,
+  generatedFor: (layer: LoadedLayer) => Promise<GeneratedPlugin | undefined>,
+  git: GitRunner = defaultGit,
+): Promise<ContributorResult> {
+  const { host } = ctx;
+  // Every marketplace read for this host, for build.json inputs.marketplaces and checkFreshness().
+  const sources = new Map<string, ExternalSource>();
+  const { plan, findings: planFindings } = await planPlugins(ctx.profile.layers, generatedFor);
+  const findings: Finding[] = planFindings.map((f) => ({ ...f, host }));
+  const changes: FileChange[] = [];
+  const lock: PluginsLock = { schema: 1, host, plugins: [] };
+  const pluginDirs: string[] = [];
+  const enabled: Record<string, { enabled: true }> = {};
+  const claudeNames = new Map<string, string>();
+
+  const hard = (planned: PlannedPlugin, code: string, message: string): void => {
+    findings.push({ severity: 'hard', code, message, host, layer: planned.layer, path: `${planned.plugin}@${planned.marketplace}` });
+  };
+  const soft = (planned: PlannedPlugin, code: string, message: string): void => {
+    findings.push({ severity: 'soft', code, message, host, layer: planned.layer, path: `${planned.plugin}@${planned.marketplace}` });
+  };
+
+  if (host === 'claude-code' && plan.length > 0) changes.push({ type: 'remove', path: CLAUDE_PLUGINS_DIR });
+
+  for (const planned of plan) {
+    const id = `${planned.plugin}@${planned.marketplace}`;
+    let tree: Tree | undefined;
+    let source: LockEntry['source'];
+
+    if (planned.kind === 'generated') {
+      const gen = await generatedFor(planned.generatedFrom!);
+      for (const finding of gen?.findings ?? []) if (finding.host === host) findings.push(finding);
+      tree = gen?.hosts[host];
+      if (tree === undefined) {
+        if (!(gen?.findings ?? []).some((f) => f.host === host && f.severity === 'hard')) {
+          hard(planned, 'generated-plugin-failed', `${id}: the generated plugin could not be built for ${host}`);
+        }
+        continue;
+      }
+    } else {
+      let marketplace;
+      try {
+        marketplace = await resolver.resolve(planned.marketplace);
+      } catch (error) {
+        if (!(error instanceof MarketplaceError)) throw error;
+        hard(planned, error.code, `${id}: ${error.message}`);
+        continue;
+      }
+      if (!sources.has(marketplace.name)) {
+        const recorded = await externalSource(marketplace, git);
+        if (recorded !== undefined) sources.set(marketplace.name, recorded);
+      }
+      const found = await lookupPlugin(marketplace, host, planned.plugin);
+      if (!found.ok) {
+        hard(planned, found.code, found.message);
+        continue;
+      }
+      try {
+        tree = await readTree(found.dir);
+      } catch (error) {
+        if (!(error instanceof TreeError)) throw error;
+        hard(planned, 'plugin-unreadable', `${id}: ${error.message}`);
+        continue;
+      }
+      if (found.registryName !== undefined && found.registryName !== planned.marketplace) {
+        soft(
+          planned,
+          'marketplace-name-differs',
+          `${id}: the hats repo calls this marketplace "${planned.marketplace}", its registry calls itself "${found.registryName}"; installs use "${planned.marketplace}"`,
+        );
+      }
+      source = {
+        marketplace:
+          marketplace.source.kind === 'local'
+            ? { kind: 'local', path: marketplace.source.path }
+            : {
+                kind: 'git',
+                url: marketplace.source.url,
+                ...(marketplace.source.ref === undefined ? {} : { ref: marketplace.source.ref }),
+                ...(marketplace.commit === undefined ? {} : { commit: marketplace.commit }),
+              },
+        registry: found.registry,
+        path: found.relPath,
+      };
+      checkUnprojectedSkills(tree, host, (code, message) => soft(planned, code, `${id}: ${message}`));
+    }
+
+    let installedAt: string;
+    let version: string | undefined;
+    if (host === 'codex') {
+      const segmentError =
+        codexSegmentError(planned.plugin, 'plugin name') ?? codexSegmentError(planned.marketplace, 'marketplace name');
+      if (segmentError !== undefined) {
+        hard(planned, 'codex-name-invalid', `${id}: ${segmentError}`);
+        continue;
+      }
+      const manifest = codexManifest(tree);
+      if (!manifest.ok) {
+        hard(planned, 'codex-manifest-invalid', `${id}: ${manifest.message}`);
+        continue;
+      }
+      if (manifest.manifest.name !== planned.plugin) {
+        hard(
+          planned,
+          'plugin-name-mismatch',
+          `${id}: ${manifest.manifest.path} names the plugin "${manifest.manifest.name ?? ''}", Codex requires "${planned.plugin}"`,
+        );
+        continue;
+      }
+      checkCodexFormat(tree, manifest.manifest.format, manifest.manifest.json, (code, message) => soft(planned, code, `${id}: ${message}`));
+      version = manifest.manifest.version;
+      const base = `${CODEX_CACHE_DIR}/${planned.marketplace}/${planned.plugin}`;
+      installedAt = `${base}/${version}`;
+      changes.push({ type: 'remove', path: base });
+      enabled[codexPluginKey(planned.plugin, planned.marketplace)] = { enabled: true };
+    } else {
+      const namespace = claudeManifestName(tree) ?? planned.plugin;
+      const other = claudeNames.get(namespace);
+      if (other !== undefined) {
+        hard(planned, 'claude-plugin-name-collision', `${id}: Claude Code would load it as "${namespace}", like ${other}`);
+        continue;
+      }
+      claudeNames.set(namespace, id);
+      if (namespace !== planned.plugin) {
+        soft(planned, 'claude-plugin-namespace-differs', `${id}: its manifest names it "${namespace}", so Claude Code shows its skills as ${namespace}:<skill>`);
+      }
+      installedAt = `${CLAUDE_PLUGINS_DIR}/${safeDir(planned.marketplace)}/${safeDir(planned.plugin)}`;
+      pluginDirs.push(installedAt);
+    }
+
+    for (const file of tree) {
+      changes.push({
+        type: 'write',
+        path: `${installedAt}/${file.path}`,
+        content: file.content,
+        ...(file.mode === undefined ? {} : { mode: file.mode }),
+      });
+    }
+    lock.plugins.push({
+      plugin: planned.plugin,
+      marketplace: planned.marketplace,
+      kind: planned.kind,
+      layer: planned.layer,
+      installedAt,
+      contentHash: treeHash(tree),
+      ...(version === undefined ? {} : { version }),
+      ...(source === undefined ? {} : { source }),
+    });
+  }
+
+  if (plan.length > 0) changes.push({ type: 'write', path: LOCK_FILE[host], content: `${JSON.stringify(lock, null, 2)}\n` });
+
+  const result: ContributorResult = { changes, findings };
+  if (sources.size > 0) result.sources = [...sources.values()];
+  if (host === 'codex' && Object.keys(enabled).length > 0) result.settings = { plugins: enabled };
+  if (host === 'claude-code' && pluginDirs.length > 0) result.launch = { pluginDirs };
+  return result;
+}
+
+/**
+ * A marketplace as core records it. A local marketplace gets a commit only when its folder is the
+ * top of its own git checkout; a folder inside another repo (or no repo) has none, and freshness
+ * reports it as unverified rather than guessing from the outer repo's HEAD.
+ */
+async function externalSource(marketplace: ResolvedMarketplace, git: GitRunner): Promise<ExternalSource | undefined> {
+  const { source, name } = marketplace;
+  if (source.kind === 'git') {
+    if (marketplace.commit === undefined) return undefined;
+    return { kind: 'git-marketplace', name, url: source.url, ...(source.ref === undefined ? {} : { ref: source.ref }), commit: marketplace.commit };
+  }
+  let commit: string | undefined;
+  try {
+    const top = (await git(['rev-parse', '--show-toplevel'], marketplace.root)).trim();
+    if (top !== '' && (await realpath(top)) === marketplace.root) commit = (await git(['rev-parse', 'HEAD'], marketplace.root)).trim() || undefined;
+  } catch {
+    // Not a git checkout.
+  }
+  return { kind: 'local-marketplace', name, path: source.path, ...(commit === undefined ? {} : { commit }) };
+}
+
+/**
+ * aipm builds a plugin in place but does not run the normalizer's skill projection yet, so a
+ * marketplace skill's audience keys reach the host as written. agent-hats installs the copy aipm
+ * built (decision 8) and flags what was left for the host to ignore.
+ */
+function checkUnprojectedSkills(tree: Tree, host: HostId, report: (code: string, message: string) => void): void {
+  for (const file of tree) {
+    if (!/^skills\/[^/]+\/SKILL\.md$/.test(file.path)) continue;
+    const keys = frontmatterKeys(new TextDecoder().decode(file.content));
+    const unprojected: string[] = keys.filter((key) => key === 'audience' || key === 'audience-fallback');
+    if (host === 'codex' && keys.includes('disable-model-invocation')) unprojected.push('disable-model-invocation');
+    if (unprojected.length > 0) {
+      report(
+        'marketplace-skill-unprojected',
+        `${file.path} keeps ${unprojected.join(', ')}, which ${host} does not read; the marketplace build did not project it`,
+      );
+    }
+  }
+}
+
+/** Codex format checks for things Codex's own install would have done or found. */
+function checkCodexFormat(
+  tree: Tree,
+  format: 'agent-plugin' | 'legacy',
+  manifest: Record<string, unknown>,
+  report: (code: string, message: string) => void,
+): void {
+  const has = (prefix: string): boolean => tree.some((f) => f.path === prefix || f.path.startsWith(`${prefix}/`));
+  if (format === 'agent-plugin') {
+    // Codex 0.179 loads an Agent Plugins manifest's hooks only from extensions["com.openai"].hooks,
+    // and its MCP servers only from mcp.json (codex-plugin-materialization/src/agent_plugin_manifest.rs).
+    const extensions = manifest['extensions'];
+    const codexExtension =
+      extensions !== null && typeof extensions === 'object' ? (extensions as Record<string, unknown>)['com.openai'] : undefined;
+    const declaresHooks =
+      codexExtension !== null && typeof codexExtension === 'object' && (codexExtension as Record<string, unknown>)['hooks'] !== undefined;
+    if (!declaresHooks && treeText(tree, 'hooks/hooks.json') !== undefined) {
+      report(
+        'codex-hooks-not-declared',
+        'Codex reads the root plugin.json (Agent Plugins format) and loads hooks only from its extensions["com.openai"].hooks, so hooks/hooks.json will not run in Codex',
+      );
+    }
+    if (treeText(tree, '.mcp.json') !== undefined && treeText(tree, 'mcp.json') === undefined) {
+      report(
+        'codex-mcp-not-loaded',
+        'Codex reads the root plugin.json (Agent Plugins format) and loads MCP servers only from mcp.json, so .mcp.json is ignored in Codex',
+      );
+    }
+  }
+  if (format === 'legacy' && has('commands')) {
+    report(
+      'codex-commands-not-migrated',
+      "commands/ is copied as is; Codex's own install turns commands into skills, which agent-hats does not do yet",
+    );
+  }
+}
+
+function frontmatterKeys(text: string): string[] {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  if (!match?.[1]) return [];
+  return match[1]
+    .split(/\r?\n/)
+    .map((line) => /^([A-Za-z0-9_-]+)\s*:/.exec(line)?.[1])
+    .filter((key): key is string => key !== undefined);
+}
+
+function treeHash(tree: Tree): string {
+  const hash = createHash('sha256');
+  for (const file of tree) {
+    hash.update(file.path).update('\0').update(String(file.mode ?? 0)).update('\0').update(file.content).update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function safeDir(name: string): string {
+  return name.replace(/[^A-Za-z0-9._@-]/g, '-');
+}

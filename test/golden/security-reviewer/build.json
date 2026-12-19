@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "compiler": {
+    "name": "agent-hats",
+    "version": "0.0.0"
+  },
+  "profile": "security-reviewer",
+  "inputsHash": "c59f0b5aedf189f7411917ef9679eb53ee9a75bef2a12e5d2438231d57e8f2a5",
+  "inputs": {
+    "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
+    "layers": [
+      {
+        "kind": "hat",
+        "name": "baseline",
+        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+      },
+      {
+        "kind": "profile",
+        "name": "security-reviewer",
+        "hash": "48451f984c5451c1a93d1109339679f8f582caf6117d558dc2b836172900ea1f"
+      }
+    ],
+    "marketplaces": {}
+  },
+  "effectiveBand": [
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh"
+    }
+  ],
+  "hosts": {
+    "claude-code": {
+      "status": "skipped",
+      "reason": "no-acceptable-model",
+      "detail": "claude-code offers none of the profile's band (gpt-6.1-sol at xhigh); it offers claude-opus-5-5, claude-sonnet-5-5."
+    },
+    "codex": {
+      "status": "built",
+      "root": ".codex",
+      "model": {
+        "model": "gpt-6.1-sol",
+        "effort": "xhigh"
+      },
+      "files": [
+        ".codex/AGENTS.md",
+        ".codex/config.toml",
+        ".codex/rules/agent-hats.rules"
+      ],
+      "launch": {}
+    }
+  },
+  "permissionSources": {
+    "claude-code": [],
+    "codex": [
+      {
+        "layer": "baseline",
+        "lines": 1
+      }
+    ]
+  },
+  "findings": []
+}

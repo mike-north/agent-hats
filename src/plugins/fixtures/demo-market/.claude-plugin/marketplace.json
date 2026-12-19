@@ -1,0 +1,10 @@
+{
+  "name": "demo-market",
+  "owner": { "name": "fixture" },
+  "plugins": [
+    { "name": "code-review", "source": "./plugins/code-review", "description": "Review code." },
+    { "name": "claude-only", "source": "./plugins/claude-only" },
+    { "name": "legacy-tool", "source": "./plugins/legacy-tool" },
+    { "name": "remote-thing", "source": { "source": "github", "repo": "example/remote-thing" } }
+  ]
+}

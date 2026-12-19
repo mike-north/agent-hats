@@ -1,0 +1,9 @@
+{
+  "name": "code-reviewer",
+  "hats": ["baseline", "code-reviewer"],
+  "modelBand": [
+    { "model": "claude-sonnet-5-5", "effort": "high" },
+    { "model": "claude-opus-5-5", "effort": "high" },
+    { "model": "gpt-6.1-sol", "effort": "high" }
+  ]
+}

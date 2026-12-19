@@ -1,0 +1,7 @@
+{
+  "name": "agent-hats-dx",
+  "owner": { "name": "agent-hats" },
+  "plugins": [
+    { "name": "dx-research", "source": "./plugins/dx-research", "description": "Run DX studies with blind test subjects." }
+  ]
+}

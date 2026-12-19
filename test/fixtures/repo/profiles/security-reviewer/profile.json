@@ -1,0 +1,8 @@
+{
+  "name": "security-reviewer",
+  "hats": ["baseline"],
+  "modelBand": [{ "model": "gpt-6.1-sol", "effort": "xhigh" }],
+  "instructions": "Look for ways the change could leak secrets or widen access.",
+  "systemPrompt": "You review changes for security only.",
+  "keepCodingInstructions": false
+}

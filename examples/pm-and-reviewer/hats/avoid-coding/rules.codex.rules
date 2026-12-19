@@ -1,0 +1,3 @@
+prefix_rule(pattern=["npm", "test"], decision="forbidden")
+prefix_rule(pattern=["pnpm", "test"], decision="forbidden")
+prefix_rule(pattern=["npx", "vitest"], decision="forbidden")

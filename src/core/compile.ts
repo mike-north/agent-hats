@@ -1,0 +1,270 @@
+import { join, posix, resolve } from 'node:path';
+import type {
+  BuildContributor,
+  BuildJson,
+  BuildResult,
+  ContributorResult,
+  ExternalSource,
+  FileChange,
+  Finding,
+  HarnessCatalog,
+  HostBuildStatus,
+  HostId,
+  LaunchHints,
+  ModelChoice,
+  ResolvedProfile,
+} from '../types.ts';
+import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
+import { chooseModel, intersectBand } from './band.ts';
+import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
+import { composeInstructions } from './instructions.ts';
+import { applySystemPrompt } from './system-prompt.ts';
+import { resolveProfile } from './load.ts';
+import {
+  applyModel,
+  concatClaudePermissions,
+  concatCodexRules,
+  mergeSettings,
+  renderClaudeSettings,
+  renderCodexConfig,
+  type SettingsSource,
+} from './settings.ts';
+import { COMPILER_NAME, COMPILER_VERSION } from './version.ts';
+
+export interface CompileOptions {
+  /** The hats repo (holds hats/ and profiles/). */
+  repoDir: string;
+  /** Profile name (folder under profiles/). */
+  profile: string;
+  /** Base output folder; the profile is written to <outDir>/<profile>/. */
+  outDir: string;
+  catalog?: HarnessCatalog;
+  /** Sibling modules (plugins, hooks) that add to each built host. Run in order. */
+  contributors?: readonly BuildContributor[];
+}
+
+/**
+ * Pure compile: resolves the profile and returns build.json plus the files to write.
+ * Nothing touches disk except reading the hats repo. Apply with writeBuild().
+ */
+export async function compile(options: CompileOptions): Promise<BuildResult> {
+  const catalog = options.catalog ?? DEFAULT_CATALOG;
+  const { profile, findings: resolveFindings } = await resolveProfile({
+    repoDir: options.repoDir,
+    profile: options.profile,
+    catalog,
+  });
+  const profileOutDir = join(resolve(options.outDir), profile.name);
+  const findings: Finding[] = [...resolveFindings];
+  const effectiveBand = intersectBand(profile.declaredBand, profile.layers);
+  const changes: FileChange[] = [];
+  const hosts = {} as Record<HostId, HostBuildStatus>;
+  const permissionSources: BuildJson['permissionSources'] = { 'claude-code': [], codex: [] };
+  const marketplaces: Record<string, ExternalSource> = {};
+
+  const profileError = findings.find((f) => f.severity === 'hard' && f.host === undefined);
+  if (!profileError && effectiveBand.length === 0) {
+    const narrowing = profile.layers.filter((l) => l.kind === 'hat' && l.modelBand).map((l) => l.name);
+    findings.push({
+      severity: 'hard',
+      code: 'empty-model-band',
+      message: `No model in the profile's band survives the narrowing from ${narrowing.join(', ') || 'its hats'}, so nothing is built.`,
+      layer: profile.name,
+    });
+  }
+
+  for (const host of HOST_IDS) {
+    if (profileError) {
+      hosts[host] = { status: 'skipped', reason: 'profile-error', detail: profileError.message };
+      continue;
+    }
+    if (effectiveBand.length === 0) {
+      hosts[host] = { status: 'skipped', reason: 'empty-model-band', detail: "The profile's model band is empty after narrowing." };
+      continue;
+    }
+    const pick = chooseModel(effectiveBand, catalog, host);
+    if (!pick.ok) {
+      hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: pick.detail };
+      continue;
+    }
+    const built = await buildHost(host, profile, pick.choice, profileOutDir, options.contributors ?? []);
+    findings.push(...built.findings);
+    const hard = built.findings.find((f) => f.severity === 'hard');
+    if (hard) {
+      hosts[host] = { status: 'skipped', reason: 'hard-finding', detail: hard.message };
+      continue;
+    }
+    changes.push(...built.changes);
+    permissionSources[host] = built.permissionSources as never;
+    for (const source of built.sources) {
+      const prior = marketplaces[source.name];
+      if (!prior) marketplaces[source.name] = source;
+      else if (prior.commit !== source.commit) {
+        findings.push({
+          severity: 'soft',
+          code: 'marketplace-commit-differs',
+          message: `Marketplace ${source.name} was read at ${prior.commit ?? 'no commit'} for one host and ${source.commit ?? 'no commit'} for ${host}.`,
+          host,
+        });
+      }
+    }
+    hosts[host] = {
+      status: 'built',
+      root: HOST_ROOT_DIR[host],
+      model: pick.choice,
+      files: built.changes.filter((c) => c.type === 'write').map((c) => c.path).sort(),
+      launch: built.launch,
+    };
+  }
+
+  if (!findings.some((f) => f.severity === 'hard') && HOST_IDS.every((h) => hosts[h].status === 'skipped')) {
+    findings.push({
+      severity: 'hard',
+      code: 'no-host-built',
+      message: 'No harness offers a model in this profile\'s band, so the profile has no build at all.',
+      layer: profile.name,
+    });
+  }
+
+  const build: BuildJson = {
+    schema: 1,
+    compiler: { name: COMPILER_NAME, version: COMPILER_VERSION },
+    profile: profile.name,
+    inputsHash: profile.inputsHash,
+    inputs: {
+      catalog: catalogHash(catalog),
+      layers: profile.layers.map((l) => ({ kind: l.kind, name: l.name, hash: l.hash })),
+      marketplaces: Object.fromEntries(Object.entries(marketplaces).sort(([a], [b]) => a.localeCompare(b))),
+    },
+    effectiveBand,
+    hosts,
+    permissionSources,
+    findings,
+  };
+  return {
+    profile: profile.name,
+    outDir: profileOutDir,
+    build,
+    changes,
+    failed: findings.some((f) => f.severity === 'hard'),
+  };
+}
+
+interface HostBuild {
+  changes: FileChange[];
+  findings: Finding[];
+  launch: LaunchHints;
+  permissionSources: unknown;
+  sources: ExternalSource[];
+}
+
+async function buildHost(
+  host: HostId,
+  profile: ResolvedProfile,
+  choice: ModelChoice,
+  profileOutDir: string,
+  contributors: readonly BuildContributor[],
+): Promise<HostBuild> {
+  const rootDir = HOST_ROOT_DIR[host];
+  const findings: Finding[] = [];
+  const changes: FileChange[] = [];
+  const launch: { pluginDirs: string[]; args: string[]; env: Record<string, string> } = { pluginDirs: [], args: [], env: {} };
+  const sources: ExternalSource[] = [];
+
+  // Contributors first, so their settings sit under every layer.
+  const contributed: { name: string; result: ContributorResult }[] = [];
+  for (const contributor of contributors) {
+    let result: ContributorResult;
+    try {
+      result = await contributor.contribute({ host, profile, model: choice, profileOutDir, rootDir });
+    } catch (error) {
+      findings.push({
+        severity: 'hard',
+        code: 'contributor-failed',
+        message: `${contributor.name} failed for ${host}: ${(error as Error).message}`,
+        host,
+      });
+      continue;
+    }
+    contributed.push({ name: contributor.name, result });
+    findings.push(...(result.findings ?? []).map((f) => ({ ...f, host: f.host ?? host })));
+    for (const change of result.changes ?? []) {
+      const problem = checkChangePath(change.path, rootDir);
+      if (problem) {
+        findings.push({ severity: 'hard', code: 'contributor-bad-path', message: `${contributor.name}: ${problem}`, host, path: change.path });
+      } else changes.push(change);
+    }
+    sources.push(...(result.sources ?? []));
+    launch.pluginDirs.push(...(result.launch?.pluginDirs ?? []));
+    launch.args.push(...(result.launch?.args ?? []));
+    Object.assign(launch.env, result.launch?.env ?? {});
+  }
+
+  // Settings: contributors, then layers in wearing order (profile top layer last).
+  const settingsSources: SettingsSource[] = [
+    ...contributed.filter((c) => c.result.settings).map((c) => ({ name: `contributor ${c.name}`, settings: c.result.settings! })),
+    ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, settings: l.settings[host] })),
+  ];
+  const merged = mergeSettings(host, settingsSources, { settledBy: `profile ${profile.name}` });
+  findings.push(...merged.findings);
+  const settings = merged.settings;
+  const model = applyModel(host, settings, choice, settingsSources);
+  findings.push(...model.findings);
+  Object.assign(launch.env, model.env);
+  const prompt = applySystemPrompt(host, profile, settings, settingsSources);
+  findings.push(...prompt.findings);
+  if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });
+
+  let permissionSources: unknown;
+  if (host === 'claude-code') {
+    const perms = concatClaudePermissions([
+      ...profile.layers.map((l) => ({ name: l.name, permissions: l.permissions['claude-code'] })),
+      ...contributed.map((c) => ({ name: `contributor ${c.name}`, permissions: c.result.permissions?.['claude-code'] })),
+    ]);
+    const existing = (settings.permissions ?? {}) as Record<string, unknown>;
+    const lists: Record<string, string[]> = {};
+    for (const list of ['allow', 'ask', 'deny'] as const) if (perms[list].length > 0) lists[list] = perms[list];
+    if (Object.keys(lists).length > 0 || Object.keys(existing).length > 0) settings.permissions = { ...lists, ...existing };
+    permissionSources = perms.provenance;
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES['claude-code'].settings), content: renderClaudeSettings(settings) });
+  } else {
+    const rules = concatCodexRules(profile, [
+      ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, rules: l.permissions.codex })),
+      ...contributed.map((c) => ({ name: `contributor ${c.name}`, rules: c.result.permissions?.codex ?? '' })),
+    ]);
+    permissionSources = rules.provenance;
+    if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text });
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings) });
+  }
+
+  const instructions = composeInstructions(profile, host);
+  if (instructions !== undefined) {
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES[host].instructions), content: instructions });
+  }
+
+  // Two writers of one path: the later wins, flagged.
+  const byPath = new Map<string, FileChange>();
+  for (const change of changes) {
+    if (byPath.has(change.path)) {
+      findings.push({ severity: 'soft', code: 'file-written-twice', message: `${change.path} is produced twice; the later one is kept.`, host, path: change.path });
+    }
+    byPath.set(change.path, change);
+  }
+
+  const hints: LaunchHints = {};
+  if (launch.pluginDirs.length) (hints as { pluginDirs?: string[] }).pluginDirs = launch.pluginDirs;
+  if (launch.args.length) (hints as { args?: string[] }).args = launch.args;
+  if (Object.keys(launch.env).length) (hints as { env?: Record<string, string> }).env = launch.env;
+  return { changes: [...byPath.values()], findings, launch: hints, permissionSources, sources };
+}
+
+/** A contributor's file must sit inside this host's root, with a clean relative POSIX path. */
+function checkChangePath(path: string, rootDir: string): string | undefined {
+  if (path.includes('\\')) return `path "${path}" must use "/"`;
+  if (posix.isAbsolute(path)) return `path "${path}" must be relative to the profile folder`;
+  const normal = posix.normalize(path);
+  if (normal !== path || path.split('/').includes('..')) return `path "${path}" must be normalized with no ".."`;
+  if (!path.startsWith(`${rootDir}/`)) return `path "${path}" must be inside ${rootDir}/`;
+  return undefined;
+}
+

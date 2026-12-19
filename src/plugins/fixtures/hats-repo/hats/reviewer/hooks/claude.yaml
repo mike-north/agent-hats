@@ -1,0 +1,6 @@
+hooks:
+  PostToolUse:
+    - matcher: Write
+      hooks:
+        - type: command
+          command: echo wrote

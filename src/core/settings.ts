@@ -1,0 +1,203 @@
+import { stringify as stringifyToml } from 'smol-toml';
+import type { Finding, HostId, ModelChoice, PermissionFragments, ResolvedProfile } from '../types.ts';
+import { canonicalJson } from './hash.ts';
+
+type Obj = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Obj {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+}
+
+/** One settings source, in merge order. */
+export interface SettingsSource {
+  /** Label for messages: "hat baseline", "profile pm", "contributor plugins". Unique per merge. */
+  name: string;
+  /** Layer name recorded on findings (absent for contributors). */
+  layer?: string;
+  settings: Readonly<Obj>;
+}
+
+/**
+ * Deep merge in order. Objects merge, arrays concatenate (so hooks and lists from every layer all
+ * apply), later scalars win. When a later source changes a scalar an earlier one set, that is a
+ * soft `setting-conflict` finding for the curator; the compiler doesn't judge which is right.
+ * A clash whose final value comes from `settledBy` (the profile's top layer) counts as settled.
+ */
+export function mergeSettings(
+  host: HostId,
+  sources: readonly SettingsSource[],
+  options: { settledBy?: string } = {},
+): { settings: Obj; findings: Finding[] } {
+  const findings: Finding[] = [];
+  const setBy = new Map<string, string>();
+  const layerOf = new Map(sources.map((s) => [s.name, s.layer] as const));
+  const merge = (base: Obj, overlay: Readonly<Obj>, source: string, prefix: string): Obj => {
+    const out: Obj = { ...base };
+    for (const [key, value] of Object.entries(overlay)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      const prior = out[key];
+      if (prior === undefined) {
+        out[key] = isRecord(value) ? merge({}, value, source, path) : Array.isArray(value) ? [...value] : value;
+        if (!isRecord(value) && !Array.isArray(value)) setBy.set(path, source);
+      } else if (isRecord(prior) && isRecord(value)) {
+        out[key] = merge(prior, value, source, path);
+      } else if (Array.isArray(prior) && Array.isArray(value)) {
+        out[key] = [...prior, ...value];
+      } else {
+        if (canonicalJson(prior) !== canonicalJson(value)) {
+          const earlier = setBy.get(path) ?? 'an earlier layer';
+          findings.push({
+            severity: 'soft',
+            code: 'setting-conflict',
+            message: `${source} sets ${path} to ${canonicalJson(value)}, over ${canonicalJson(prior)} from ${earlier}. The later value is used.`,
+            host,
+            ...(layerOf.get(source) === undefined ? {} : { layer: layerOf.get(source)! }),
+            path,
+          });
+        }
+        out[key] = isRecord(value) ? merge({}, value, source, path) : Array.isArray(value) ? [...value] : value;
+        setBy.set(path, source);
+      }
+    }
+    return out;
+  };
+  let settings: Obj = {};
+  for (const source of sources) settings = merge(settings, source.settings, source.name, '');
+  // The profile's top layer is where a clash is settled: when it set the final value, the clash is resolved.
+  const open = options.settledBy === undefined ? findings : findings.filter((f) => setBy.get(f.path ?? '') !== options.settledBy);
+  return { settings, findings: open };
+}
+
+/**
+ * Claude Code effort levels a settings file accepts. In user settings (which a compiled root is),
+ * Claude ignores a top-level `effortLevel` for Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 and newer,
+ * so the level goes under `modelSettings.<model>.effortLevel`. `max` isn't accepted in settings at
+ * all, so it goes to the launcher as CLAUDE_CODE_EFFORT_LEVEL. Source: code.claude.com/docs/en
+ * settings-reference (effortLevel, modelSettings) and model-config, read Dec 18 2026.
+ */
+const CLAUDE_SETTINGS_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+
+export interface ModelApplication {
+  findings: Finding[];
+  /** Env vars the launcher must set for the choice to hold. */
+  env: Record<string, string>;
+}
+
+/**
+ * Writes the band's choice into the merged settings, first in the file. A layer that set the keys
+ * the band owns gets a soft `model-set-in-settings` finding and its value is replaced.
+ */
+export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[]): ModelApplication {
+  const findings: Finding[] = [];
+  const env: Record<string, string> = {};
+  const flag = (source: SettingsSource, path: string, why: string) =>
+    findings.push({
+      severity: 'soft',
+      code: 'model-set-in-settings',
+      message: `${source.name} sets ${path} in its ${host} settings; ${why}`,
+      host,
+      ...(source.layer === undefined ? {} : { layer: source.layer }),
+      path,
+    });
+
+  if (host === 'codex') {
+    for (const source of sources) {
+      for (const key of ['model', 'model_reasoning_effort']) {
+        if (source.settings[key] !== undefined) flag(source, key, "the profile's model band decides it, so that value is replaced.");
+      }
+    }
+    const rest = { ...settings };
+    delete rest.model;
+    delete rest.model_reasoning_effort;
+    clear(settings);
+    settings.model = choice.model;
+    if (choice.effort !== undefined) settings.model_reasoning_effort = choice.effort;
+    Object.assign(settings, rest);
+    return { findings, env };
+  }
+
+  for (const source of sources) {
+    if (source.settings.model !== undefined) flag(source, 'model', "the profile's model band decides it, so that value is replaced.");
+    if (source.settings.effortLevel !== undefined) {
+      flag(source, 'effortLevel', "Claude ignores a top-level effortLevel in user settings for current models, and the band sets effort, so it is dropped.");
+    }
+    const ms = source.settings.modelSettings;
+    if (isRecord(ms) && isRecord(ms[choice.model]) && (ms[choice.model] as Obj).effortLevel !== undefined) {
+      flag(source, `modelSettings.${choice.model}.effortLevel`, "the profile's model band decides it, so that value is replaced.");
+    }
+  }
+  const rest = { ...settings };
+  delete rest.model;
+  delete rest.effortLevel;
+  clear(settings);
+  settings.model = choice.model;
+  Object.assign(settings, rest);
+  const modelSettings: Obj = isRecord(settings.modelSettings) ? { ...settings.modelSettings } : {};
+  const entry: Obj = isRecord(modelSettings[choice.model]) ? { ...(modelSettings[choice.model] as Obj) } : {};
+  delete entry.effortLevel;
+  if (choice.effort !== undefined && CLAUDE_SETTINGS_EFFORTS.has(choice.effort)) {
+    entry.effortLevel = choice.effort;
+  } else if (choice.effort !== undefined) {
+    env.CLAUDE_CODE_EFFORT_LEVEL = choice.effort;
+  }
+  if (Object.keys(entry).length > 0) modelSettings[choice.model] = entry;
+  else delete modelSettings[choice.model];
+  if (Object.keys(modelSettings).length > 0) settings.modelSettings = modelSettings;
+  else delete settings.modelSettings;
+  return { findings, env };
+}
+
+function clear(obj: Obj): void {
+  for (const key of Object.keys(obj)) delete obj[key];
+}
+
+export interface ClaudePermissionSource {
+  list: 'allow' | 'ask' | 'deny';
+  rule: string;
+  layer: string;
+}
+
+/** Concatenates every source's Claude permission lists as-is (no dedupe, no flattening). */
+export function concatClaudePermissions(
+  sources: readonly { name: string; permissions: PermissionFragments['claude-code'] }[],
+): { allow: string[]; ask: string[]; deny: string[]; provenance: ClaudePermissionSource[] } {
+  const out = { allow: [] as string[], ask: [] as string[], deny: [] as string[], provenance: [] as ClaudePermissionSource[] };
+  for (const list of ['allow', 'ask', 'deny'] as const) {
+    for (const source of sources) {
+      for (const rule of source.permissions?.[list] ?? []) {
+        out[list].push(rule);
+        out.provenance.push({ list, rule, layer: source.name });
+      }
+    }
+  }
+  return out;
+}
+
+/** Concatenates Codex rules text, each block under a comment naming its layer. */
+export function concatCodexRules(
+  profile: ResolvedProfile,
+  sources: readonly { name: string; layer?: string; rules: string }[],
+): { text: string | undefined; provenance: { layer: string; lines: number }[] } {
+  const blocks: string[] = [];
+  const provenance: { layer: string; lines: number }[] = [];
+  for (const source of sources) {
+    const text = source.rules.trim();
+    if (!text) continue;
+    blocks.push(`# --- ${source.name} ---\n${text}`);
+    provenance.push({ layer: source.layer ?? source.name, lines: text.split('\n').length });
+  }
+  if (blocks.length === 0) return { text: undefined, provenance };
+  const header =
+    `# Generated by agent-hats for profile "${profile.name}" (inputs ${profile.inputsHash.slice(0, 12)}).\n` +
+    `# Every hat's rules, concatenated in wearing order. Codex evaluates them; agent-hats doesn't flatten them.`;
+  return { text: `${header}\n\n${blocks.join('\n\n')}\n`, provenance };
+}
+
+export function renderClaudeSettings(settings: Obj): string {
+  return `${JSON.stringify(settings, null, 2)}\n`;
+}
+
+export function renderCodexConfig(profile: ResolvedProfile, settings: Obj): string {
+  const header = `# Generated by agent-hats for profile "${profile.name}" (inputs ${profile.inputsHash.slice(0, 12)}). Edit the hats and rebuild.\n`;
+  return `${header}${stringifyToml(settings)}\n`;
+}

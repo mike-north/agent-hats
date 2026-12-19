@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "compiler": {
+    "name": "agent-hats",
+    "version": "0.0.0"
+  },
+  "profile": "broken",
+  "inputsHash": "6ce87a39aa3cbe0ec8d48592e3d2ea98eee4d0cd0a257a9be1f173ce2b8bbeb3",
+  "inputs": {
+    "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
+    "layers": [
+      {
+        "kind": "hat",
+        "name": "baseline",
+        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+      },
+      {
+        "kind": "profile",
+        "name": "broken",
+        "hash": "05f3cf5080ccce09ca23b58ed6ea7bb82541491f59834d173ed3ff495fc2da3e"
+      }
+    ],
+    "marketplaces": {}
+  },
+  "effectiveBand": [
+    {
+      "model": "claude-opus-5-5"
+    }
+  ],
+  "hosts": {
+    "claude-code": {
+      "status": "skipped",
+      "reason": "profile-error",
+      "detail": "Profile wears hat \"no-such-hat\", but hats/no-such-hat/hat.* doesn't exist."
+    },
+    "codex": {
+      "status": "skipped",
+      "reason": "profile-error",
+      "detail": "Profile wears hat \"no-such-hat\", but hats/no-such-hat/hat.* doesn't exist."
+    }
+  },
+  "permissionSources": {
+    "claude-code": [],
+    "codex": []
+  },
+  "findings": [
+    {
+      "severity": "hard",
+      "code": "hat-not-found",
+      "message": "Profile wears hat \"no-such-hat\", but hats/no-such-hat/hat.* doesn't exist.",
+      "layer": "no-such-hat"
+    }
+  ]
+}

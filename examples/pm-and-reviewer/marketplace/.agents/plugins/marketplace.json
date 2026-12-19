@@ -1,0 +1,8 @@
+{
+  "name": "hats-examples",
+  "interface": { "displayName": "hats-examples" },
+  "plugins": [
+    { "name": "bug-handoff", "source": { "source": "local", "path": "./plugins/bug-handoff" }, "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }, "category": "Productivity" },
+    { "name": "review-kit", "source": { "source": "local", "path": "./plugins/review-kit" }, "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }, "category": "Productivity" }
+  ]
+}

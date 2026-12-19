@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "if [ -n \"$AGENT_HATS_E2E_MARKERS\" ]; then echo review-kit-hook >> \"$AGENT_HATS_E2E_MARKERS/review-kit-hook.log\"; fi; exit 0" }
+        ]
+      }
+    ]
+  }
+}

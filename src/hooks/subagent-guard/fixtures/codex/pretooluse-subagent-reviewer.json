@@ -1,0 +1,22 @@
+{
+  "_note": "Synthetic. Shaped from the fields reported by the Dec 18, 2026 experiment on macOS; ids, paths and values are made up. Replace with captured payloads when a host is upgraded (see README).",
+  "host": "codex",
+  "hostVersion": "0.178.0",
+  "role": "subagent",
+  "payload": {
+    "session_id": "019b3a5e-7c2d-7f10-9a4e-2b6c1d8e0f31",
+    "turn_id": "turn-3",
+    "cwd": "/Users/example/src/demo",
+    "hook_event_name": "PreToolUse",
+    "model": "example-model",
+    "permission_mode": "default",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "ls"
+    },
+    "transcript_path": "/Users/example/.codex/sessions/2026/12/18/rollout-2026-12-18T12-25-41-019b3a61-0d4e-7a22-8c31-5e7f9a0b1c42.jsonl",
+    "tool_use_id": "call_sub_1",
+    "agent_id": "019b3a61-0d4e-7a22-8c31-5e7f9a0b1c42",
+    "agent_type": "reviewer"
+  }
+}

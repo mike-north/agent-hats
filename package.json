@@ -1,0 +1,39 @@
+{
+  "name": "agent-hats",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Compose agent hats (mixins) into per-role config roots for Claude Code and Codex.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mike-north/agent-hats.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "bin": {
+    "hats": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts"
+  },
+  "scripts": {
+    "hats": "node src/cli.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "golden:update": "UPDATE_GOLDEN=1 vitest run"
+  },
+  "dependencies": {
+    "@ai-plugin-marketplace/normalizer": "^0.3.0",
+    "smol-toml": "^1.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^5.1.2"
+  }
+}

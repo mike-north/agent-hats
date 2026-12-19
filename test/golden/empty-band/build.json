@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "compiler": {
+    "name": "agent-hats",
+    "version": "0.0.0"
+  },
+  "profile": "empty-band",
+  "inputsHash": "552c953879b0cdad073105fd100f24f14b699867951eba3664251e633a5a9e54",
+  "inputs": {
+    "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
+    "layers": [
+      {
+        "kind": "hat",
+        "name": "baseline",
+        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+      },
+      {
+        "kind": "hat",
+        "name": "opus-only",
+        "hash": "fa01860f677443da58f2e095d5de5bed088c05f4f2618559b8e12ad2d27848e4"
+      },
+      {
+        "kind": "profile",
+        "name": "empty-band",
+        "hash": "c0318558cb3e9c52695a33b7dfe8f94f5be433ce4b9659716167bb59088fe8ae"
+      }
+    ],
+    "marketplaces": {}
+  },
+  "effectiveBand": [],
+  "hosts": {
+    "claude-code": {
+      "status": "skipped",
+      "reason": "empty-model-band",
+      "detail": "The profile's model band is empty after narrowing."
+    },
+    "codex": {
+      "status": "skipped",
+      "reason": "empty-model-band",
+      "detail": "The profile's model band is empty after narrowing."
+    }
+  },
+  "permissionSources": {
+    "claude-code": [],
+    "codex": []
+  },
+  "findings": [
+    {
+      "severity": "hard",
+      "code": "empty-model-band",
+      "message": "No model in the profile's band survives the narrowing from opus-only, so nothing is built.",
+      "layer": "empty-band"
+    }
+  ]
+}

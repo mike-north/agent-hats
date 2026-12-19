@@ -1,0 +1,9 @@
+{
+  "deny": [
+    "Edit(/src/**)",
+    "Edit(/test/**)",
+    "Bash(npm test:*)",
+    "Bash(pnpm test:*)",
+    "Bash(npx vitest:*)"
+  ]
+}

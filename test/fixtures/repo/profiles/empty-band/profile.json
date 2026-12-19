@@ -1,0 +1,1 @@
+{ "name": "empty-band", "hats": ["baseline", "opus-only"], "modelBand": [{ "model": "gpt-6.1-sol" }] }

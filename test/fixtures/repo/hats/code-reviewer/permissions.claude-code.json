@@ -1,0 +1,1 @@
+{ "allow": ["Bash(git diff:*)", "Bash(git log:*)"] }

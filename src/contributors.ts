@@ -1,0 +1,41 @@
+import { access } from 'node:fs/promises';
+import type { BuildContributor } from './types.ts';
+
+/**
+ * Contributors the CLI runs by default, in this order. A sibling module joins by exporting either a
+ * factory (`create...Contributor()`, called with no arguments) or a ready BuildContributor under one
+ * of the names listed for its file. Until the file exists it is skipped.
+ */
+const KNOWN: readonly { file: string; exports: readonly string[] }[] = [
+  { file: './plugins/index.ts', exports: ['createPluginsContributor', 'pluginsContributor'] },
+  { file: './hooks/subagent-guard/index.ts', exports: ['createSubagentGuardContributor', 'subagentGuardContributor'] },
+];
+
+function isContributor(value: unknown): value is BuildContributor {
+  return !!value && typeof (value as BuildContributor).contribute === 'function' && typeof (value as BuildContributor).name === 'string';
+}
+
+export async function defaultContributors(): Promise<BuildContributor[]> {
+  const found: BuildContributor[] = [];
+  for (const { file, exports } of KNOWN) {
+    const url = new URL(file, import.meta.url);
+    try {
+      await access(url);
+    } catch {
+      continue;
+    }
+    const mod = (await import(url.href)) as Record<string, unknown>;
+    let contributor: unknown;
+    for (const name of exports) {
+      const value = mod[name];
+      if (value === undefined) continue;
+      contributor = typeof value === 'function' && !isContributor(value) ? await (value as () => unknown)() : value;
+      break;
+    }
+    if (!isContributor(contributor)) {
+      throw new Error(`${file} exists but exports no BuildContributor as ${exports.join(' or ')}`);
+    }
+    found.push(contributor);
+  }
+  return found;
+}

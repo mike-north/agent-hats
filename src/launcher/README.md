@@ -1,0 +1,105 @@
+# Launcher and sync (crawl steps 6 and 7)
+
+```
+hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--isolated]
+         [--no-rebuild] [--offline] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
+hats resume [session] [-- host args]      hats resume --list
+```
+
+`src/cli.ts` dispatches `run` and `resume` here (`hats run ...`); `node src/launcher/cli.ts run ...`
+also works.
+
+## What a launch does
+
+1. **Freshness.** `checkFreshness`; when the hats changed, `build()` with the default contributors.
+   If the repo can't be read but a build exists, it uses the build and says so. `--no-rebuild`
+   skips the check.
+2. **Missing build.** No root for the host: one line from `build.json` and exit code 3, e.g.
+   `Profile "security-reviewer" has no Claude Code build: claude-code offers none of the profile's
+   band (gpt-6.1-sol at xhigh) ... (no-acceptable-model). It is built for Codex.`
+3. **Links** (login first, then bookkeeping), never deleting data: a real file in a link's place
+   is adopted when the target is missing and set aside otherwise. After the session, a file a host
+   wrote over its link (temp file + rename) is treated as newest, moved to the target, and the link
+   restored.
+4. **Trust in.** Claude: allowlist from the real `.claude.json` into the profile's. Codex: real
+   `[projects."<path>"] trust_level` entries into the compiled `config.toml`.
+5. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
+   string every time: Claude keys its Keychain entry to it). Ambient `CLAUDE_CONFIG_DIR`,
+   `CODEX_HOME`, `CODEX_SQLITE_HOME` are scrubbed. Also set: `AGENT_HATS_PROFILE`, `_HOST`,
+   `_SESSION`, `_REAL_CLAUDE_DIR`, `_REAL_CODEX_HOME` (so a nested `hats run` finds the real homes).
+   Claude gets `--plugin-dir` per `launch.pluginDirs`, then `launch.args`, then `--session-id <uuid>`
+   unless your args pick a session or run a subcommand. Codex gets `launch.args`, then
+   `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
+6. **On exit.** Restore links, write trust grants back (trust key only, false -> true only), find
+   the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
+   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`.
+
+`hats resume` reruns the same profile and host in the recorded folder with `--resume <id>`
+(Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
+
+## Bookkeeping shared with the real home
+
+| Host | Linked from the real home | Per root |
+| --- | --- | --- |
+| Claude | `projects/` (transcripts and auto memory), `history.jsonl`, `file-history/`, `paste-cache/` | `sessions/` (running-session markers), `backups/`, everything else Claude writes |
+| Codex | `sessions/`, `archived_sessions/`, `history.jsonl`; SQLite state via `CODEX_SQLITE_HOME` = the real one | `log/`, `shell_snapshots/`, `installation_id`, `skills/.system`, everything else |
+
+Sharing `projects/` shares Claude's auto memory across profiles, and sharing the SQLite home
+shares Codex memories (`memories_1.sqlite`). That follows the "link bookkeeping" decision; a
+profile that shouldn't see them can turn auto memory off in its settings, or launch `--isolated`.
+
+## Login strategies
+
+Login is per host and swappable (`--login`, or `AGENT_HATS_LOGIN_CLAUDE` / `AGENT_HATS_LOGIN_CODEX`).
+
+| Strategy | Claude | Codex |
+| --- | --- | --- |
+| `per-root` (default) | Login files kept in `$XDG_STATE_HOME/agent-hats/login/<profile>/claude-code/` (`.credentials.json`, `.claude.json`) and linked in; Keychain entry keyed to the root's stable path. Sign in once per profile. | `auth.json` kept in `.../login/<profile>/codex/` and linked in. With the keyring store, an entry per CODEX_HOME if Codex keys it that way. Sign in once per profile. |
+| `link-real` | Links the real `.credentials.json`. Only shares a login that is a file (Linux, Windows, or macOS after a Keychain write failure). | Links the real `auth.json`. Works with `cli_auth_credentials_store = "file"`. Tested on 0.179. |
+| `shared-store` | Not offered: Claude keys its Keychain entry per config folder. | Links nothing; for a keyring entry every CODEX_HOME shares. |
+
+### Picking a Codex login strategy: the throwaway CODEX_HOME test
+
+Run on a Mac where Codex signs in with a hardware key:
+
+```
+mkdir -p ~/hats-test/codex-home
+CODEX_HOME=~/hats-test/codex-home codex login status
+ls ~/.codex/auth.json
+grep cli_auth_credentials_store ~/.codex/config.toml
+```
+
+- **Throwaway home says "Logged in" with nothing in it** -> the keyring entry is shared by every
+  CODEX_HOME: `shared-store`.
+- **"Not logged in", and `~/.codex/auth.json` exists** -> your login is a file: `link-real`
+  (confirm with `ln -s ~/.codex/auth.json ~/hats-test/codex-home/auth.json` and the same status
+  command).
+- **"Not logged in", and no `~/.codex/auth.json`** -> the keyring entry is keyed per CODEX_HOME:
+  keep `per-root` and sign in once per profile, like Claude. The alternative,
+  `cli_auth_credentials_store = "file"` plus `link-real`, puts a plaintext token on disk.
+- **macOS asks to allow Keychain access** -> that is the Keychain item's access list, which names
+  the app that created it (your belief that it's bound to the signed Codex executable fits this).
+  It's about which `codex` binary runs, not about CODEX_HOME, so the launcher can't change it:
+  run the same `codex` the login was made with (`AGENT_HATS_CODEX_BIN` pins it), or allow it once.
+
+Then a `codex exec "say hi"` in the throwaway home confirms a request goes through, not only the
+status line.
+
+## Sync details
+
+- Claude reads `<CLAUDE_CONFIG_DIR>/.claude.json` (an older non-empty `.config.json` in the folder
+  wins). Without `CLAUDE_CONFIG_DIR`, `~/.claude.json` beside `~/.claude`.
+- Copied in: `hasCompletedOnboarding`, `lastOnboardingVersion`, `theme`, and per project
+  `hasTrustDialogAccepted`, `hasCompletedProjectOnboarding`, `projectOnboardingSeenCount`,
+  `hasClaudeMdExternalIncludesApproved`. Booleans only grant, counters only grow.
+- Never copied: `mcpServers` (top level and per project), `enabledMcpjsonServers`,
+  `disabledMcpjsonServers`, `enableAllProjectMcpServers`, `allowedTools`, `oauthAccount`, `userID`,
+  `customApiKeyResponses`, `bypassPermissionsModeAccepted`, and anything else not listed above.
+- Writes go through symlinks (a dotfiles-managed `~/.claude.json` stays a link) and keep the
+  file's mode. The real Codex `config.toml` is edited line by line, never re-serialized; each edit
+  is checked by parsing, and an edit that would change anything else is refused and reported.
+- Trust syncs at launch and exit, and while the session runs: the trust watcher
+  (`src/watch/README.md`) writes a grant made in the session back right away and brings a grant
+  made in your normal setup in. `--no-watch` turns the watcher off for one launch.
+- `hats blind` (`src/recipes/blind-subject/README.md`) is the stronger `--isolated`: a fresh root
+  per launch in a seat, an empty HOME, memory off, a small env, transcripts archived per run.

@@ -1,0 +1,398 @@
+/**
+ * agent-hats shared types.
+ *
+ * Sibling modules (src/plugins/, src/launcher/, src/sync/, src/hooks/subagent-guard/)
+ * code against these. Keep them stable.
+ *
+ * Vocabulary:
+ * - hat: a mixin that only adds.
+ * - agent profile: an ordered hat list plus the profile's own top layer and a model band.
+ * - compiled agent profile: out/<profile>/{.claude,.codex,build.json}, a throwaway cache.
+ * - agent: a compiled profile running in a session (launcher's concern).
+ */
+
+// ---------------------------------------------------------------------------
+// Hosts
+// ---------------------------------------------------------------------------
+
+/** Host identity, matching the normalizer's `hostForTarget('claude') -> 'claude-code'`. */
+export type HostId = 'claude-code' | 'codex';
+
+export const HOST_IDS: readonly HostId[] = ['claude-code', 'codex'] as const;
+
+/** Folder name of each host's config root inside a compiled profile. */
+export const HOST_ROOT_DIR: Readonly<Record<HostId, '.claude' | '.codex'>> = {
+  'claude-code': '.claude',
+  codex: '.codex',
+};
+
+/** Environment variable that points each host at its config root. */
+export const HOST_ROOT_ENV: Readonly<Record<HostId, 'CLAUDE_CONFIG_DIR' | 'CODEX_HOME'>> = {
+  'claude-code': 'CLAUDE_CONFIG_DIR',
+  codex: 'CODEX_HOME',
+};
+
+/** Fixed file names the compiler writes inside each root. */
+export const HOST_FILES = {
+  'claude-code': { instructions: 'CLAUDE.md', settings: 'settings.json', outputStylesDir: 'output-styles' },
+  codex: { instructions: 'AGENTS.md', settings: 'config.toml', rules: 'rules/agent-hats.rules' },
+} as const;
+
+// ---------------------------------------------------------------------------
+// Model band
+// ---------------------------------------------------------------------------
+
+/**
+ * Effort level. Free string on purpose: hosts name levels differently
+ * (Claude: low..max, Codex: minimal..xhigh). The harness catalog says which exist.
+ */
+export type Effort = string;
+
+/**
+ * One acceptable (model, effort) pair. `effort` omitted means "the host's default
+ * effort for this model". In a hat's narrowing band, an entry without `effort`
+ * accepts that model at any effort.
+ */
+export interface ModelBandEntry {
+  model: string;
+  effort?: Effort;
+}
+
+/** Acceptable pairs in preference order. */
+export type ModelBand = readonly ModelBandEntry[];
+
+// ---------------------------------------------------------------------------
+// Harness catalog (hand-kept data with evidence)
+// ---------------------------------------------------------------------------
+
+export interface CatalogModel {
+  /** Model id as written into the host's settings (`model`). */
+  id: string;
+  /** Effort levels the host offers for this model. Empty means the host takes no effort setting. */
+  efforts: readonly Effort[];
+  /** Where the fact came from ("docs URL", "observed in Codex 0.178", "unverified"). */
+  evidence: string;
+}
+
+export interface HarnessCatalogEntry {
+  host: HostId;
+  models: readonly CatalogModel[];
+  /** Free-form notes, for people. */
+  notes?: string;
+}
+
+export interface HarnessCatalog {
+  schema: 1;
+  hosts: Readonly<Record<HostId, HarnessCatalogEntry>>;
+}
+
+// ---------------------------------------------------------------------------
+// Layers: hats and the profile's top layer share one shape
+// ---------------------------------------------------------------------------
+
+/** `<plugin>@<marketplace>`, for example `"code-review@my-plugins"`. */
+export type PluginRefString = `${string}@${string}`;
+
+export interface PluginRef {
+  plugin: string;
+  marketplace: string;
+  /** The string as written in the hat. */
+  raw: string;
+}
+
+/** Claude Code permission lists, as in settings.json `permissions`. Concatenated as-is. */
+export interface ClaudePermissions {
+  allow?: readonly string[];
+  ask?: readonly string[];
+  deny?: readonly string[];
+}
+
+/** Settings fragments, each in its host's own format. */
+export interface SettingsFragments {
+  /** A settings.json fragment (JSON object). */
+  'claude-code'?: Readonly<Record<string, unknown>>;
+  /** A config.toml fragment, as a parsed object or as TOML text. */
+  codex?: Readonly<Record<string, unknown>> | string;
+}
+
+/** Approval / permission rules, each in its host's own format. Concatenated, never flattened. */
+export interface PermissionFragments {
+  'claude-code'?: ClaudePermissions;
+  /** Codex execpolicy rules text (Starlark `prefix_rule(...)` lines), written to rules/agent-hats.rules. */
+  codex?: string;
+}
+
+/** Instruction text. A plain string is shared by every host; the object form adds per-host text. */
+export type InstructionsInput =
+  | string
+  | {
+      shared?: string;
+      'claude-code'?: string;
+      codex?: string;
+    };
+
+/**
+ * What a layer (a hat, or a profile's top layer) may add. Everything only adds.
+ *
+ * File conventions inside a hat or profile folder, read in addition to the inline fields
+ * (inline text comes first, then the file):
+ * - instructions.md, instructions.claude-code.md, instructions.codex.md
+ * - settings.claude-code.json, settings.codex.toml
+ * - permissions.claude-code.json ({allow, ask, deny}), rules.codex.rules
+ * - system-prompt.md, system-prompt.claude-code.md, system-prompt.codex.md
+ * - subagents.json (read by src/hooks/subagent-guard/)
+ *
+ * Reserved for plugin-shaped top-level content, which src/plugins/ wraps into a generated plugin:
+ * skills/, agents/, commands/, hooks/claude.yaml, .mcp.json. The core loader doesn't read them.
+ */
+export interface LayerContent {
+  /** Plugin references at aipm marketplaces. Resolved and installed by src/plugins/. */
+  plugins?: readonly PluginRefString[];
+  instructions?: InstructionsInput;
+  settings?: SettingsFragments;
+  permissions?: PermissionFragments;
+  /** A narrowing band: the profile's band is intersected with it. */
+  modelBand?: ModelBand;
+  /**
+   * Text added to the host's system prompt (Claude: a custom output style in the root;
+   * Codex: `developer_instructions` in config.toml). Additive on both hosts.
+   */
+  systemPrompt?: InstructionsInput;
+  /** Per-subagent limits, raw; validated by src/hooks/subagent-guard/. Same shape as subagents.json. */
+  subagents?: unknown;
+}
+
+export interface HatDefinition extends LayerContent {
+  /** Must equal the hat's folder name under hats/. */
+  name: string;
+  description?: string;
+}
+
+export interface ProfileDefinition extends LayerContent {
+  /** Must equal the profile's folder name under profiles/. */
+  name: string;
+  description?: string;
+  /** Ordered hat names. Convention: `baseline` first. */
+  hats: readonly string[];
+  /** The profile's own band, in preference order. Required. */
+  modelBand: ModelBand;
+  /**
+   * Claude only: keep Claude Code's built-in software engineering instructions alongside the
+   * profile's system prompt (output style `keep-coding-instructions`). Default true.
+   */
+  keepCodingInstructions?: boolean;
+}
+
+/** Optional repo-level config: `hats.config.{ts,mjs,js,json}` at the hats repo root. */
+export interface HatsRepoConfig {
+  /** Marketplace name -> source. Read by src/plugins/. */
+  marketplaces?: Readonly<Record<string, MarketplaceSource>>;
+}
+
+export type MarketplaceSource =
+  | { kind: 'local'; path: string }
+  | { kind: 'git'; url: string; ref?: string };
+
+// ---------------------------------------------------------------------------
+// Loaded and resolved forms (what the compiler and contributors see)
+// ---------------------------------------------------------------------------
+
+/** Instructions after reading inline text and files, per host. */
+export interface ResolvedInstructions {
+  shared: string;
+  'claude-code': string;
+  codex: string;
+}
+
+/** A layer after loading: inline fields merged with its files, plugin refs parsed, hashed. */
+export interface LoadedLayer {
+  kind: 'hat' | 'profile';
+  name: string;
+  /** Absolute folder of the hat or profile. */
+  dir: string;
+  /** sha256 hex over the folder's files (sorted path + bytes). */
+  hash: string;
+  description?: string;
+  plugins: readonly PluginRef[];
+  instructions: ResolvedInstructions;
+  settings: {
+    'claude-code': Readonly<Record<string, unknown>>;
+    codex: Readonly<Record<string, unknown>>;
+  };
+  permissions: {
+    'claude-code': Required<ClaudePermissions>;
+    codex: string;
+  };
+  modelBand?: ModelBand;
+  /** System prompt text after reading inline text and files, per host. Optional so hand-built layers stay valid. */
+  systemPrompt?: ResolvedInstructions;
+  /** Inline `subagents`, or the parsed subagents.json when there is no inline value. */
+  subagents?: unknown;
+}
+
+export interface ResolvedProfile {
+  name: string;
+  /** Hats in wearing order, then the profile's top layer last. */
+  layers: readonly LoadedLayer[];
+  /** The profile's own declared band (before intersection). */
+  declaredBand: ModelBand;
+  /** From ProfileDefinition.keepCodingInstructions; absent means true. */
+  keepCodingInstructions?: boolean;
+  /** sha256 over: compiler version, catalog hash, every layer hash in order. */
+  inputsHash: string;
+  repoDir: string;
+  repoConfig: HatsRepoConfig;
+}
+
+// ---------------------------------------------------------------------------
+// Findings
+// ---------------------------------------------------------------------------
+
+/**
+ * hard: the host (or, with no host, the whole profile) is not built.
+ * soft: built, but the role-curator agent should look.
+ */
+export type FindingSeverity = 'hard' | 'soft';
+
+export interface Finding {
+  severity: FindingSeverity;
+  /** Stable kebab-case code, e.g. `empty-model-band`, `setting-conflict`. */
+  code: string;
+  message: string;
+  /** Absent means the finding is about the whole profile. */
+  host?: HostId;
+  /** Hat or profile name the finding is about. */
+  layer?: string;
+  /** Settings key path or file path the finding is about. */
+  path?: string;
+}
+
+// ---------------------------------------------------------------------------
+// File changes (same spirit as the normalizer's HostFileChange)
+// ---------------------------------------------------------------------------
+
+/**
+ * Paths are relative to the compiled profile folder (out/<profile>/), POSIX separators.
+ * Changes apply in order. `remove` deletes a file or a whole folder; an absent path is a no-op.
+ */
+export type FileChange =
+  | { type: 'write'; path: string; content: string | Uint8Array; mode?: number }
+  | { type: 'remove'; path: string };
+
+// ---------------------------------------------------------------------------
+// Contributors: how sibling modules add to a host build without editing core
+// ---------------------------------------------------------------------------
+
+export interface ModelChoice {
+  model: string;
+  effort?: Effort;
+}
+
+export interface ContributorContext {
+  host: HostId;
+  profile: ResolvedProfile;
+  /** The band entry chosen for this host. */
+  model: ModelChoice;
+  /** Absolute path of out/<profile>/ (may not exist yet; do not write directly). */
+  profileOutDir: string;
+  /** '.claude' or '.codex'. FileChange paths for this host start with it. */
+  rootDir: '.claude' | '.codex';
+}
+
+/** Hints the launcher needs that are not files, recorded in build.json per host. */
+export interface LaunchHints {
+  /** Claude: plugin folders (relative to out/<profile>/) to pass as --plugin-dir. */
+  pluginDirs?: readonly string[];
+  /** Extra CLI args for the host binary. */
+  args?: readonly string[];
+  /** Extra env vars. */
+  env?: Readonly<Record<string, string>>;
+}
+
+/**
+ * An input outside the hats repo that a build used, so the launcher can tell when it moved.
+ * A contributor reports one for each marketplace it read.
+ */
+export type ExternalSource =
+  | { kind: 'git-marketplace'; name: string; url: string; ref?: string; commit: string }
+  | { kind: 'local-marketplace'; name: string; path: string; commit?: string };
+
+export interface ContributorResult {
+  changes?: readonly FileChange[];
+  /** External inputs used (marketplace commits). Recorded in build.json and checked for freshness. */
+  sources?: readonly ExternalSource[];
+  /** Host-format settings fragment, merged as the base under every layer (layers win scalars). */
+  settings?: Readonly<Record<string, unknown>>;
+  /** Extra permission rules, concatenated after the layers' rules. */
+  permissions?: PermissionFragments;
+  findings?: readonly Finding[];
+  launch?: LaunchHints;
+}
+
+export interface BuildContributor {
+  /** Short id, e.g. 'plugins', 'subagent-guard'. Shown in findings and build.json. */
+  name: string;
+  contribute(ctx: ContributorContext): ContributorResult | Promise<ContributorResult>;
+}
+
+// ---------------------------------------------------------------------------
+// Build output: build.json
+// ---------------------------------------------------------------------------
+
+export type SkipReason =
+  | 'no-acceptable-model' // the host offers no model in the profile's (intersected) band
+  | 'empty-model-band' // the intersected band is empty (whole profile)
+  | 'hard-finding' // a hard finding for this host (e.g. missing plugin)
+  | 'profile-error'; // a hard finding with no host (whole profile)
+
+export type HostBuildStatus =
+  | {
+      status: 'built';
+      root: '.claude' | '.codex';
+      model: ModelChoice;
+      /** Files the compiler owns inside out/<profile>/, sorted. Anything else in the root is left alone. */
+      files: readonly string[];
+      launch: LaunchHints;
+    }
+  | {
+      status: 'skipped';
+      reason: SkipReason;
+      /** One line a person can read, for the launcher's "why is there no build" message. */
+      detail: string;
+    };
+
+export interface BuildJson {
+  schema: 1;
+  compiler: { name: 'agent-hats'; version: string };
+  profile: string;
+  /** Compare with a fresh resolve to decide whether to rebuild (launcher freshness check). */
+  inputsHash: string;
+  inputs: {
+    catalog: string;
+    layers: readonly { kind: 'hat' | 'profile'; name: string; hash: string }[];
+    /** Marketplaces the contributors read, by name. Not part of inputsHash; checked by checkFreshness. */
+    marketplaces: Readonly<Record<string, ExternalSource>>;
+  };
+  /** The band after intersecting every layer's narrowing band. */
+  effectiveBand: ModelBand;
+  hosts: Readonly<Record<HostId, HostBuildStatus>>;
+  /** Where each permission rule came from, so the curator can find buried allows. */
+  permissionSources: {
+    'claude-code': readonly { list: 'allow' | 'ask' | 'deny'; rule: string; layer: string }[];
+    codex: readonly { layer: string; lines: number }[];
+  };
+  findings: readonly Finding[];
+}
+
+/** Name of the build record inside out/<profile>/. */
+export const BUILD_JSON = 'build.json';
+
+export interface BuildResult {
+  profile: string;
+  outDir: string;
+  build: BuildJson;
+  /** Every change applied (or that would be applied, with dryRun). */
+  changes: readonly FileChange[];
+  /** True when any hard finding exists. */
+  failed: boolean;
+}

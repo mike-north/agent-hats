@@ -1,0 +1,8 @@
+{
+  "name": "hats-examples",
+  "owner": { "name": "agent-hats examples" },
+  "plugins": [
+    { "name": "bug-handoff", "source": "./plugins/bug-handoff", "description": "File and read deferred-bug records." },
+    { "name": "review-kit", "source": "./plugins/review-kit", "description": "Review checklist and a shell-call audit hook." }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "_note": "Synthetic. Shaped from the fields reported by the Dec 18, 2026 experiment on macOS; ids, paths and values are made up. Replace with captured payloads when a host is upgraded (see README).",
+  "host": "claude-code",
+  "hostVersion": "2.1.351",
+  "role": "main",
+  "payload": {
+    "session_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+    "transcript_path": "/Users/example/.claude/projects/-Users-example-src-demo/6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b.jsonl",
+    "cwd": "/Users/example/src/demo",
+    "permission_mode": "default",
+    "hook_event_name": "PreToolUse",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": "ls",
+      "description": "List files"
+    },
+    "tool_use_id": "toolu_main_1"
+  }
+}

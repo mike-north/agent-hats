@@ -1,0 +1,470 @@
+import { access, readdir, readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parse as parseToml } from 'smol-toml';
+import type {
+  Finding,
+  HarnessCatalog,
+  HatsRepoConfig,
+  InstructionsInput,
+  LoadedLayer,
+  ModelBand,
+  PluginRef,
+  ResolvedInstructions,
+  ResolvedProfile,
+} from '../types.ts';
+import { catalogHash } from './catalog.ts';
+import { HatsError } from './errors.ts';
+import { hashDir, hashParts, sha256 } from './hash.ts';
+import { COMPILER_VERSION } from './version.ts';
+
+const MODULE_EXTENSIONS = ['ts', 'mts', 'mjs', 'js', 'json'] as const;
+const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readOptional(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/** Finds `<base>.{ts,mts,mjs,js,json}` in dir. More than one is an error. */
+export async function findDefinitionFile(dir: string, base: string): Promise<string | undefined> {
+  const found: string[] = [];
+  for (const ext of MODULE_EXTENSIONS) {
+    const file = join(dir, `${base}.${ext}`);
+    if (await exists(file)) found.push(file);
+  }
+  if (found.length > 1) {
+    throw new HatsError('ambiguous-definition', `More than one ${base} file in ${dir}: ${found.join(', ')}`, dir);
+  }
+  return found[0];
+}
+
+/** Loads a definition module's default export (JSON is parsed). Cache-busted by content hash. */
+export async function loadDefinitionModule(file: string): Promise<unknown> {
+  const text = await readFile(file);
+  if (file.endsWith('.json')) {
+    try {
+      return JSON.parse(text.toString('utf8'));
+    } catch (error) {
+      throw new HatsError('definition-unreadable', `${file}: ${(error as Error).message}`, file);
+    }
+  }
+  const url = `${pathToFileURL(file).href}?v=${sha256(text).slice(0, 16)}`;
+  let mod: { default?: unknown };
+  try {
+    mod = (await import(url)) as { default?: unknown };
+  } catch (error) {
+    throw new HatsError('definition-unreadable', `${file}: ${(error as Error).message}`, file);
+  }
+  if (mod.default === undefined) {
+    throw new HatsError('definition-unreadable', `${file} has no default export`, file);
+  }
+  return mod.default;
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function checkStringArray(value: unknown, where: string): readonly string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some((v) => typeof v !== 'string')) {
+    throw new HatsError('invalid-definition', `${where} must be an array of strings`);
+  }
+  return value as string[];
+}
+
+function checkBand(value: unknown, where: string): ModelBand | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new HatsError('invalid-definition', `${where} must be an array`);
+  return value.map((entry, i) => {
+    if (!isRecord(entry) || typeof entry.model !== 'string' || !entry.model) {
+      throw new HatsError('invalid-definition', `${where}[${i}] needs a "model" string`);
+    }
+    if (entry.effort !== undefined && typeof entry.effort !== 'string') {
+      throw new HatsError('invalid-definition', `${where}[${i}].effort must be a string`);
+    }
+    return entry.effort === undefined ? { model: entry.model } : { model: entry.model, effort: entry.effort };
+  });
+}
+
+export function parsePluginRef(raw: string, where: string): PluginRef {
+  const at = raw.lastIndexOf('@');
+  const plugin = raw.slice(0, at);
+  const marketplace = raw.slice(at + 1);
+  if (at <= 0 || !plugin || !marketplace || marketplace.includes('/')) {
+    throw new HatsError('invalid-plugin-ref', `${where}: "${raw}" is not <plugin>@<marketplace>`);
+  }
+  return { plugin, marketplace, raw };
+}
+
+function parseTomlText(text: string, where: string): Record<string, unknown> {
+  try {
+    return parseToml(text) as Record<string, unknown>;
+  } catch (error) {
+    throw new HatsError('invalid-toml', `${where}: ${(error as Error).message}`);
+  }
+}
+
+function parseJsonObject(text: string, where: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new HatsError('invalid-json', `${where}: ${(error as Error).message}`);
+  }
+  if (!isRecord(parsed)) throw new HatsError('invalid-json', `${where} must hold a JSON object`);
+  return parsed;
+}
+
+function joinText(...parts: (string | undefined)[]): string {
+  return parts
+    .map((p) => (p ?? '').trim())
+    .filter((p) => p.length > 0)
+    .join('\n\n');
+}
+
+function resolveInstructionsInput(input: unknown, where: string): ResolvedInstructions {
+  if (input === undefined) return { shared: '', 'claude-code': '', codex: '' };
+  if (typeof input === 'string') return { shared: input, 'claude-code': '', codex: '' };
+  if (!isRecord(input)) throw new HatsError('invalid-definition', `${where} must be a string or an object`);
+  const out = { shared: '', 'claude-code': '', codex: '' };
+  for (const key of Object.keys(input)) {
+    if (key !== 'shared' && key !== 'claude-code' && key !== 'codex') {
+      throw new HatsError('invalid-definition', `${where} has unknown key "${key}"`);
+    }
+    const value = input[key];
+    if (typeof value !== 'string') throw new HatsError('invalid-definition', `${where}.${key} must be a string`);
+    out[key] = value;
+  }
+  return out;
+}
+
+const PERMISSION_LISTS = ['allow', 'ask', 'deny'] as const;
+
+function emptyPermissions(): Required<{ allow: string[]; ask: string[]; deny: string[] }> {
+  return { allow: [], ask: [], deny: [] };
+}
+
+function addClaudePermissions(target: ReturnType<typeof emptyPermissions>, value: unknown, where: string): void {
+  if (value === undefined) return;
+  if (!isRecord(value)) throw new HatsError('invalid-definition', `${where} must be an object`);
+  for (const list of PERMISSION_LISTS) target[list].push(...checkStringArray(value[list], `${where}.${list}`));
+}
+
+/** Pulls permissions.allow/ask/deny out of a settings.json fragment, so every rule flows one way. */
+function splitClaudeSettings(
+  settings: Record<string, unknown>,
+  permissions: ReturnType<typeof emptyPermissions>,
+  where: string,
+): Record<string, unknown> {
+  const perms = settings.permissions;
+  if (perms === undefined) return settings;
+  if (!isRecord(perms)) throw new HatsError('invalid-definition', `${where}.permissions must be an object`);
+  const rest: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(perms)) {
+    if ((PERMISSION_LISTS as readonly string[]).includes(key)) {
+      permissions[key as 'allow'].push(...checkStringArray(value, `${where}.permissions.${key}`));
+    } else rest[key] = value;
+  }
+  const out = { ...settings };
+  if (Object.keys(rest).length > 0) out.permissions = rest;
+  else delete out.permissions;
+  return out;
+}
+
+const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents']);
+const PROFILE_KEYS = new Set([...LAYER_KEYS, 'hats', 'keepCodingInstructions']);
+
+/**
+ * Turns a hat or profile definition plus the conventional files in its folder into a LoadedLayer.
+ * Throws HatsError for anything malformed.
+ */
+export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unknown): Promise<LoadedLayer> {
+  const folderName = dir.split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const where = `${kind} ${folderName}`;
+  if (!isRecord(value)) throw new HatsError('invalid-definition', `${where}: default export must be an object`, dir);
+  const allowed = kind === 'hat' ? LAYER_KEYS : PROFILE_KEYS;
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new HatsError('invalid-definition', `${where}: unknown field "${key}"`, dir);
+  }
+  if (value.name !== folderName) {
+    throw new HatsError('name-mismatch', `${where}: name is "${String(value.name)}" but the folder is "${folderName}"`, dir);
+  }
+  if (!NAME_PATTERN.test(folderName)) {
+    throw new HatsError('invalid-name', `${where}: names use lowercase letters, digits, ".", "_" and "-"`, dir);
+  }
+  if (value.description !== undefined && typeof value.description !== 'string') {
+    throw new HatsError('invalid-definition', `${where}: description must be a string`, dir);
+  }
+
+  const plugins = checkStringArray(value.plugins, `${where}: plugins`).map((raw) => parsePluginRef(raw, where));
+
+  // Instructions: inline first, then files.
+  const inline = resolveInstructionsInput(value.instructions as InstructionsInput | undefined, `${where}: instructions`);
+  const instructions: ResolvedInstructions = {
+    shared: joinText(inline.shared, await readOptional(join(dir, 'instructions.md'))),
+    'claude-code': joinText(inline['claude-code'], await readOptional(join(dir, 'instructions.claude-code.md'))),
+    codex: joinText(inline.codex, await readOptional(join(dir, 'instructions.codex.md'))),
+  };
+
+  const inlinePrompt = resolveInstructionsInput(value.systemPrompt as InstructionsInput | undefined, `${where}: systemPrompt`);
+  const systemPrompt: ResolvedInstructions = {
+    shared: joinText(inlinePrompt.shared, await readOptional(join(dir, 'system-prompt.md'))),
+    'claude-code': joinText(inlinePrompt['claude-code'], await readOptional(join(dir, 'system-prompt.claude-code.md'))),
+    codex: joinText(inlinePrompt.codex, await readOptional(join(dir, 'system-prompt.codex.md'))),
+  };
+
+  let subagents: unknown = value.subagents;
+  const subagentsFile = await readOptional(join(dir, 'subagents.json'));
+  if (subagentsFile !== undefined) {
+    if (subagents !== undefined) {
+      throw new HatsError('invalid-definition', `${where}: set subagents inline or in subagents.json, not both`, dir);
+    }
+    try {
+      subagents = JSON.parse(subagentsFile);
+    } catch (error) {
+      throw new HatsError('invalid-json', `${where}: subagents.json: ${(error as Error).message}`, dir);
+    }
+  }
+
+  // Settings and permissions.
+  const settingsIn = value.settings;
+  if (settingsIn !== undefined && !isRecord(settingsIn)) {
+    throw new HatsError('invalid-definition', `${where}: settings must be an object`, dir);
+  }
+  for (const key of Object.keys(settingsIn ?? {})) {
+    if (key !== 'claude-code' && key !== 'codex') {
+      throw new HatsError('invalid-definition', `${where}: settings has unknown host "${key}"`, dir);
+    }
+  }
+  const permissionsIn = value.permissions;
+  if (permissionsIn !== undefined && !isRecord(permissionsIn)) {
+    throw new HatsError('invalid-definition', `${where}: permissions must be an object`, dir);
+  }
+  for (const key of Object.keys(permissionsIn ?? {})) {
+    if (key !== 'claude-code' && key !== 'codex') {
+      throw new HatsError('invalid-definition', `${where}: permissions has unknown host "${key}"`, dir);
+    }
+  }
+
+  const claudePermissions = emptyPermissions();
+  addClaudePermissions(claudePermissions, permissionsIn?.['claude-code'], `${where}: permissions.claude-code`);
+  const permFile = await readOptional(join(dir, 'permissions.claude-code.json'));
+  if (permFile !== undefined) {
+    addClaudePermissions(claudePermissions, parseJsonObject(permFile, `${where}: permissions.claude-code.json`), `${where}: permissions.claude-code.json`);
+  }
+
+  let claudeSettings: Record<string, unknown> = {};
+  const inlineClaude = settingsIn?.['claude-code'];
+  if (inlineClaude !== undefined) {
+    if (!isRecord(inlineClaude)) throw new HatsError('invalid-definition', `${where}: settings.claude-code must be an object`, dir);
+    claudeSettings = layerMerge(claudeSettings, splitClaudeSettings(inlineClaude, claudePermissions, `${where}: settings.claude-code`));
+  }
+  const claudeFile = await readOptional(join(dir, 'settings.claude-code.json'));
+  if (claudeFile !== undefined) {
+    const parsed = parseJsonObject(claudeFile, `${where}: settings.claude-code.json`);
+    claudeSettings = layerMerge(claudeSettings, splitClaudeSettings(parsed, claudePermissions, `${where}: settings.claude-code.json`));
+  }
+
+  let codexSettings: Record<string, unknown> = {};
+  const inlineCodex = settingsIn?.codex;
+  if (typeof inlineCodex === 'string') codexSettings = parseTomlText(inlineCodex, `${where}: settings.codex`);
+  else if (inlineCodex !== undefined) {
+    if (!isRecord(inlineCodex)) throw new HatsError('invalid-definition', `${where}: settings.codex must be an object or TOML text`, dir);
+    codexSettings = { ...inlineCodex };
+  }
+  const codexFile = await readOptional(join(dir, 'settings.codex.toml'));
+  if (codexFile !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexFile, `${where}: settings.codex.toml`));
+
+  const inlineRules = permissionsIn?.codex;
+  if (inlineRules !== undefined && typeof inlineRules !== 'string') {
+    throw new HatsError('invalid-definition', `${where}: permissions.codex must be rules text`, dir);
+  }
+  const codexRules = joinText(inlineRules, await readOptional(join(dir, 'rules.codex.rules')));
+
+  const layer: LoadedLayer = {
+    kind,
+    name: folderName,
+    dir,
+    hash: await hashDir(dir),
+    plugins,
+    instructions,
+    settings: { 'claude-code': claudeSettings, codex: codexSettings },
+    permissions: { 'claude-code': claudePermissions, codex: codexRules },
+    systemPrompt,
+  };
+  if (subagents !== undefined) layer.subagents = subagents;
+  if (typeof value.description === 'string') layer.description = value.description;
+  const band = checkBand(value.modelBand, `${where}: modelBand`);
+  if (band) layer.modelBand = band;
+  return layer;
+}
+
+/** Merge inside one layer (inline then file). Arrays concatenate, later scalars win, no findings. */
+function layerMerge(base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    const prior = out[key];
+    if (isRecord(prior) && isRecord(value)) out[key] = layerMerge(prior, value);
+    else if (Array.isArray(prior) && Array.isArray(value)) out[key] = [...prior, ...value];
+    else out[key] = value;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Repo
+// ---------------------------------------------------------------------------
+
+export interface RepoConfigLoad {
+  config: HatsRepoConfig;
+  hash: string;
+}
+
+export async function loadRepoConfig(repoDir: string): Promise<RepoConfigLoad> {
+  const file = await findDefinitionFile(repoDir, 'hats.config');
+  if (!file) return { config: {}, hash: 'none' };
+  const value = await loadDefinitionModule(file);
+  if (!isRecord(value)) throw new HatsError('invalid-definition', `${file}: default export must be an object`, file);
+  for (const key of Object.keys(value)) {
+    if (key !== 'marketplaces') throw new HatsError('invalid-definition', `${file}: unknown field "${key}"`, file);
+  }
+  if (value.marketplaces !== undefined) {
+    if (!isRecord(value.marketplaces)) throw new HatsError('invalid-definition', `${file}: marketplaces must be an object`, file);
+    for (const [name, source] of Object.entries(value.marketplaces)) {
+      const ok =
+        isRecord(source) &&
+        ((source.kind === 'local' && typeof source.path === 'string') ||
+          (source.kind === 'git' && typeof source.url === 'string' && (source.ref === undefined || typeof source.ref === 'string')));
+      if (!ok) {
+        throw new HatsError('invalid-definition', `${file}: marketplaces.${name} must be {kind:'local',path} or {kind:'git',url,ref?}`, file);
+      }
+    }
+  }
+  return { config: value as HatsRepoConfig, hash: sha256(await readFile(file)) };
+}
+
+async function listDirs(dir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries.filter((e) => e.isDirectory()).map((e) => e.name).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+export function listProfiles(repoDir: string): Promise<string[]> {
+  return listDirs(join(resolve(repoDir), 'profiles'));
+}
+
+export function listHats(repoDir: string): Promise<string[]> {
+  return listDirs(join(resolve(repoDir), 'hats'));
+}
+
+export interface ResolveOptions {
+  repoDir: string;
+  profile: string;
+  catalog: HarnessCatalog;
+}
+
+export interface ResolveOutcome {
+  profile: ResolvedProfile;
+  /** Hard findings here have no host: they stop the whole profile. */
+  findings: Finding[];
+}
+
+/**
+ * Loads a profile and its hats in wearing order and hashes every input.
+ * Throws HatsError when the profile itself is missing or malformed; a missing or broken hat
+ * becomes a hard profile-level finding instead, so build.json can say why.
+ */
+export async function resolveProfile(options: ResolveOptions): Promise<ResolveOutcome> {
+  const repoDir = resolve(options.repoDir);
+  const findings: Finding[] = [];
+  const profileDir = join(repoDir, 'profiles', options.profile);
+  const profileFile = await findDefinitionFile(profileDir, 'profile');
+  if (!profileFile) {
+    throw new HatsError('profile-not-found', `No profile "${options.profile}" (looked for ${join(profileDir, 'profile.*')})`, profileDir);
+  }
+  const profileValue = await loadDefinitionModule(profileFile);
+  if (!isRecord(profileValue)) throw new HatsError('invalid-definition', `${profileFile}: default export must be an object`);
+  const hatNames = checkStringArray(profileValue.hats, `profile ${options.profile}: hats`);
+  const declaredBand = checkBand(profileValue.modelBand, `profile ${options.profile}: modelBand`);
+  if (profileValue.keepCodingInstructions !== undefined && typeof profileValue.keepCodingInstructions !== 'boolean') {
+    throw new HatsError('invalid-definition', `profile ${options.profile}: keepCodingInstructions must be true or false`, profileDir);
+  }
+  if (!declaredBand) throw new HatsError('invalid-definition', `profile ${options.profile}: modelBand is required`, profileDir);
+  const top = await loadLayer('profile', profileDir, profileValue);
+
+  const repoConfig = await loadRepoConfig(repoDir);
+
+  const layers: LoadedLayer[] = [];
+  const hashInputs: string[] = [];
+  const seen = new Set<string>();
+  for (const name of hatNames) {
+    if (seen.has(name)) {
+      findings.push({ severity: 'soft', code: 'duplicate-hat', message: `Hat "${name}" is listed more than once; worn once.`, layer: name });
+      continue;
+    }
+    seen.add(name);
+    const hatDir = join(repoDir, 'hats', name);
+    try {
+      const file = await findDefinitionFile(hatDir, 'hat');
+      if (!file) {
+        findings.push({ severity: 'hard', code: 'hat-not-found', message: `Profile wears hat "${name}", but hats/${name}/hat.* doesn't exist.`, layer: name });
+        hashInputs.push(`missing:${name}`);
+        continue;
+      }
+      const layer = await loadLayer('hat', hatDir, await loadDefinitionModule(file));
+      layers.push(layer);
+      hashInputs.push(`hat:${name}:${layer.hash}`);
+    } catch (error) {
+      if (!(error instanceof HatsError)) throw error;
+      findings.push({ severity: 'hard', code: error.code, message: error.message, layer: name });
+      hashInputs.push(`broken:${name}`);
+    }
+  }
+  layers.push(top);
+  hashInputs.push(`profile:${top.name}:${top.hash}`);
+
+  if (hatNames[0] !== 'baseline') {
+    findings.push({
+      severity: 'soft',
+      code: 'baseline-not-first',
+      message: 'By convention a profile wears the "baseline" hat first, so its starting point shows in the hash and report.',
+      layer: top.name,
+    });
+  }
+
+  const inputsHash = hashParts([COMPILER_VERSION, catalogHash(options.catalog), `repo:${repoConfig.hash}`, ...hashInputs]);
+  const profile: ResolvedProfile = {
+    name: top.name,
+    layers,
+    declaredBand,
+    keepCodingInstructions: profileValue.keepCodingInstructions !== false,
+    inputsHash,
+    repoDir,
+    repoConfig: repoConfig.config,
+  };
+  return { profile, findings };
+}
+

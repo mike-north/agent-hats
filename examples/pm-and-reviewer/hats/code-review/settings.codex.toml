@@ -1,0 +1,2 @@
+[agents.reviewer]
+description = "Reads one file of a pull request closely and reports findings. Read-only."

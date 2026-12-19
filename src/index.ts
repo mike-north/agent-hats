@@ -1,0 +1,14 @@
+export * from './types.ts';
+export { defineHat, defineProfile, defineRepo } from './core/define.ts';
+export { compile, type CompileOptions } from './core/compile.ts';
+export { writeBuild, renderBuildJson } from './core/write.ts';
+export { build, buildAll, type BuildOptions } from './core/build.ts';
+export { resolveProfile, listProfiles, listHats, parsePluginRef, loadLayer } from './core/load.ts';
+export { checkFreshness, checkMarketplaces, readBuildJson, defaultGit, type Freshness, type GitRunner, type MarketplaceCheck } from './core/freshness.ts';
+export { DEFAULT_CATALOG, loadCatalog, validateCatalog, catalogHash, findModel } from './core/catalog.ts';
+export { intersectBand, chooseModel } from './core/band.ts';
+export { composeInstructions } from './core/instructions.ts';
+export { composeSystemPrompt, outputStyleName } from './core/system-prompt.ts';
+export { mergeSettings } from './core/settings.ts';
+export { HatsError } from './core/errors.ts';
+export { COMPILER_VERSION } from './core/version.ts';

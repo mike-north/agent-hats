@@ -1,0 +1,9 @@
+{
+  "name": "avoid-coding",
+  "description": "Steers away from editing code.",
+  "instructions": {
+    "shared": "Don't write or edit code. Describe the change and hand it to an engineer.",
+    "codex": "Stay in read-only commands unless asked."
+  },
+  "permissions": { "claude-code": { "ask": ["Edit", "Write"] } }
+}

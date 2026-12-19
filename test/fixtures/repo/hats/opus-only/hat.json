@@ -1,0 +1,1 @@
+{ "name": "opus-only", "modelBand": [{ "model": "claude-opus-5-5" }] }

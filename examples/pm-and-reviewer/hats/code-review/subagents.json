@@ -1,0 +1,6 @@
+{
+  "types": {
+    "code-review:reviewer": { "claude-code": { "deny": ["Bash", "Edit", "Write", "NotebookEdit"] } },
+    "reviewer": { "codex": { "deny": ["Bash", "apply_patch"] } }
+  }
+}
