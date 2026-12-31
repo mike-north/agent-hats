@@ -35,6 +35,16 @@ export function readTrust(text: string | undefined): Map<string, TrustLevel> {
   return out;
 }
 
+/** Trust from a file. The error names the file only: the parser's own message quotes lines, which can hold a secret. */
+async function readTrustFile(file: string): Promise<Map<string, TrustLevel>> {
+  const text = await readTextIfExists(file);
+  try {
+    return readTrust(text);
+  } catch {
+    throw new Error(`${file} is not valid TOML`);
+  }
+}
+
 function tomlBasicString(value: string): string {
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\t/g, '\\t')}"`;
 }
@@ -99,8 +109,8 @@ export function setTrustInText(text: string, path: string, level: TrustLevel): s
   let after: unknown;
   try {
     after = stripDates(parse(next));
-  } catch (error) {
-    throw new TrustEditError(`editing trust for ${path} would break the file: ${(error as Error).message}`);
+  } catch {
+    throw new TrustEditError(`editing trust for ${path} would break the file`);
   }
   if (JSON.stringify(sortKeys(after)) !== JSON.stringify(sortKeys(expected))) {
     throw new TrustEditError(`couldn't edit trust for ${path} without changing anything else in the file`);
@@ -144,8 +154,8 @@ async function applyEntries(file: string, entries: readonly [string, TrustLevel]
  * A profile's own "trusted" is never lowered.
  */
 export async function carryCodexTrustIn(options: { realConfig: string; profileConfig: string }): Promise<CodexTrustResult> {
-  const real = readTrust(await readTextIfExists(options.realConfig));
-  const profile = readTrust(await readTextIfExists(options.profileConfig));
+  const real = await readTrustFile(options.realConfig);
+  const profile = await readTrustFile(options.profileConfig);
   const todo: [string, TrustLevel][] = [];
   for (const [path, level] of [...real].sort(([a], [b]) => a.localeCompare(b))) {
     const mine = profile.get(path);
@@ -156,8 +166,8 @@ export async function carryCodexTrustIn(options: { realConfig: string; profileCo
 
 /** At exit: copy "trusted" entries made inside the profile back to the real config.toml. */
 export async function writeBackCodexTrust(options: { realConfig: string; profileConfig: string }): Promise<CodexTrustResult> {
-  const profile = readTrust(await readTextIfExists(options.profileConfig));
-  const real = readTrust(await readTextIfExists(options.realConfig));
+  const profile = await readTrustFile(options.profileConfig);
+  const real = await readTrustFile(options.realConfig);
   const todo: [string, TrustLevel][] = [];
   for (const [path, level] of [...profile].sort(([a], [b]) => a.localeCompare(b))) {
     if (level === 'trusted' && real.get(path) !== 'trusted') todo.push([path, 'trusted']);

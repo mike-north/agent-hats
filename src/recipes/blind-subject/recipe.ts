@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import type { BuildJson, HostId } from '../../types.ts';
 import { HOST_ROOT_DIR } from '../../types.ts';
+import { parseClaudeJson } from '../../sync/claude-json.ts';
 import { setTrustInText } from '../../sync/codex-trust.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../../sync/fsutil.ts';
 import { freshBuild, type RunOptions, runProfile } from '../../launcher/run.ts';
@@ -258,7 +259,7 @@ export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; bui
     // The seat's login copy of .claude.json, which per-root login links into the root.
     const seatClaudeJson = join(loginStateDir(seat.state, options.profile, host), '.claude.json');
     const existing = await readTextIfExists(seatClaudeJson);
-    const kept = sanitizeSeatClaudeJson(existing?.trim() ? (JSON.parse(existing) as Record<string, unknown>) : {});
+    const kept = sanitizeSeatClaudeJson(parseClaudeJson(existing, seatClaudeJson) ?? {});
     if (options.trustCwd) kept.projects = { [cwd]: { hasTrustDialogAccepted: true } };
     await atomicWriteFollowingLinks(seatClaudeJson, `${JSON.stringify(kept, null, 2)}\n`);
   } else {

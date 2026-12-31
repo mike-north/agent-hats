@@ -269,13 +269,19 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
 
   let trustWrittenBack: string[] = [];
   if (prepared.syncTrust) {
-    if (prepared.record.host === 'claude-code') {
-      const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
-      trustWrittenBack = await writeBackClaudeTrust({ realFile, profileFile: join(prepared.root, '.claude.json') });
-    } else {
-      const result = await writeBackCodexTrust({ realConfig: join(prepared.real.codexHome, 'config.toml'), profileConfig: join(prepared.root, 'config.toml') });
-      trustWrittenBack = result.changed;
-      for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
+    try {
+      if (prepared.record.host === 'claude-code') {
+        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
+        trustWrittenBack = await writeBackClaudeTrust({ realFile, profileFile: join(prepared.root, '.claude.json') });
+      } else {
+        const result = await writeBackCodexTrust({ realConfig: join(prepared.real.codexHome, 'config.toml'), profileConfig: join(prepared.root, 'config.toml') });
+        trustWrittenBack = result.changed;
+        for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
+      }
+    } catch (error) {
+      // The session is over: a config file that doesn't parse costs a note, not the host's exit code
+      // or the session record.
+      notes.push(`couldn't write trust granted in the session back to your own config: ${(error as Error).message}`);
     }
   }
 
