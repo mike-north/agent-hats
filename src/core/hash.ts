@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
-const SKIP = new Set(['node_modules', '.git', '.DS_Store', 'out']);
+const SKIP = new Set(['node_modules', '.git', '.DS_Store']);
 
 export function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
@@ -23,13 +23,14 @@ function sortKeys(value: unknown): unknown {
   return value;
 }
 
-/** Every regular file under dir, relative POSIX paths, sorted. Skips node_modules, .git, out. */
+/** Every regular file under dir, relative POSIX paths, sorted. Skips node_modules, .git, and a top-level out. */
 export async function listFiles(dir: string): Promise<string[]> {
   const found: string[] = [];
   async function walk(current: string): Promise<void> {
     const entries = await readdir(current, { withFileTypes: true });
     for (const entry of entries) {
-      if (SKIP.has(entry.name)) continue;
+      // Deeper down, out/ is content: a plugin may ship its build there.
+      if (SKIP.has(entry.name) || (current === dir && entry.name === 'out')) continue;
       const full = join(current, entry.name);
       if (entry.isDirectory()) await walk(full);
       else if (entry.isFile()) found.push(relative(dir, full).split(sep).join('/'));

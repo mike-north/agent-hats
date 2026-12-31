@@ -1,6 +1,6 @@
 /**
- * The plugins contributor: installs every plugin a profile's hats name, plus each layer's generated
- * plugin, into the compiled Claude Code and Codex roots.
+ * The plugins contributor: installs every plugin a profile's hats name, plus each layer's embedded
+ * plugins (embedded.ts) and generated plugin (generated.ts), into the compiled Claude Code and Codex roots.
  *
  * Merge rule: hats only add, and the config nearest to execution wins. Plugins are a
  * union in layer order. When two layers bring a plugin of the same name (from two marketplaces, or a
@@ -31,6 +31,7 @@ import type {
   LoadedLayer,
   PluginRef,
 } from '../types.ts';
+import { buildEmbeddedPlugin, listEmbeddedPlugins } from './embedded.ts';
 import { GENERATED_MARKETPLACE, buildGeneratedPlugin, type GeneratedPlugin } from './generated.ts';
 import {
   CLAUDE_PLUGINS_DIR,
@@ -53,21 +54,28 @@ export interface PluginsContributorOptions {
   git?: GitRunner;
 }
 
+/**
+ * Where a plugin comes from: a marketplace reference, a layer's own skills/, agents/ and so on, or a
+ * whole plugin in the layer's plugins/ folder.
+ */
+export type PluginKind = 'marketplace' | 'generated' | 'embedded';
+
 /** One plugin as a profile wears it, after the merge rule. */
 export interface PlannedPlugin {
   plugin: string;
   marketplace: string;
   /** The layer that brought it (the nearest one, if several did). */
   layer: string;
-  kind: 'marketplace' | 'generated';
+  kind: PluginKind;
   ref?: PluginRef;
-  generatedFrom?: LoadedLayer;
+  /** For a plugin made from a layer's folder (generated or embedded): the build, for every host. */
+  built?: GeneratedPlugin;
 }
 
 export interface LockEntry {
   plugin: string;
   marketplace: string;
-  kind: 'marketplace' | 'generated';
+  kind: PluginKind;
   layer: string;
   /** Where it was installed, relative to out/<profile>/. */
   installedAt: string;
@@ -89,7 +97,7 @@ export interface PluginsLock {
 
 export function createPluginsContributor(options: PluginsContributorOptions = {}): BuildContributor {
   const resolvers = new WeakMap<object, MarketplaceResolver>();
-  const generated = new Map<string, Promise<GeneratedPlugin | undefined>>();
+  const built = new Map<string, Promise<LayerPlugins>>();
 
   const resolverFor = (ctx: ContributorContext): MarketplaceResolver => {
     let resolver = resolvers.get(ctx.profile);
@@ -106,13 +114,13 @@ export function createPluginsContributor(options: PluginsContributorOptions = {}
     return resolver;
   };
 
-  // Projection covers both hosts in one call, so a layer's generated plugin is built once per build.
-  const generatedFor = (layer: LoadedLayer): Promise<GeneratedPlugin | undefined> => {
+  // Projection covers both hosts in one call, so a layer's plugins are built once per build.
+  const layerPlugins = (layer: LoadedLayer): Promise<LayerPlugins> => {
     const key = `${layer.kind}:${layer.name}:${layer.hash}:${layer.dir}`;
-    let pending = generated.get(key);
+    let pending = built.get(key);
     if (pending === undefined) {
-      pending = buildGeneratedPlugin(layer, ['claude-code', 'codex']);
-      generated.set(key, pending);
+      pending = buildLayerPlugins(layer);
+      built.set(key, pending);
     }
     return pending;
   };
@@ -120,21 +128,38 @@ export function createPluginsContributor(options: PluginsContributorOptions = {}
   return {
     name: 'plugins',
     async contribute(ctx) {
-      return contributePlugins(ctx, resolverFor(ctx), generatedFor, options.git ?? defaultGit);
+      return contributePlugins(ctx, resolverFor(ctx), layerPlugins, options.git ?? defaultGit);
     },
   };
+}
+
+/** The plugins made from one layer's own folder. */
+export interface LayerPlugins {
+  embedded: readonly GeneratedPlugin[];
+  generated?: GeneratedPlugin;
+}
+
+const BOTH_HOSTS: readonly HostId[] = ['claude-code', 'codex'];
+
+export async function buildLayerPlugins(layer: LoadedLayer): Promise<LayerPlugins> {
+  const embedded: GeneratedPlugin[] = [];
+  for (const name of await listEmbeddedPlugins(layer)) embedded.push(await buildEmbeddedPlugin(layer, name, BOTH_HOSTS));
+  const generated = await buildGeneratedPlugin(layer, BOTH_HOSTS);
+  return generated === undefined ? { embedded } : { embedded, generated };
 }
 
 /** Applies the merge rule: union in layer order, the nearest layer wins a name. */
 export async function planPlugins(
   layers: readonly LoadedLayer[],
-  generatedFor: (layer: LoadedLayer) => Promise<GeneratedPlugin | undefined>,
+  layerPlugins: (layer: LoadedLayer) => Promise<LayerPlugins>,
 ): Promise<{ plan: PlannedPlugin[]; findings: Finding[] }> {
   const byName = new Map<string, PlannedPlugin>();
   const findings: Finding[] = [];
   const add = (next: PlannedPlugin): void => {
     const previous = byName.get(next.plugin);
-    if (previous !== undefined && previous.marketplace !== next.marketplace) {
+    // The same reference in two hats is one plugin. Two plugins made from layer folders never are,
+    // though they share a marketplace name.
+    if (previous !== undefined && (previous.marketplace !== next.marketplace || previous.kind !== 'marketplace' || next.kind !== 'marketplace')) {
       findings.push({
         severity: 'soft',
         code: 'plugin-shadowed',
@@ -151,10 +176,22 @@ export async function planPlugins(
     for (const ref of layer.plugins) {
       add({ plugin: ref.plugin, marketplace: ref.marketplace, layer: layer.name, kind: 'marketplace', ref });
     }
-    const gen = await generatedFor(layer);
-    if (gen !== undefined) {
-      add({ plugin: gen.name, marketplace: GENERATED_MARKETPLACE, layer: layer.name, kind: 'generated', generatedFrom: layer });
+    const { embedded, generated } = await layerPlugins(layer);
+    for (const built of embedded) {
+      add({ plugin: built.name, marketplace: GENERATED_MARKETPLACE, layer: layer.name, kind: 'embedded', built });
     }
+    if (generated === undefined) continue;
+    if (embedded.some((e) => e.name === generated.name)) {
+      findings.push({
+        severity: 'hard',
+        code: 'embedded-plugin-name-taken',
+        message: `${layer.name}: plugins/${generated.name} has the name of the plugin generated from this folder's own skills, agents, commands, hooks or .mcp.json; rename it or move that content into it`,
+        layer: layer.name,
+        path: generated.name,
+      });
+      continue;
+    }
+    add({ plugin: generated.name, marketplace: GENERATED_MARKETPLACE, layer: layer.name, kind: 'generated', built: generated });
   }
   return { plan: [...byName.values()], findings };
 }
@@ -162,13 +199,13 @@ export async function planPlugins(
 async function contributePlugins(
   ctx: ContributorContext,
   resolver: MarketplaceResolver,
-  generatedFor: (layer: LoadedLayer) => Promise<GeneratedPlugin | undefined>,
+  layerPlugins: (layer: LoadedLayer) => Promise<LayerPlugins>,
   git: GitRunner = defaultGit,
 ): Promise<ContributorResult> {
   const { host } = ctx;
   // Every marketplace read for this host, for build.json inputs.marketplaces and checkFreshness().
   const sources = new Map<string, ExternalSource>();
-  const { plan, findings: planFindings } = await planPlugins(ctx.profile.layers, generatedFor);
+  const { plan, findings: planFindings } = await planPlugins(ctx.profile.layers, layerPlugins);
   const findings: Finding[] = planFindings.map((f) => ({ ...f, host }));
   const changes: FileChange[] = [];
   const lock: PluginsLock = { schema: 1, host, plugins: [] };
@@ -190,13 +227,13 @@ async function contributePlugins(
     let tree: Tree | undefined;
     let source: LockEntry['source'];
 
-    if (planned.kind === 'generated') {
-      const gen = await generatedFor(planned.generatedFrom!);
-      for (const finding of gen?.findings ?? []) if (finding.host === host) findings.push(finding);
-      tree = gen?.hosts[host];
+    if (planned.built !== undefined) {
+      const own = planned.built.findings.filter((f) => f.host === host);
+      findings.push(...own);
+      tree = planned.built.hosts[host];
       if (tree === undefined) {
-        if (!(gen?.findings ?? []).some((f) => f.host === host && f.severity === 'hard')) {
-          hard(planned, 'generated-plugin-failed', `${id}: the generated plugin could not be built for ${host}`);
+        if (!own.some((f) => f.severity === 'hard')) {
+          hard(planned, `${planned.kind}-plugin-failed`, `${id}: the ${planned.kind} plugin could not be built for ${host}`);
         }
         continue;
       }
@@ -271,6 +308,7 @@ async function contributePlugins(
         continue;
       }
       checkCodexFormat(tree, manifest.manifest.format, manifest.manifest.json, (code, message) => soft(planned, code, `${id}: ${message}`));
+      checkCodexAgents(tree, ctx.profile.layers, (code, message) => soft(planned, code, `${id}: ${message}`));
       version = manifest.manifest.version;
       const base = `${CODEX_CACHE_DIR}/${planned.marketplace}/${planned.plugin}`;
       installedAt = `${base}/${version}`;
@@ -394,6 +432,29 @@ function checkCodexFormat(
     report(
       'codex-commands-not-migrated',
       "commands/ is copied as is; Codex's own install turns commands into skills, which agent-hats does not do yet",
+    );
+  }
+}
+
+/**
+ * Codex offers no subagent type for a plugin's agents/*.md (run on 0.180: neither the type nor its
+ * description reaches the model). A layer that declares the same name under `[agents.<name>]` in its
+ * Codex settings has handled it.
+ */
+function checkCodexAgents(tree: Tree, layers: readonly LoadedLayer[], report: (code: string, message: string) => void): void {
+  const declared = new Set(
+    layers.flatMap((layer) => {
+      const agents = layer.settings.codex['agents'];
+      return agents !== null && typeof agents === 'object' ? Object.keys(agents) : [];
+    }),
+  );
+  const missing = tree
+    .map((file) => /^agents\/([^/]+)\.md$/.exec(file.path)?.[1])
+    .filter((name): name is string => name !== undefined && !declared.has(name));
+  if (missing.length > 0) {
+    report(
+      'codex-agents-not-loaded',
+      `Codex does not load subagents from a plugin's agents/ folder: ${missing.join(', ')}. Declare each as [agents.<name>] in settings.codex.toml to have it in Codex`,
     );
   }
 }

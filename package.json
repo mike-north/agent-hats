@@ -29,7 +29,8 @@
   },
   "dependencies": {
     "@ai-plugin-marketplace/normalizer": "^0.3.0",
-    "smol-toml": "^1.9.1"
+    "smol-toml": "^1.9.1",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

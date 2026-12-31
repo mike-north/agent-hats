@@ -15,6 +15,10 @@ hats/<name>/hat.ts             defineHat({...}) (or hat.json / hat.mjs / hat.js)
 hats/<name>/instructions.md    optional fragment; also instructions.claude-code.md, instructions.codex.md
 hats/<name>/settings.claude-code.json, settings.codex.toml
 hats/<name>/permissions.claude-code.json, rules.codex.rules
+hats/<name>/rules/**/*.md      rules files in Claude Code's format, optionally scoped with `paths`
+hats/<name>/skills/, agents/, commands/, hooks/claude.yaml, .mcp.json
+                               the hat's own content, installed as one plugin named after the hat
+hats/<name>/plugins/<plugin>/  whole plugins that are part of the hat, each under its own name
 profiles/<name>/profile.ts     defineProfile({ hats: ['baseline', ...], modelBand: [...], ...top layer })
 ```
 
@@ -32,13 +36,46 @@ export default defineProfile({
 });
 ```
 
+## What a hat can contain
+
+| Ingredient | Where | Claude Code | Codex |
+| --- | --- | --- | --- |
+| Skills | `skills/` | yes, as `<hat>:<skill>` | yes |
+| Rules files | `rules/**/*.md` | yes; a rule with `paths` loads when a matching file is used | as text in AGENTS.md, always loaded, with any scope in words |
+| Subagents | `agents/*.md` | yes, as `<hat>:<agent>` | no; declare `[agents.<name>]` in `settings.codex.toml` |
+| MCP servers | `.mcp.json` | yes | yes |
+| Settings | `settings.claude-code.json`, `settings.codex.toml` | yes | yes |
+| Embedded plugins | `plugins/<plugin>/` | yes | yes |
+| Marketplace plugins | `plugins: ['<plugin>@<marketplace>']` | yes | yes |
+
+A profile folder can hold all of these too. An embedded plugin needs a manifest
+(`.claude-plugin/plugin.json` or `.codex-plugin/plugin.json`) whose `name` is its folder's name.
+Marketplaces are listed once for the repo, as many as you like:
+
+```ts
+// hats.config.ts
+export default {
+  marketplaces: {
+    'my-plugins': { kind: 'git', url: 'https://github.com/me/my-plugins.git', ref: 'main' },
+    'local-plugins': { kind: 'local', path: '../local-plugins' },
+  },
+};
+```
+
+Only plugins stored in the marketplace's own repository install. An entry that points somewhere else
+(github, url, git-subdir, npm) is a hard finding. Claude Code starts one server when two plugins
+declare MCP servers with the same command and arguments.
+
+`rules/` holds instructions. Approval rules are separate: `permissions.claude-code.json` and
+`rules.codex.rules`.
+
 ## Build
 
 ```
 node src/cli.ts build [profile ...] --repo <hats repo> [--out <dir>] [--catalog <file>] [--dry-run] [--json]
 ```
 
-Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json}`,
+Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/}`,
 `out/<profile>/.codex/{AGENTS.md,config.toml,rules/agent-hats.rules}` and `out/<profile>/build.json`.
 
 ## Run
@@ -73,6 +110,10 @@ blocking Bash for the reviewer subagent.
 
 - Hats only add. Layers apply in wearing order; the profile's top layer is last.
 - Instructions: each layer's fragment under a `## Hat: <name>` / `## Profile: <name>` heading.
+- Rules files: every layer's, side by side, in folders numbered by wearing order
+  (`rules/agent-hats/02-<hat>/`). None replaces another.
+- Plugins: a union; when two layers bring the same plugin name, the later layer's wins and a soft
+  `plugin-shadowed` finding says so.
 - Settings: each host's own format. Objects deep merge, arrays concatenate (hooks from every hat all
   run), later scalars win. A scalar clash between hats is a soft `setting-conflict` finding for the
   curator; a clash the profile's top layer settles is not reported.

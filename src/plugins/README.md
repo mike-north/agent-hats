@@ -25,6 +25,14 @@ the normalizer's `convertClaudeHooksYamlToJson` plus its payload adapter; skills
 `projectPluginForHosts`; each host's result is checked with `validateClaudePlugin` /
 `validateCodexPlugin`.
 
+Embedded plugins: a layer's `plugins/<name>/` is a whole plugin that belongs to the hat. It keeps its
+own manifest, name and version, and installs at marketplace `agent-hats` beside the generated ones. It
+is source rather than a marketplace build, so it goes through the same hooks conversion, projection
+and validation as a generated plugin. Hard findings: no manifest
+(`embedded-plugin-manifest-invalid`), a manifest name that isn't the folder's
+(`plugin-name-mismatch`), a link that leaves the hat (`embedded-plugin-unreadable`), and a name the
+layer's own generated plugin already has (`embedded-plugin-name-taken`).
+
 Merge: union in layer order; the nearest layer wins a plugin name (soft `plugin-shadowed`). Any
 problem with one plugin is a hard finding for that host only.
 
@@ -56,7 +64,9 @@ problem with one plugin is a hard finding for that host only.
    these plugins. Plugins go under `.claude/agent-hats/plugins/`, not Claude's own `plugins/`.
 6. **Codex also reads `.claude-plugin/marketplace.json`** when a marketplace has no Codex registry;
    the lookup mirrors that order.
-7. Not in crawl: registry entries with remote sources (github, url, git-subdir, npm) are a hard
+7. **Codex offers no subagent for a plugin's `agents/*.md`.** Soft `codex-agents-not-loaded`, unless a
+   layer declares the same name under `[agents.<name>]` in its Codex settings.
+8. Not in crawl: registry entries with remote sources (github, url, git-subdir, npm) are a hard
    `plugin-source-unsupported` finding.
 
 ## Checked by running the hosts (Dec 18, sandbox)
@@ -72,6 +82,16 @@ problem with one plugin is a hard finding for that host only.
 - Claude Code 2.1.353: `claude --plugin-dir ... plugin list` with `CLAUDE_CONFIG_DIR` at the
   compiled `.claude` shows all three plugins loaded (as `<name>@inline`).
 - Not run: whether Codex skips the aipm plugin's hooks (item 2 is from Codex source).
+
+## Checked by running the hosts (Dec 31, sandbox)
+
+Claude Code 2.1.358 and Codex 0.180.0, launched with `hats run` against the scripted model server, on
+one hat with its own skill, subagent and MCP server, two embedded plugins (one with only a Claude
+manifest, one with only a Codex manifest) and a plugin from each of two marketplaces:
+
+- Both hosts offered every skill, and both the hat's and the embedded plugin's MCP tools.
+- Claude Code offered both subagents (`<plugin>:<agent>`). Codex offered neither (item 7).
+- Claude Code started one server for two plugins whose MCP entries had the same command and arguments.
 
 ## What this module expects of core
 

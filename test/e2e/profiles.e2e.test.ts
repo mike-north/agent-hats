@@ -11,7 +11,8 @@
  * What each launch proves, from the requests the hosts send to the stub:
  * - the band's model and effort reached the host (settings.json / config.toml)
  * - composed instructions (CLAUDE.md / AGENTS.md) and the profile's system-prompt text loaded
- * - marketplace plugins and the generated plugin's skills are offered to the model
+ * - marketplace plugins, the generated plugin's skills and a plugin embedded in a hat are offered to the model
+ * - a hat's rules file loaded (Claude rules/, Codex AGENTS.md)
  * - a main-agent shell call runs, and the review-kit plugin's hook ran on it (both hosts)
  * - the subagent guard blocks Bash for the code reviewer's `reviewer` subagent, and lets a
  *   built-in subagent through for the PM
@@ -165,8 +166,8 @@ for (const { host, bin, models } of HOSTS) {
       expect(main, 'no scripted request reached the stub').toBeDefined();
       const body = JSON.stringify(main!.body);
       expect([main!.model, effortOf(main!)]).toEqual(models['code-reviewer']);
-      for (const text of ['## Hat: baseline', '## Hat: code-review', '## Profile: code-reviewer', 'You are the code reviewer for this repo']) expect(body).toContain(text);
-      for (const skill of ['review-kit:review-checklist', 'bug-handoff:file-deferred-bug']) expect(body).toContain(skill);
+      for (const text of ['## Hat: baseline', '## Hat: code-review', '## Profile: code-reviewer', 'You are the code reviewer for this repo', 'Label every review finding as fixed-in-PR']) expect(body).toContain(text);
+      for (const skill of ['review-kit:review-checklist', 'bug-handoff:file-deferred-bug', 'pr-summary:summarize-pr']) expect(body).toContain(skill);
       const outputs = allOutputs(log);
       expect(outputs).toContain('main-ran');
       expect(outputs).toMatch(new RegExp(`subagent type \\\\?"${reviewerType}\\\\?" may not use Bash`));

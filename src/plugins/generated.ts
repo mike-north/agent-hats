@@ -100,6 +100,31 @@ export async function buildGeneratedPlugin(layer: LoadedLayer, hosts: readonly H
     manifest['version'] = version;
     files.set(scaffold.path, { path: scaffold.path, content: encode(`${JSON.stringify(manifest, null, 2)}\n`) });
   }
+  return projectPlugin({ name, version, layer: layer.name, files, hosts, findings });
+}
+
+export interface ProjectPluginInput {
+  name: string;
+  version: string;
+  layer: string;
+  /** The plugin's files by path, manifests included. */
+  files: Map<string, TreeFile>;
+  hosts: readonly HostId[];
+  /** Findings so far; more are added to it. */
+  findings: Finding[];
+}
+
+/**
+ * Turns an authored plugin into each host's form: hooks YAML to JSON, skills projected, result
+ * validated. Shared by generated and embedded plugins (embedded.ts).
+ */
+export async function projectPlugin(input: ProjectPluginInput): Promise<GeneratedPlugin> {
+  const { name, version, layer, files, hosts, findings } = input;
+  const label = name === layer ? layer : `${layer}: plugin ${name}`;
+  const none = { 'claude-code': undefined, codex: undefined } as Record<HostId, Tree | undefined>;
+  const fail = (code: string, message: string, host?: HostId): void => {
+    for (const h of host ? [host] : hosts) findings.push({ severity: 'hard', code, message, host: h, layer, path: name });
+  };
   const hooksYaml = files.get('hooks/claude.yaml') ?? files.get('hooks/claude.yml');
   if (hooksYaml !== undefined) {
     files.delete('hooks/claude.yaml');
@@ -108,8 +133,8 @@ export async function buildGeneratedPlugin(layer: LoadedLayer, hosts: readonly H
     try {
       json = convertClaudeHooksYamlToJson(decode(hooksYaml.content));
     } catch (error) {
-      fail('generated-plugin-hooks-invalid', `${layer.name}: ${hooksYaml.path} is not a valid hooks file: ${firstLine(error)}`);
-      return { name, layer: layer.name, version, hosts: none, findings };
+      fail('generated-plugin-hooks-invalid', `${label}: ${hooksYaml.path} is not a valid hooks file: ${firstLine(error)}`);
+      return { name, layer, version, hosts: none, findings };
     }
     files.set('hooks/hooks.json', { path: 'hooks/hooks.json', content: encode(json) });
     const parsed = JSON.parse(json) as { hooks?: Record<string, unknown> };
@@ -126,31 +151,31 @@ export async function buildGeneratedPlugin(layer: LoadedLayer, hosts: readonly H
     const stage = join(scratch, 'source', name);
     await writeTree(stage, common);
     const projection = projectPluginForHosts({ pluginDir: stage, targets: hosts.map((h) => TARGET_FOR[h]), plugin: name });
-    for (const finding of projection.findings) findings.push(...mapFinding(finding, layer.name, name, hosts));
+    for (const finding of projection.findings) findings.push(...mapFinding(finding, layer, name, hosts));
     const sourceBroken = projection.findings.some((f) => f.severity === 'hard');
 
     const result = { ...none };
     for (const projected of projection.hosts) {
       const host = hosts.find((h) => TARGET_FOR[h] === projected.target);
       if (host === undefined) continue;
-      findings.push(...projected.findings.flatMap((f) => mapFinding(f, layer.name, name, [host])));
+      findings.push(...projected.findings.flatMap((f) => mapFinding(f, layer, name, [host])));
       if (sourceBroken || projected.findings.some((f) => f.severity === 'hard')) continue;
       let tree: Tree;
       try {
         tree = applyChanges(common, projected.changes);
       } catch (error) {
-        fail('generated-plugin-projection-failed', `${layer.name}: ${firstLine(error)}`, host);
+        fail('generated-plugin-projection-failed', `${label}: ${firstLine(error)}`, host);
         continue;
       }
       const check = join(scratch, host, name);
       await writeTree(check, tree);
       const validation = host === 'claude-code' ? validateClaudePlugin(check) : validateCodexPlugin(check);
-      const mapped = validation.flatMap((f) => mapFinding(f, layer.name, name, [host]));
+      const mapped = validation.flatMap((f) => mapFinding(f, layer, name, [host]));
       findings.push(...mapped);
       if (mapped.some((f) => f.severity === 'hard')) continue;
       result[host] = tree;
     }
-    return { name, layer: layer.name, version, hosts: result, findings };
+    return { name, layer, version, hosts: result, findings };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

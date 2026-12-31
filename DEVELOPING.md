@@ -33,9 +33,9 @@ Sibling modules plug into a build as a `BuildContributor` (see `src/types.ts`); 
 ## Layer folder conventions
 
 Core reads `instructions.md`, `instructions.<host>.md`, `system-prompt.md`, `system-prompt.<host>.md`,
-`settings.claude-code.json`, `settings.codex.toml`, `permissions.claude-code.json`, `rules.codex.rules`
-and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/plugins/ reads
-`skills/`, `agents/`, `commands/`, `hooks/claude.yaml` and `.mcp.json`. Every file in the folder counts
+`settings.claude-code.json`, `settings.codex.toml`, `permissions.claude-code.json`, `rules.codex.rules`,
+`rules/**/*.md` and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/plugins/ reads
+`skills/`, `agents/`, `commands/`, `hooks/claude.yaml`, `.mcp.json` and `plugins/<name>/`. Every file in the folder counts
 toward the layer's hash.
 
 ## Contributors

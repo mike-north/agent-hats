@@ -34,7 +34,7 @@ export const HOST_ROOT_ENV: Readonly<Record<HostId, 'CLAUDE_CONFIG_DIR' | 'CODEX
 
 /** Fixed file names the compiler writes inside each root. */
 export const HOST_FILES = {
-  'claude-code': { instructions: 'CLAUDE.md', settings: 'settings.json', outputStylesDir: 'output-styles' },
+  'claude-code': { instructions: 'CLAUDE.md', settings: 'settings.json', outputStylesDir: 'output-styles', rulesDir: 'rules/agent-hats' },
   codex: { instructions: 'AGENTS.md', settings: 'config.toml', rules: 'rules/agent-hats.rules' },
 } as const;
 
@@ -141,9 +141,13 @@ export type InstructionsInput =
  * - permissions.claude-code.json ({allow, ask, deny}), rules.codex.rules
  * - system-prompt.md, system-prompt.claude-code.md, system-prompt.codex.md
  * - subagents.json (read by src/hooks/subagent-guard/)
+ * - rules/**\/*.md, in Claude Code's rules format (optional `paths` frontmatter)
  *
  * Reserved for plugin-shaped top-level content, which src/plugins/ wraps into a generated plugin:
  * skills/, agents/, commands/, hooks/claude.yaml, .mcp.json. The core loader doesn't read them.
+ *
+ * plugins/<name>/ holds whole plugins that belong to the layer. src/plugins/ installs each under its
+ * own name.
  */
 export interface LayerContent {
   /** Plugin references at aipm marketplaces. Resolved and installed by src/plugins/. */
@@ -204,6 +208,18 @@ export interface ResolvedInstructions {
   codex: string;
 }
 
+/** One of a layer's rules files. */
+export interface RuleFile {
+  /** Relative to the layer's rules/ folder, POSIX separators. */
+  path: string;
+  /** The file as written. */
+  content: string;
+  /** The text after any frontmatter, trimmed. */
+  body: string;
+  /** The `paths` patterns that scope it. Absent means it always applies. */
+  scope?: readonly string[];
+}
+
 /** A layer after loading: inline fields merged with its files, plugin refs parsed, hashed. */
 export interface LoadedLayer {
   kind: 'hat' | 'profile';
@@ -228,6 +244,8 @@ export interface LoadedLayer {
   systemPrompt?: ResolvedInstructions;
   /** Inline `subagents`, or the parsed subagents.json when there is no inline value. */
   subagents?: unknown;
+  /** Rules files, sorted by path. Optional so hand-built layers stay valid. */
+  rules?: readonly RuleFile[];
 }
 
 export interface ResolvedProfile {

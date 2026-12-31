@@ -34,11 +34,17 @@ describe('example profiles', () => {
     expect(reviewer).toContain('[agents.reviewer]');
     const rules = JSON.parse(await readFile(join(out, 'code-reviewer', '.claude', 'agent-hats', 'subagent-guard.rules.json'), 'utf8'));
     expect(JSON.stringify(rules)).toContain('code-review:reviewer');
+    // The code-review hat's rules file: native in Claude Code, part of AGENTS.md in Codex.
+    const severity = 'Label every review finding as fixed-in-PR';
+    const ruleFile = results.find((r) => r.profile === 'code-reviewer')!.changes.find((c) => c.path.endsWith('-code-review/severity.md'));
+    expect(ruleFile?.path).toMatch(/^\.claude\/rules\/agent-hats\/\d\d-code-review\/severity\.md$/);
+    expect(await readFile(join(out, 'code-reviewer', '.codex', 'AGENTS.md'), 'utf8')).toContain(severity);
     const build = results.find((r) => r.profile === 'code-reviewer')!.build;
     const claude = build.hosts['claude-code'];
     expect(claude.status === 'built' && claude.launch.pluginDirs).toEqual([
       '.claude/agent-hats/plugins/hats-examples/bug-handoff',
       '.claude/agent-hats/plugins/hats-examples/review-kit',
+      '.claude/agent-hats/plugins/agent-hats/pr-summary',
       '.claude/agent-hats/plugins/agent-hats/code-review',
     ]);
   });

@@ -1,0 +1,71 @@
+/**
+ * Embedded plugins: whole plugins kept inside a hat or profile folder, at `plugins/<name>/`.
+ *
+ * Unlike the layer's own `skills/`, `agents/` and so on, which are wrapped into one generated plugin
+ * named after the layer, each embedded plugin keeps its own name, manifest and version, so its skills
+ * are `<plugin>:<skill>`. It installs at marketplace `agent-hats`, next to the generated plugins.
+ *
+ * It's source, not a marketplace build, so it gets the same treatment as a layer's own content:
+ * `hooks/claude.yaml` is converted, skills are projected per host, and the result is validated.
+ */
+
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import type { Finding, HostId, LoadedLayer } from '../types.ts';
+import { projectPlugin, type GeneratedPlugin } from './generated.ts';
+import { codexManifest } from './hosts.ts';
+import { readTree, TreeError, type Tree } from './tree.ts';
+
+export const EMBEDDED_DIR = 'plugins';
+
+/** Names of the plugins embedded in a layer, sorted. A linked folder is listed too; building it reports the link. */
+export async function listEmbeddedPlugins(layer: Pick<LoadedLayer, 'dir'>): Promise<string[]> {
+  let entries;
+  try {
+    entries = await readdir(join(layer.dir, EMBEDDED_DIR), { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  return entries
+    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith('.') && e.name !== 'node_modules')
+    .map((e) => e.name)
+    .sort();
+}
+
+/** Builds one embedded plugin for every host. Problems in it come back as hard findings. */
+export async function buildEmbeddedPlugin(layer: LoadedLayer, name: string, hosts: readonly HostId[]): Promise<GeneratedPlugin> {
+  const at = `${EMBEDDED_DIR}/${name}`;
+  const findings: Finding[] = [];
+  const failed = (code: string, message: string): GeneratedPlugin => {
+    for (const host of hosts) findings.push({ severity: 'hard', code, message: `${layer.name}: ${at}: ${message}`, host, layer: layer.name, path: name });
+    return { name, layer: layer.name, version: '', hosts: { 'claude-code': undefined, codex: undefined }, findings };
+  };
+
+  let tree: Tree;
+  try {
+    // Read from the layer folder, so a plugin folder that is itself a link outside it is refused.
+    const all = await readTree(layer.dir, {
+      skip: (rel) => rel !== EMBEDDED_DIR && rel !== at && !rel.startsWith(`${at}/`),
+    });
+    tree = all.map((file) => ({ ...file, path: file.path.slice(at.length + 1) }));
+  } catch (error) {
+    if (!(error instanceof TreeError)) throw error;
+    return failed('embedded-plugin-unreadable', error.message);
+  }
+  // The same manifests Codex accepts; Claude Code reads .claude-plugin/plugin.json and can do without.
+  const manifest = codexManifest(tree);
+  if (!manifest.ok) return failed('embedded-plugin-manifest-invalid', manifest.message);
+  if (manifest.manifest.name !== name) {
+    return failed('plugin-name-mismatch', `${manifest.manifest.path} names it "${manifest.manifest.name ?? ''}"; the folder and the manifest must agree`);
+  }
+  return projectPlugin({
+    name,
+    version: manifest.manifest.version,
+    layer: layer.name,
+    files: new Map(tree.map((file) => [file.path, file])),
+    hosts,
+    findings,
+  });
+}
