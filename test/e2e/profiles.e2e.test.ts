@@ -15,7 +15,7 @@
  * - a main-agent shell call runs, and the review-kit plugin's hook ran on it (both hosts)
  * - the subagent guard blocks Bash for the code reviewer's `reviewer` subagent, and lets a
  *   built-in subagent through for the PM
- * - Claude's transcript cleanup in a profile session keeps what the real home's settings keep
+ * - a Claude profile session deletes no shared history unless the launch allows it
  * - the PM's approval rules deny `pnpm test` (Claude permissions, Codex rules file)
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -75,7 +75,7 @@ async function markerCount(world: World): Promise<number> {
   return text.split('\n').filter(Boolean).length;
 }
 
-function run(world: World, host: 'claude' | 'codex', profile: string, script: unknown) {
+function run(world: World, host: 'claude' | 'codex', profile: string, script: unknown, launcherFlags: string[] = []) {
   const prompt = `E2E ${JSON.stringify(script)}`;
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
@@ -84,7 +84,7 @@ function run(world: World, host: 'claude' | 'codex', profile: string, script: un
     AGENT_HATS_E2E_MARKERS: world.markers,
   };
   let hostArgs: string[];
-  const launcher = ['run', profile, '--host', host, '--repo', REPO, '--out', world.out];
+  const launcher = ['run', profile, '--host', host, '--repo', REPO, '--out', world.out, ...launcherFlags];
   if (host === 'claude') {
     Object.assign(env, {
       AGENT_HATS_CLAUDE_BIN: CLAUDE!,
@@ -196,22 +196,34 @@ for (const { host, bin, models } of HOSTS) {
       expect(outputs).toMatch(host === 'claude' ? /Permission to use Bash with command pnpm test has been denied/ : /policy forbids commands starting with `pnpm test`/);
     }, 180_000);
 
-    it.runIf(host === 'claude')("a profile session doesn't delete old transcripts the real home keeps", async () => {
+    it.runIf(host === 'claude')('a profile session deletes shared history only with --allow-history-cleanup', async () => {
       const claudeDir = join(world.home, '.claude');
-      const project = join(claudeDir, 'projects', '-some-other-project');
-      await mkdir(project, { recursive: true });
-      // The example profiles set 30 days. The 400-day-old file shows the cleanup ran.
+      const other = join(claudeDir, 'projects', '-some-other-project');
+      await mkdir(other, { recursive: true });
+      await mkdir(join(world.work, '.claude'), { recursive: true });
       await writeFile(join(claudeDir, 'settings.json'), '{"cleanupPeriodDays":365}');
+      // The project's own settings outrank the profile's; both would delete everything here.
+      await writeFile(join(world.work, '.claude', 'settings.json'), '{"cleanupPeriodDays":7}');
       for (const days of [40, 400]) {
-        const file = join(project, `${days}-days-old.jsonl`);
+        const file = join(other, `${days}-days-old.jsonl`);
         await writeFile(file, '{"type":"user","message":{"role":"user","content":"old"}}\n');
         const at = new Date(Date.now() - days * 86_400_000);
         await utimes(file, at, at);
       }
-      const res = run(world, host, 'pm', { steps: [{ bash: 'sleep 12' }] });
-      expect(res.code, res.output).toBe(0);
-      expect(await readdir(project)).toEqual(['40-days-old.jsonl']);
-    }, 60_000);
+      // The cleanup starts a few seconds into a session.
+      const script = { steps: [{ bash: 'sleep 12' }] };
+      // Claude notes each cleanup here and skips it for a while afterwards. Its return shows one ran.
+      const marker = join(world.out, 'pm', '.claude', '.last-cleanup');
+      await rm(marker, { force: true });
+      const kept = run(world, host, 'pm', script);
+      expect(kept.code, kept.output).toBe(0);
+      expect(await readFile(marker, 'utf8').catch(() => undefined), 'no cleanup ran').toBeDefined();
+      expect((await readdir(other)).sort()).toEqual(['40-days-old.jsonl', '400-days-old.jsonl']);
+      await rm(marker);
+      const cleaned = run(world, host, 'pm', script, ['--allow-history-cleanup']);
+      expect(cleaned.code, cleaned.output).toBe(0);
+      expect(await readdir(other)).toEqual(['40-days-old.jsonl']);
+    }, 90_000);
 
     it('records the top-level session, not a subagent, for hats resume', async () => {
       const sessions = join(world.state, 'agent-hats', 'sessions');

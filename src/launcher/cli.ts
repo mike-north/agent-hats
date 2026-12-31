@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { HOST_LABEL, hostFromCli } from './hosts.ts';
 import { LOGIN_STRATEGIES } from './login.ts';
 import { resolveRealHomes, stateDir } from './paths.ts';
+import { HistoryAtRiskError } from './retention.ts';
 import { MissingBuildError, type RunOptions, runProfile } from './run.ts';
 import { findSession, listSessions } from './state.ts';
 
@@ -28,6 +29,8 @@ Run options:
   --no-watch                Sync trust at launch and exit only, not while the session runs
   --no-rebuild              Use build.json as it is, even when the hats changed
   --offline                 Check freshness without looking up git marketplaces
+  --allow-history-cleanup   Let Claude delete old transcripts as your normal setup would
+                            (a profile session deletes none by default)
   --codex-bypass-hook-trust Pass --dangerously-bypass-hook-trust to Codex (opt-in, this launch only)
 
 Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
@@ -45,6 +48,7 @@ const RUN_OPTIONS = {
   'no-rebuild': { type: 'boolean', default: false },
   'no-watch': { type: 'boolean', default: false },
   offline: { type: 'boolean', default: false },
+  'allow-history-cleanup': { type: 'boolean', default: false },
   'codex-bypass-hook-trust': { type: 'boolean', default: false },
   list: { type: 'boolean', default: false },
   help: { type: 'boolean', short: 'h', default: false },
@@ -71,6 +75,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     login: values.login,
     rebuild: values['no-rebuild'] ? ('never' as const) : ('auto' as const),
     offline: values.offline,
+    allowHistoryCleanup: values['allow-history-cleanup'],
     codexBypassHookTrust: values['codex-bypass-hook-trust'],
     ...(values['no-watch'] ? { watchTrust: false } : {}),
     args: passthrough,
@@ -118,7 +123,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       resume: { hostSessionId: record.hostSessionId, from: record },
     });
   } catch (error) {
-    if (error instanceof MissingBuildError) {
+    if (error instanceof MissingBuildError || error instanceof HistoryAtRiskError) {
       log(`hats: ${error.message}`);
       return error.exitCode;
     }
