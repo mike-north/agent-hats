@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
 import { readTrust } from '../sync/codex-trust.ts';
 import { launcherMain } from './cli.ts';
+import { EXIT_HISTORY_AT_RISK, KEEP_ALL_DAYS } from './retention.ts';
 import { EXIT_NO_BUILD, MissingBuildError, prepareLaunch, runProfile, type SpawnHost } from './run.ts';
 import { listSessions } from './state.ts';
 
@@ -226,7 +227,7 @@ describe('hats run --host claude', () => {
     expect(logs.join('\n')).toMatch(/has no Claude Code build: claude-code offers none of the profile's band .*\(no-acceptable-model\)\. It is built for Codex\./);
   });
 
-  it("starts the host with the real home's longer transcript retention, also after a rebuild", async () => {
+  it("never lets the profile's own transcript period reach the host, also after a rebuild", async () => {
     const w = await world();
     await writeFile(join(w.home, '.claude', 'settings.json'), '{"cleanupPeriodDays":3650}');
     const seen: unknown[] = [];
@@ -239,7 +240,49 @@ describe('hats run --host claude', () => {
     await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n');
     await launch();
     expect(w.logs.filter((l) => l.includes('rebuilding'))).toHaveLength(2);
-    expect(seen).toEqual([3650, 3650]);
+    expect(seen).toEqual([KEEP_ALL_DAYS, KEEP_ALL_DAYS]);
+  });
+
+  it("stops with its own exit code, starting nothing, when --settings would hide the launcher's period", async () => {
+    const w = await world();
+    let started = false;
+    const spawnHost: SpawnHost = async () => {
+      started = true;
+      return 0;
+    };
+    const argv = ['run', 'code-reviewer', '--host', 'claude', '--repo', w.repo, '--out', w.out, '--catalog', FIXTURE_CATALOG];
+    const seams = { env: w.env, cwd: w.work, contributors: [], log: (l: string) => w.logs.push(l), spawnHost };
+    expect(await launcherMain([...argv, '--', '--settings', '{"model":"x"}'], seams)).toBe(EXIT_HISTORY_AT_RISK);
+    expect(started).toBe(false);
+    expect(w.logs.join('\n')).toContain('"cleanupPeriodDays": 36500');
+    expect(await launcherMain([...argv, '--', '--settings', `{"cleanupPeriodDays":${KEEP_ALL_DAYS}}`], seams)).toBe(0);
+    expect(started).toBe(true);
+  });
+
+  it("passes a period that outranks project settings to every conversation, and to no subcommand", async () => {
+    const w = await world();
+    await writeFile(join(w.home, '.claude', 'settings.json'), '{"cleanupPeriodDays":90}');
+    let args: readonly string[] = [];
+    const spawnHost: SpawnHost = async (_command, given) => {
+      args = given;
+      return 0;
+    };
+    const seams = { env: w.env, cwd: w.work, contributors: [], log: (l: string) => w.logs.push(l), spawnHost };
+    const run = ['run', 'code-reviewer', '--host', 'claude', '--repo', w.repo, '--out', w.out, '--catalog', FIXTURE_CATALOG];
+    const period = async (argv: string[]) => {
+      expect(await launcherMain(argv, seams)).toBe(0);
+      const at = args.indexOf('--settings');
+      return at === -1 ? undefined : JSON.parse(args[at + 1] as string).cleanupPeriodDays;
+    };
+    expect(await period(run)).toBe(KEEP_ALL_DAYS);
+    expect(await period([...run, '--allow-history-cleanup'])).toBe(90);
+    expect(await period([...run, '--', 'stop', '-p'])).toBe(KEEP_ALL_DAYS); // a prompt, despite the word
+    // On resume Claude takes a subcommand's name as the next prompt.
+    expect(await period(['resume', '--catalog', FIXTURE_CATALOG, '--', 'doctor'])).toBe(KEEP_ALL_DAYS);
+    expect(await period([...run, '--', 'mcp', 'list'])).toBeUndefined();
+    // This -p is npx's. The extra period does no harm, but a session id would name a session that never starts.
+    await period([...run, '--', 'mcp', 'add', 'web', 'npx', '-p', 'pkg']);
+    expect(args).not.toContain('--session-id');
   });
 
   it('an --isolated launch keeps the history of whichever home the root is still linked to', async () => {
@@ -251,7 +294,7 @@ describe('hats run --host claude', () => {
     await prepareLaunch({ ...base, env: { ...w.env, CLAUDE_CONFIG_DIR: other } });
     await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n'); // rebuilds settings.json
     const { root } = await prepareLaunch({ ...base, bookkeeping: 'none', syncTrust: false });
-    expect(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(3650);
+    expect(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(KEEP_ALL_DAYS);
   });
 
   it('with --isolated links nothing from the real home and syncs no trust', async () => {

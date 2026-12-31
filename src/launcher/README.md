@@ -2,7 +2,7 @@
 
 ```
 hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--isolated]
-         [--no-rebuild] [--offline] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
+         [--no-rebuild] [--offline] [--allow-history-cleanup] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
 hats resume [session] [-- host args]      hats resume --list
 ```
 
@@ -49,13 +49,23 @@ Sharing `projects/` shares Claude's auto memory across profiles, and sharing the
 shares Codex memories (`memories_1.sqlite`). That follows the "link bookkeeping" decision; a
 profile that shouldn't see them can turn auto memory off in its settings, or launch `--isolated`.
 
-Claude deletes transcripts, checkpoints and pastes older than `cleanupPeriodDays` (default 30) soon
-after a session starts. Because those folders are shared, each launch raises the value in the root's
-`settings.json` to the real home's when that is longer. If the real `settings.json` can't be read or
-isn't valid, the profile cleans up nothing. A raised value stays until the next rebuild.
+### Check before Claude starts
 
-This doesn't cover a shorter period from the project's own settings or a `--settings` argument, or a
-rebuild (`hats build`, or another launch) in the first seconds of a session, before Claude cleans up.
+Claude deletes transcripts, checkpoints and pastes older than `cleanupPeriodDays` (default 30) soon
+after a session starts, in every project. Those folders are shared, so a profile session deletes
+none of them:
+
+- The launcher sets the period to 36,500 days in the root's `settings.json` and passes it with
+  `--settings`, which also beats the settings of the project you run in.
+- With your own `--settings`, Claude would ignore the launcher's. The launch stops with exit code 4
+  unless yours sets `cleanupPeriodDays` to at least 36500 (with `--allow-history-cleanup`, to at
+  least your normal home's period).
+- If the normal `settings.json` can't be read, `--allow-history-cleanup` stops the launch too.
+- It says how many transcripts your normal Claude is due to delete, so you can raise the period first.
+- `--allow-history-cleanup` lets the session clean up with your normal home's period instead.
+
+Not covered: managed settings, which outrank everything here, and sessions you start with a Claude
+subcommand such as `claude agents` in a project whose own settings shorten the period.
 
 ## Login strategies
 

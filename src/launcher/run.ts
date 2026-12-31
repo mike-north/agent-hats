@@ -2,10 +2,10 @@
  * `hats run <profile> --host claude|codex` and `hats resume`.
  *
  * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
- * missing host build) -> links for login and bookkeeping -> keep the real home's transcript
- * retention -> trust sync in -> start the host with its root env var -> on exit: restore links a
- * host replaced, write trust grants back, record the session for resume, report what else changed in
- * the profile's .claude.json.
+ * missing host build) -> links for login and bookkeeping -> check that Claude won't delete shared
+ * history -> trust sync in -> start the host with its root env var -> on exit: restore links a host
+ * replaced, write trust grants back, record the session for resume, report what else changed in the
+ * profile's .claude.json.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -26,6 +26,7 @@ import {
   bookkeepingLinks,
   CODEX_BYPASS_HOOK_TRUST_FLAG,
   claudeArgsChooseSession,
+  claudeArgsRunSubcommand,
   HOST_LABEL,
   hostBinary,
   SCRUBBED_ENV,
@@ -44,7 +45,7 @@ import {
   SESSION_ENV,
   stateDir as defaultStateDir,
 } from './paths.ts';
-import { protectSharedHistory } from './retention.ts';
+import { historyPreflight } from './retention.ts';
 import { saveSession, type SessionRecord } from './state.ts';
 import { startLaunchTrustWatcher } from '../watch/index.ts';
 
@@ -87,6 +88,8 @@ export interface RunOptions {
   offline?: boolean;
   /** Codex only, opt-in: pass --dangerously-bypass-hook-trust. */
   codexBypassHookTrust?: boolean;
+  /** Claude only, opt-in: let this session clean up shared history as the real home would. */
+  allowHistoryCleanup?: boolean;
   /** Set by `hats resume`. */
   resume?: { hostSessionId: string | undefined; from: SessionRecord };
   /** Contributors for a rebuild (default: the CLI's defaultContributors()). */
@@ -151,7 +154,7 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   return result.build;
 }
 
-function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string) {
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, historyArgs: readonly string[]) {
   const user = [...(options.args ?? [])];
   const launchArgs = [...(status.launch.args ?? [])];
   let hostSessionId: string | undefined;
@@ -159,7 +162,7 @@ function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status
   const args: string[] = [];
   if (options.host === 'claude-code') {
     for (const dir of status.launch.pluginDirs ?? []) args.push('--plugin-dir', resolve(profileOut, dir));
-    args.push(...launchArgs);
+    args.push(...launchArgs, ...historyArgs);
     if (options.resume) {
       hostSessionId = options.resume.hostSessionId;
       if (hostSessionId) args.push('--resume', hostSessionId);
@@ -213,7 +216,20 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const links = [...login.links, ...(policy === 'link' ? bookkeepingLinks(options.host, real) : [])];
   const linkOutcomes = await ensureLinks(root, links, 'launch');
   const notes = [...login.notes, ...describeLinkOutcomes(linkOutcomes)];
-  if (options.host === 'claude-code') notes.push(...(await protectSharedHistory(root)).notes);
+  const cwd = resolve(options.cwd ?? process.cwd());
+  let historyArgs: string[] = [];
+  if (options.host === 'claude-code') {
+    const history = await historyPreflight({
+      root,
+      cwd,
+      args: options.args ?? [],
+      startsSession: options.resume !== undefined || !claudeArgsRunSubcommand(options.args ?? []),
+      allowCleanup: options.allowHistoryCleanup ?? false,
+      now: now(),
+    });
+    historyArgs = history.args;
+    notes.push(...history.notes);
+  }
 
   if (syncTrust) {
     if (options.host === 'claude-code') {
@@ -226,7 +242,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   const id = randomUUID();
-  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id);
+  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, historyArgs);
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
   Object.assign(childEnv, status.launch.env ?? {}, bookkeepingEnv(options.host, real, policy));
@@ -237,7 +253,6 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   childEnv[REAL_CLAUDE_DIR_ENV] = real.claudeDir;
   childEnv[REAL_CODEX_HOME_ENV] = real.codexHome;
 
-  const cwd = resolve(options.cwd ?? process.cwd());
   const record: SessionRecord = {
     schema: 1,
     id,
