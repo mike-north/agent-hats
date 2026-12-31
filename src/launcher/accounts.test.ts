@@ -211,11 +211,22 @@ describe('hats run --account', () => {
     expect(w.logs.join('\n')).toContain('Launch it on work once without --no-rebuild');
   });
 
-  it("won't move an isolated session, whose transcript isn't shared", async () => {
+  it("won't move an isolated session, or show it to another account", async () => {
     const w = await world();
     await w.hats([...RUN, '--account', 'work', '--isolated']);
+    const id = (await listSessions(w.state))[0]?.id as string;
     expect(await w.hats(['resume', '--account', 'personal'])).toBe(1);
+    expect(await w.hats([...RUN, '--account', 'personal', '--', '--resume', id])).toBe(1);
     expect(w.seen).toHaveLength(1);
+    // A resume pointed at another home doesn't make it movable.
+    await w.hats(['resume', id, '--home', 'separate']);
+    expect(await w.hats(['resume', id, '--account', 'personal'])).toBe(1);
+    expect(w.seen).toHaveLength(2);
+    await w.hats([...RUN, '--account', 'personal', '--isolated']);
+    await w.hats([...RUN, '--account', 'work', '--isolated']);
+    const homes = (await listSessions(w.state)).filter((r) => r.isolated).map((r) => [r.account, r.home]);
+    expect(new Set(homes.map(String)).size).toBe(2);
+    expect(new Set(homes.map(([, home]) => home)).size).toBe(2);
   });
 
   it("won't resume an account's session on another sign-in after the option is turned off", async () => {

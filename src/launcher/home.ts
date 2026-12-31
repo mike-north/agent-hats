@@ -6,14 +6,16 @@
  *   across profiles, and nothing is written to the person's own Claude or Codex home.
  * - a folder: the same, somewhere else.
  * - shared: the person's own homes, so their sessions and the profiles' sessions see each other.
- * - isolated: one per profile.
+ * - isolated: one per root.
  *
  * Every root links to its session home, so choosing another one only moves links, never data.
  */
-import { access, mkdir, readdir, readFile, readlink } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, readlink, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { HostId } from '../types.ts';
 import { claudeGlobalConfigPath } from '../sync/claude-json.ts';
+import { sha256 } from '../core/hash.ts';
+import { accountStateDir } from './accounts.ts';
 import type { LinkSpec } from './links.ts';
 import type { RealHomes } from './paths.ts';
 import type { SessionRecord } from './state.ts';
@@ -42,16 +44,23 @@ export function parseHome(value: string, base: string, userHome: string): string
 }
 
 const separateDir = (state: string) => join(state, 'home');
-const isolatedDir = (state: string, profile: string) => join(state, 'isolated', profile);
+
+/** One folder per root, so per account and output folder too: isolated sessions share with nothing. */
+function isolatedDir(state: string, root: RootId): string {
+  return join(accountStateDir(state, root.account), 'isolated', `${root.profile}-${sha256(resolve(root.outDir)).slice(0, 8)}`);
+}
+
+/** Which root a launch uses. A session record has these too. */
+export type RootId = Pick<SessionRecord, 'profile' | 'outDir' | 'account'>;
 
 /** `home`: separate, shared, isolated or an absolute folder. */
-export function resolveSessionHome(home: string, ctx: { real: RealHomes; stateDir: string; profile: string }): SessionHome {
+export function resolveSessionHome(home: string, ctx: { real: RealHomes; stateDir: string; root: RootId }): SessionHome {
   const { real } = ctx;
   if (home === 'shared') {
     return { shared: true, isolated: false, id: 'shared', claudeDir: real.claudeDir, codexHome: real.codexHome, codexSqliteHome: real.codexSqliteHome };
   }
   const isolated = home === 'isolated';
-  const dir = isolated ? isolatedDir(ctx.stateDir, ctx.profile) : home === 'separate' ? separateDir(ctx.stateDir) : home;
+  const dir = isolated ? isolatedDir(ctx.stateDir, ctx.root) : home === 'separate' ? separateDir(ctx.stateDir) : home;
   if (!isAbsolute(dir)) throw new Error(`the session home must be an absolute path, not "${dir}".`);
   const codexHome = join(dir, 'codex');
   return { shared: false, isolated, id: dir, claudeDir: join(dir, 'claude-code'), codexHome, codexSqliteHome: codexHome };
@@ -88,6 +97,13 @@ export function isLegacyIsolated(record: SessionRecord): boolean {
   return record.home === undefined && record.bookkeeping === 'none';
 }
 
+export interface FoundSession {
+  home: string;
+  isolated: boolean;
+  /** The account it began on. */
+  account: string | undefined;
+}
+
 /**
  * Where a recorded session is, and whether it began isolated. Looks for its transcript in the homes
  * its records name, because a resume that was pointed at the wrong home leaves a record too. When
@@ -97,18 +113,18 @@ export async function homeOfSession(
   records: readonly SessionRecord[],
   session: SessionRecord,
   ctx: { real: RealHomes; stateDir: string },
-): Promise<{ home: string; isolated: boolean }> {
+): Promise<FoundSession> {
   const { host, hostSessionId } = session;
   const mine = hostSessionId === undefined ? [] : records.filter((r) => r.host === host && r.hostSessionId === hostSessionId);
   const first = mine.at(-1) ?? session;
   // Before session homes existed, --isolated recorded into the root, or into the person's own home
   // when an earlier launch had linked it.
-  const homesOf = (r: SessionRecord) => (r.home !== undefined ? [r.home] : isLegacyIsolated(r) ? [isolatedDir(ctx.stateDir, r.profile), 'shared', separateDir(ctx.stateDir)] : ['shared']);
+  const homesOf = (r: SessionRecord) => (r.home !== undefined ? [r.home] : isLegacyIsolated(r) ? [isolatedDir(ctx.stateDir, r), 'shared', separateDir(ctx.stateDir)] : ['shared']);
   const isolated = first.isolated === true || isLegacyIsolated(first);
   for (const home of new Set(mine.flatMap(homesOf))) {
-    if (hostSessionId !== undefined && (await holdsSession(resolveSessionHome(home, { ...ctx, profile: first.profile }), host, hostSessionId))) return { home, isolated };
+    if (hostSessionId !== undefined && (await holdsSession(resolveSessionHome(home, { ...ctx, root: first }), host, hostSessionId))) return { home, isolated, account: first.account };
   }
-  return { home: homesOf(first)[0] as string, isolated };
+  return { home: homesOf(first)[0] as string, isolated, account: first.account };
 }
 
 async function holdsSession(home: HostHomes, host: HostId, hostSessionId: string): Promise<boolean> {
@@ -135,12 +151,15 @@ export async function assertLinksNotInUse(root: string, links: readonly LinkSpec
   if (!spec) return;
   const at = join(root, 'projects');
   const current = await readlink(at).catch(() => undefined);
-  if (current === undefined || resolve(dirname(at), current) === resolve(spec.target)) return;
+  if (current !== undefined && resolve(dirname(at), current) === resolve(spec.target)) return;
+  // No link: a real folder is moved or set aside, which matters just as much.
+  if (current === undefined && !(await stat(at).catch(() => undefined))) return;
+  const now = current === undefined ? root : dirname(resolve(dirname(at), current));
   for (const name of await readdir(join(root, 'sessions')).catch(() => [])) {
     const pid = Number(/^(\d+)\.json$/.exec(name)?.[1]);
     if (!pid || !(await isRunning(pid, join(root, 'sessions', name)))) continue;
     throw new Error(
-      `a Claude session of this profile (process ${pid}) is still open and keeps its transcripts in ${dirname(resolve(dirname(at), current))}. Close it before starting one that keeps them in ${dirname(spec.target)}.`,
+      `a Claude session of this profile (process ${pid}) is still open and keeps its transcripts in ${now}. Close it before starting one that keeps them in ${dirname(spec.target)}.`,
     );
   }
 }

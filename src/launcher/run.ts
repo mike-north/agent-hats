@@ -203,11 +203,16 @@ function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status
   return { args, hostSessionId, source };
 }
 
+/** Why a session can't be resumed on another account. */
+export const isolatedStays = (id: string) => `Session ${id} ran with --isolated, so it can't move to another account.`;
+
 /** The session home for this launch: what the caller asked for, the home of the session being resumed, hats.config, then separate. */
-async function chooseHome(options: RunOptions, records: readonly SessionRecord[], ctx: { repoDir: string; state: string; real: RealHomes; notes: string[] }): Promise<{ home: string; isolated: boolean }> {
-  if (options.home !== undefined) return { home: options.home, isolated: options.home === 'isolated' };
+async function chooseHome(options: RunOptions, records: readonly SessionRecord[], ctx: { repoDir: string; state: string; real: RealHomes; account: string | undefined; notes: string[] }): Promise<{ home: string; isolated: boolean }> {
   const resumed = options.resume?.from ?? sessionNamedByArgs(records, options.host, options.args ?? []);
-  if (resumed) return homeOfSession(records, resumed, { real: ctx.real, stateDir: ctx.state });
+  const found = resumed && (await homeOfSession(records, resumed, { real: ctx.real, stateDir: ctx.state }));
+  if (found?.isolated && found.account !== ctx.account) throw new Error(isolatedStays(resumed?.id ?? ''));
+  if (options.home !== undefined) return { home: options.home, isolated: options.home === 'isolated' };
+  if (found) return found;
   let configured: string | undefined;
   try {
     configured = (await loadRepoConfig(ctx.repoDir)).config.home;
@@ -224,8 +229,10 @@ async function chooseHome(options: RunOptions, records: readonly SessionRecord[]
 async function moveIsolatedOut(host: HostId, root: string, home: HostHomes): Promise<string[]> {
   const at = join(root, host === 'claude-code' ? 'projects' : 'sessions');
   if (!(await lstat(at).catch(() => undefined))?.isDirectory()) return [];
-  await ensureLinks(root, bookkeepingLinks(host, home), 'launch');
-  return [`moved this profile's earlier --isolated sessions to ${host === 'claude-code' ? home.claudeDir : home.codexHome}; \`hats resume <id>\` still opens them.`];
+  const outcomes = await ensureLinks(root, bookkeepingLinks(host, home), 'launch');
+  const main = outcomes[0];
+  if (main?.action !== 'adopted') return describeLinkOutcomes(outcomes);
+  return [`moved this profile's earlier --isolated sessions to ${host === 'claude-code' ? home.claudeDir : home.codexHome}; \`hats resume <id>\` still opens them.${main.kept ? ` The originals stay at ${main.kept}.` : ''}`, ...describeLinkOutcomes(outcomes.slice(1))];
 }
 
 /** Tells someone whose profile used their own home where the earlier sessions are and how to reach them. */
@@ -319,9 +326,10 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const state = options.stateDir ?? defaultStateDir(env, real.home);
   const policy: BookkeepingPolicy = options.bookkeeping ?? 'link';
   const homeNotes: string[] = [];
-  const homeCtx = { real, stateDir: state, profile: options.profile };
+  const rootId = { profile: options.profile, outDir: baseOutDir, account };
+  const homeCtx = { real, stateDir: state, root: rootId };
   const records = policy === 'link' ? await listSessions(state) : [];
-  const chosen = policy === 'link' ? await chooseHome(options, records, { repoDir, state, real, notes: homeNotes }) : undefined;
+  const chosen = policy === 'link' ? await chooseHome(options, records, { repoDir, state, real, account, notes: homeNotes }) : undefined;
   const home = chosen && resolveSessionHome(chosen.home, homeCtx);
   const isolated = chosen?.isolated === true;
   const syncTrust = options.syncTrust ?? (home !== undefined && !isolated);
@@ -330,7 +338,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const links = [...login.links, ...(home ? bookkeepingLinks(options.host, home) : [])];
   if (options.host === 'claude-code') await assertLinksNotInUse(root, links);
   if (home) await createSessionHome(home, options.host);
-  if (home && records.some((r) => r.profile === options.profile && r.host === options.host && isLegacyIsolated(r))) {
+  if (home && records.some((r) => isLegacyIsolated(r) && r.host === options.host && r.profile === options.profile && r.account === account && resolve(r.outDir) === resolve(baseOutDir))) {
     homeNotes.push(...(await moveIsolatedOut(options.host, root, resolveSessionHome('isolated', homeCtx))));
   }
   const linkOutcomes = await ensureLinks(root, links, 'launch');
@@ -455,7 +463,8 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
   const record: SessionRecord = { ...prepared.record, endedAt: endedAt.toISOString(), exitCode };
   if (record.host === 'codex' && !record.hostSessionId) {
     const match = await discoverCodexSession({
-      sessionsDir: join(prepared.root, 'sessions'),
+      // Not through the root: its link may belong to a later launch by now.
+      sessionsDir: prepared.links.find((l) => l.name === 'sessions')?.target ?? join(prepared.root, 'sessions'),
       cwd: record.cwd,
       startedAt: new Date(record.startedAt),
       endedAt,

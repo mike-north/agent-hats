@@ -12,7 +12,7 @@ import { LOGIN_STRATEGIES } from './login.ts';
 import { homeOfSession, isLegacyIsolated, parseHome } from './home.ts';
 import { resolveRealHomes, stateDir } from './paths.ts';
 import { HistoryAtRiskError } from './retention.ts';
-import { MissingBuildError, type RunOptions, runProfile } from './run.ts';
+import { isolatedStays, MissingBuildError, type RunOptions, runProfile } from './run.ts';
 import { findSession, listSessions } from './state.ts';
 
 export const LAUNCHER_HELP = `Usage:
@@ -128,7 +128,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (values.list) {
       for (const r of records) {
         // An old --isolated record doesn't say which home it ended up in.
-        const home = isLegacyIsolated(r) ? (await homeOfSession(records, r, { real: await resolveRealHomes(env), stateDir: state }))?.home : (r.home ?? 'shared');
+        const home = isLegacyIsolated(r) ? (await homeOfSession(records, r, { real, stateDir: state })).home : (r.home ?? 'shared');
         process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}${r.account ? ` (${r.account})` : ''}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}${home === 'shared' ? '  (in your own home)' : ''}\n`);
       }
       return 0;
@@ -140,7 +140,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
     let account = record.account;
     if (values.account !== undefined && values.account !== record.account) {
-      if (record.isolated || record.bookkeeping === 'none') throw new Error(`Session ${record.id} ran with --isolated, so it can't move to another account.`);
+      if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(record.id));
       account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, profile: record.profile, env }) : values.account;
       log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the profile's own login"}; resuming on ${account} sends the whole conversation to that account.`);
     }

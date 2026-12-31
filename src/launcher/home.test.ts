@@ -34,7 +34,7 @@ async function world() {
       return 0;
     };
     logs.length = 0;
-    const flags = ['--catalog', FIXTURE_CATALOG, ...(command[0] === 'run' ? ['--repo', repo, '--out', join(base, 'out')] : [])];
+    const flags = ['--catalog', FIXTURE_CATALOG, ...(command[0] === 'run' ? ['--repo', repo, ...(command.includes('--out') ? [] : ['--out', join(base, 'out')])] : [])];
     return launcherMain([...command, ...flags, '--', ...args], {
       env: { HOME: home, PATH: process.env.PATH ?? '' },
       cwd: work,
@@ -215,9 +215,58 @@ describe('--isolated sessions from before the separate home', () => {
     expect(await w.hats(['resume', id], [], holds(id, seen))).toBe(0);
     expect(seen.found).toEqual([`${id}.jsonl`]);
   });
+
+  it('are all found when the profile has more than one output folder', async () => {
+    const w = await world();
+    const ids: string[] = [];
+    const run = (out: string) => w.run('code-reviewer', ['--out', join(w.base, out)]);
+    for (const out of ['o1', 'o2']) {
+      await run(out);
+      const root = w.seen.at(-1)!.root;
+      await unlink(join(root, 'projects'));
+      await saveOwn(root, await asOldIsolated(w));
+      ids.push((await w.latest()).id);
+    }
+    for (const out of ['o1', 'o2']) await run(out);
+    for (const id of ids) {
+      const seen: { found?: string[] } = {};
+      expect(await w.hats(['resume', id], [], holds(id, seen))).toBe(0);
+      expect(seen.found).toEqual([`${id}.jsonl`]);
+    }
+  });
+
+  it('are not moved while Claude is open in one', async () => {
+    const w = await world();
+    await w.run('code-reviewer');
+    const id = await asOldIsolated(w);
+    const root = w.seen[0]!.root;
+    await unlink(join(root, 'projects'));
+    await saveOwn(root, id);
+    await mkdir(join(root, 'sessions'), { recursive: true });
+    await writeFile(join(root, 'sessions', `${process.pid}.json`), '{}');
+    expect(await w.run('code-reviewer')).toBe(1);
+    expect(await readdir(join(root, 'projects', '-work'))).toEqual([`${id}.jsonl`]);
+  });
 });
 
 describe('choosing the home', () => {
+  it("records a Codex session's own id when another home's session started meanwhile", async () => {
+    const w = await world();
+    const rollout = (id: string) => async (root: string) => {
+      const now = new Date();
+      const day = join(root, 'sessions', String(now.getFullYear()), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0'));
+      await mkdir(day, { recursive: true });
+      await writeFile(join(day, `rollout-x-${id}.jsonl`), `${JSON.stringify({ type: 'session_meta', payload: { id, timestamp: now.toISOString(), cwd: w.work } })}\n`);
+    };
+    const [a, b] = ['01900000-0000-7000-8000-00000000000a', '01900000-0000-7000-8000-00000000000b'];
+    await w.hats(['run', 'code-reviewer', '--host', 'codex'], [], async (root) => {
+      await rollout(a)(root);
+      await w.hats(['run', 'code-reviewer', '--host', 'codex', '--home', 'shared'], [], rollout(b));
+    });
+    const ids = Object.fromEntries((await listSessions(w.state)).map((r) => [r.home, r.hostSessionId]));
+    expect(ids).toEqual({ [join(w.state, 'home')]: a, shared: b });
+  });
+
   const config = (value: string) => `export default { home: ${JSON.stringify(value)} };\n`;
 
   it('hats.config can share the own home or name a folder, and --home outranks it', async () => {
@@ -320,7 +369,7 @@ describe('--isolated', () => {
       await w.say('alone.jsonl')(root);
       await trust('/work/secret')(root);
     });
-    const { id } = await w.latest();
+    const { id, home: isolatedHome } = await w.latest();
     expect(await ownFiles(w.home)).toEqual(before);
 
     // A normal launch in between neither sees nor loses it.
@@ -331,11 +380,11 @@ describe('--isolated', () => {
     expect((await w.latest()).isolated).toBe(true);
     // Named by id in another profile, it is still isolated; and its grant went to no other profile.
     await w.run('pm', [], ['--resume', id], trust('/work/secret-too'));
-    expect(await w.latest()).toMatchObject({ isolated: true, home: join(w.state, 'isolated', 'code-reviewer') });
+    expect(await w.latest()).toMatchObject({ isolated: true, home: isolatedHome });
     expect(w.logs.join('\n')).not.toContain('trusted');
     await w.run('code-reviewer', ['--home', 'shared']);
     expect(await readFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), 'utf8').catch(() => '')).not.toContain('secret');
     expect(await ownFiles(w.home)).toEqual(before);
-    expect((await lstat(join(w.state, 'isolated', 'code-reviewer', 'claude-code', 'projects'))).isDirectory()).toBe(true);
+    expect((await lstat(join(isolatedHome as string, 'claude-code', 'projects'))).isDirectory()).toBe(true);
   });
 });
