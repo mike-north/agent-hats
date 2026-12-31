@@ -105,7 +105,7 @@ Control. The build lists the layers that asked in `build.json` (`remoteControl`)
   moves it, after a warning that the whole conversation goes to that account. An `--isolated`
   session can't move.
 - **Claude's own ways to resume** see every account's transcripts, because those are shared. With
-  `-- --continue` or `-- --resume`, the launcher warns that the conversation goes to the account you
+  `-- --continue` or `-- --resume`, the launcher warns that the conversation goes to the sign-in you
   launched on. It can't warn about `/resume` inside a session.
 - **`--no-rebuild`** is refused when the account's build differs from the plain one: only a launch
   on the account rebuilds its root.

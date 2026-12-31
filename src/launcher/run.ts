@@ -288,8 +288,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
       notes.push(`${options.profile} needs Remote Control (set by ${remoteControl.join(', ')}), which takes a separate /login sign-in for each profile, account and machine, and again when one expires. None is recorded here yet.`);
     }
     const args = options.args ?? [];
-    if (account !== undefined && (options.resume ? !options.resume.hostSessionId : claudeArgsContinue(args))) {
-      notes.push(`this carries on an earlier conversation, which goes to account ${account} whichever account it began on`);
+    if ((options.resume && !options.resume.hostSessionId) || claudeArgsContinue(args)) {
+      notes.push(`this carries on an earlier conversation, which goes to ${account === undefined ? "the profile's own sign-in" : `account ${account}`} whichever account it began on`);
     }
   }
 

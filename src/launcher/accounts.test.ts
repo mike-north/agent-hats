@@ -194,6 +194,8 @@ describe('hats run --account', () => {
     // No session id was recorded, so this resumes the newest conversation in the folder.
     await w.hats(['resume']);
     expect(w.logs.join('\n')).toContain(warning);
+    await w.hats([...RUN, '--', ...flags]);
+    expect(w.logs.join('\n')).toContain("goes to the profile's own sign-in whichever account it began on");
   });
 
   it('refuses --no-rebuild when the account has no build, or not the plain one', async () => {
