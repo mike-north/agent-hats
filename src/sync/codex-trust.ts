@@ -21,11 +21,20 @@ function isObject(value: unknown): value is Json {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Parses config.toml text. The error names the file only: the parser's own message quotes lines, which can hold a secret. */
+export function parseCodexConfig(text: string | undefined, file = 'config.toml'): Json {
+  if (!text?.trim()) return {};
+  try {
+    return parse(text) as Json;
+  } catch {
+    throw new Error(`${file} is not valid TOML`);
+  }
+}
+
 /** path -> trust_level, from config.toml text. Entries without a valid trust_level are ignored. */
-export function readTrust(text: string | undefined): Map<string, TrustLevel> {
+export function readTrust(text: string | undefined, file?: string): Map<string, TrustLevel> {
   const out = new Map<string, TrustLevel>();
-  if (!text?.trim()) return out;
-  const data = parse(text) as Json;
+  const data = parseCodexConfig(text, file);
   if (!isObject(data.projects)) return out;
   for (const [path, entry] of Object.entries(data.projects)) {
     if (!isObject(entry)) continue;
@@ -33,6 +42,10 @@ export function readTrust(text: string | undefined): Map<string, TrustLevel> {
     if (level === 'trusted' || level === 'untrusted') out.set(path, level);
   }
   return out;
+}
+
+async function readTrustFile(file: string): Promise<Map<string, TrustLevel>> {
+  return readTrust(await readTextIfExists(file), file);
 }
 
 function tomlBasicString(value: string): string {
@@ -64,7 +77,7 @@ export class TrustEditError extends Error {}
  * projects some other way, such as an inline table).
  */
 export function setTrustInText(text: string, path: string, level: TrustLevel): string {
-  const before = text.trim() ? (parse(text) as Json) : {};
+  const before = parseCodexConfig(text);
   const lines = text.split('\n');
   let headerAt = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -99,8 +112,8 @@ export function setTrustInText(text: string, path: string, level: TrustLevel): s
   let after: unknown;
   try {
     after = stripDates(parse(next));
-  } catch (error) {
-    throw new TrustEditError(`editing trust for ${path} would break the file: ${(error as Error).message}`);
+  } catch {
+    throw new TrustEditError(`editing trust for ${path} would break the file`);
   }
   if (JSON.stringify(sortKeys(after)) !== JSON.stringify(sortKeys(expected))) {
     throw new TrustEditError(`couldn't edit trust for ${path} without changing anything else in the file`);
@@ -144,8 +157,8 @@ async function applyEntries(file: string, entries: readonly [string, TrustLevel]
  * A profile's own "trusted" is never lowered.
  */
 export async function carryCodexTrustIn(options: { realConfig: string; profileConfig: string }): Promise<CodexTrustResult> {
-  const real = readTrust(await readTextIfExists(options.realConfig));
-  const profile = readTrust(await readTextIfExists(options.profileConfig));
+  const real = await readTrustFile(options.realConfig);
+  const profile = await readTrustFile(options.profileConfig);
   const todo: [string, TrustLevel][] = [];
   for (const [path, level] of [...real].sort(([a], [b]) => a.localeCompare(b))) {
     const mine = profile.get(path);
@@ -156,8 +169,8 @@ export async function carryCodexTrustIn(options: { realConfig: string; profileCo
 
 /** At exit: copy "trusted" entries made inside the profile back to the real config.toml. */
 export async function writeBackCodexTrust(options: { realConfig: string; profileConfig: string }): Promise<CodexTrustResult> {
-  const profile = readTrust(await readTextIfExists(options.profileConfig));
-  const real = readTrust(await readTextIfExists(options.realConfig));
+  const profile = await readTrustFile(options.profileConfig);
+  const real = await readTrustFile(options.realConfig);
   const todo: [string, TrustLevel][] = [];
   for (const [path, level] of [...profile].sort(([a], [b]) => a.localeCompare(b))) {
     if (level === 'trusted' && real.get(path) !== 'trusted') todo.push([path, 'trusted']);

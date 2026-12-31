@@ -28,10 +28,11 @@
 import { copyFile, lstat, mkdir, readdir, realpath, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
+import { stringify as stringifyToml } from 'smol-toml';
 import type { BuildJson, HostId } from '../../types.ts';
 import { HOST_ROOT_DIR } from '../../types.ts';
-import { setTrustInText } from '../../sync/codex-trust.ts';
+import { parseClaudeJson } from '../../sync/claude-json.ts';
+import { parseCodexConfig, setTrustInText } from '../../sync/codex-trust.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../../sync/fsutil.ts';
 import { freshBuild, type RunOptions, runProfile } from '../../launcher/run.ts';
 import { loginStateDir, resolveOutDir, stateDir as defaultStateDir, type Env } from '../../launcher/paths.ts';
@@ -194,8 +195,8 @@ export function claudeSettingsMemoryOff(settings: Record<string, unknown>): { se
 }
 
 /** Adds the memory switches to Codex config.toml text (the seat's own copy, so re-serializing is fine). */
-export function codexConfigMemoryOff(text: string): { text: string; overrode: string[] } {
-  const config = (text.trim() ? parseToml(text) : {}) as Record<string, unknown>;
+export function codexConfigMemoryOff(text: string, file?: string): { text: string; overrode: string[] } {
+  const config = parseCodexConfig(text, file);
   const overrode: string[] = [];
   for (const [table, values] of Object.entries(BLIND_CODEX_CONFIG)) {
     const current = isObject(config[table]) ? { ...(config[table] as Record<string, unknown>) } : {};
@@ -251,19 +252,19 @@ export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; bui
   if (host === 'claude-code') {
     const file = join(seat.root, 'settings.json');
     const text = await readTextIfExists(file);
-    const { settings, overrode } = claudeSettingsMemoryOff(text?.trim() ? (JSON.parse(text) as Record<string, unknown>) : {});
+    const { settings, overrode } = claudeSettingsMemoryOff(parseClaudeJson(text, file) ?? {});
     await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
     if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the profile turned on.`);
 
     // The seat's login copy of .claude.json, which per-root login links into the root.
     const seatClaudeJson = join(loginStateDir(seat.state, options.profile, host), '.claude.json');
     const existing = await readTextIfExists(seatClaudeJson);
-    const kept = sanitizeSeatClaudeJson(existing?.trim() ? (JSON.parse(existing) as Record<string, unknown>) : {});
+    const kept = sanitizeSeatClaudeJson(parseClaudeJson(existing, seatClaudeJson) ?? {});
     if (options.trustCwd) kept.projects = { [cwd]: { hasTrustDialogAccepted: true } };
     await atomicWriteFollowingLinks(seatClaudeJson, `${JSON.stringify(kept, null, 2)}\n`);
   } else {
     const file = join(seat.root, 'config.toml');
-    const { text, overrode } = codexConfigMemoryOff((await readTextIfExists(file)) ?? '');
+    const { text, overrode } = codexConfigMemoryOff((await readTextIfExists(file)) ?? '', file);
     await writeFile(file, options.trustCwd ? setTrustInText(text, cwd, 'trusted') : text);
     if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the profile turned on.`);
   }

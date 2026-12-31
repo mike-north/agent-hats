@@ -268,6 +268,27 @@ describe('pieces', () => {
     expect(overrode).toEqual(['features.memories']);
   });
 
+  it('names a corrupted config file without quoting it', async () => {
+    const w = await world();
+    const run = { ...options(w), profile: 'code-reviewer', spawnHost: async () => 0 };
+    const cases = [
+      { host: 'codex' as const, file: join('.codex', 'config.toml'), text: 'token = hunter2\n', says: /config\.toml is not valid TOML$/ },
+      { host: 'claude-code' as const, file: join('.claude', 'settings.json'), text: '{"env": hunter2}', says: /settings\.json is not valid JSON$/ },
+    ];
+    for (const { host, file, text, says } of cases) {
+      await runBlindSubject({ ...run, host });
+      await writeFile(join(w.out, 'code-reviewer', file), text);
+      await expect(runBlindSubject({ ...run, host })).rejects.toThrow(says);
+    }
+
+    const other = await world();
+    const claude = { ...run, ...options(other), host: 'claude-code' as const };
+    await runBlindSubject(claude);
+    const seat = join(other.blindDir, 'code-reviewer', 'slot-1', 'state', 'login', 'code-reviewer', 'claude-code', '.claude.json');
+    await writeFile(seat, '{"primaryApiKey": hunter2}');
+    await expect(runBlindSubject(claude)).rejects.toThrow(/\.claude\.json is not valid JSON$/);
+  });
+
   it('blindEnv keeps only the allowlist and names passed in', () => {
     const env = blindEnv({ PATH: '/bin', HOME: '/real', AWS_SECRET_ACCESS_KEY: 'x', LC_CTYPE: 'UTF-8', OPENAI_API_KEY: 'k' }, { home: '/seat/home' }, ['OPENAI_API_KEY']);
     expect(env).toMatchObject({ PATH: '/bin', HOME: '/seat/home', LC_CTYPE: 'UTF-8', OPENAI_API_KEY: 'k', TMPDIR: '/seat/home/tmp' });
