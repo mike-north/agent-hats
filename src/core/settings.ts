@@ -35,7 +35,7 @@ export function mergeSettings(
     const out: Obj = { ...base };
     for (const [key, value] of Object.entries(overlay)) {
       const path = prefix ? `${prefix}.${key}` : key;
-      const prior = out[key];
+      const prior = Object.hasOwn(out, key) ? out[key] : undefined;
       if (prior === undefined) {
         out[key] = isRecord(value) ? merge({}, value, source, path) : Array.isArray(value) ? [...value] : value;
         if (!isRecord(value) && !Array.isArray(value)) setBy.set(path, source);

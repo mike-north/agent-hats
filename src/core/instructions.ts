@@ -1,9 +1,10 @@
 import type { HostId, LoadedLayer, ResolvedProfile } from '../types.ts';
 import { HOST_FILES } from '../types.ts';
+import { codexRulesText } from './rules.ts';
 
 /**
  * CLAUDE.md / AGENTS.md: each layer's fragment (shared text, then that host's text) under a heading
- * naming the layer, in wearing order, profile top layer last. Layers with nothing to say are left out.
+ * naming the layer, in wearing order, profile top layer last. Codex also gets each layer's rules here. Layers with nothing to say are left out.
  * Returns undefined when no layer has instructions, so no file is written.
  */
 export function composeInstructions(profile: ResolvedProfile, host: HostId): string | undefined {
@@ -22,7 +23,7 @@ export function composeInstructions(profile: ResolvedProfile, host: HostId): str
 }
 
 function layerText(layer: LoadedLayer, host: HostId): string {
-  return [layer.instructions.shared, layer.instructions[host]]
+  return [layer.instructions.shared, layer.instructions[host], host === 'codex' ? codexRulesText(layer) : '']
     .map((t) => t.trim())
     .filter(Boolean)
     .join('\n\n');

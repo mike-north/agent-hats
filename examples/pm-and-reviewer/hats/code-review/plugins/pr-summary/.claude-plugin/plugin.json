@@ -1,0 +1,5 @@
+{
+  "name": "pr-summary",
+  "version": "0.1.0",
+  "description": "Summarize a pull request before reviewing it."
+}

@@ -16,6 +16,7 @@ import type {
 import { catalogHash } from './catalog.ts';
 import { HatsError } from './errors.ts';
 import { hashDir, hashParts, sha256 } from './hash.ts';
+import { loadRules } from './rules.ts';
 import { COMPILER_VERSION } from './version.ts';
 
 const MODULE_EXTENSIONS = ['ts', 'mts', 'mjs', 'js', 'json'] as const;
@@ -311,6 +312,8 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     permissions: { 'claude-code': claudePermissions, codex: codexRules },
     systemPrompt,
   };
+  const rules = await loadRules(dir, where);
+  if (rules.length > 0) layer.rules = rules;
   if (subagents !== undefined) layer.subagents = subagents;
   if (value.remoteControl !== undefined && typeof value.remoteControl !== 'boolean') {
     throw new HatsError('invalid-definition', `${where}: remoteControl must be true or false`, dir);

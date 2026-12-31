@@ -15,6 +15,10 @@ hats/<name>/hat.ts             defineHat({...}) (or hat.json / hat.mjs / hat.js)
 hats/<name>/instructions.md    optional fragment; also instructions.claude-code.md, instructions.codex.md
 hats/<name>/settings.claude-code.json, settings.codex.toml
 hats/<name>/permissions.claude-code.json, rules.codex.rules
+hats/<name>/rules/**/*.md      rules files in Claude Code's format, optionally scoped with `paths`
+hats/<name>/skills/, agents/, commands/, hooks/claude.yaml or hooks/hooks.json, scripts/, .mcp.json
+                               the hat's own content, loaded like your user-level configuration
+hats/<name>/plugins/<plugin>/  whole plugins that are part of the hat, each under its own name
 profiles/<name>/profile.ts     defineProfile({ hats: ['baseline', ...], modelBand: [...], ...top layer })
 ```
 
@@ -32,14 +36,69 @@ export default defineProfile({
 });
 ```
 
+## What a hat can contain
+
+A hat looks like a user-level configuration folder: its skills, rules, subagents, commands, hooks,
+MCP servers and settings sit in its root, and a session treats them as it treats the ones in
+`~/.claude` or `~/.codex`. A skill in `skills/review/` is `/review`. It can bring whole plugins as well.
+
+| Ingredient | Where | Claude Code | Codex |
+| --- | --- | --- | --- |
+| Skills | `skills/` | yes | yes |
+| Rules files | `rules/**/*.md` | yes; a rule with `paths` loads when a matching file is used | as text in AGENTS.md, always loaded, with any scope in words |
+| Subagents | `agents/*.md` | yes | yes, with name, description and instructions; other fields such as `tools` and `model` are dropped with a soft finding |
+| Commands | `commands/` | yes | no; Codex has none (soft finding) |
+| Hooks | `hooks/claude.yaml` or `hooks/hooks.json` | yes | yes, once trusted; what Codex doesn't have is dropped with a soft finding |
+| MCP servers | `.mcp.json` | yes, with `hats run` | yes; `${VAR}` works only as a whole `env` value of the same name or a whole header |
+| Settings | `settings.claude-code.json`, `settings.codex.toml` | yes | yes |
+| Embedded plugins | `plugins/<plugin>/` | yes | yes |
+| Marketplace plugins | `plugins: ['<plugin>@<marketplace>']` | yes | yes |
+
+A profile folder can hold all of these too.
+
+Against the project you work in, a hat's content has the precedence yours would. In Claude Code a
+hat's skill beats a project skill of the same name, and a project's subagent or MCP server beats the
+hat's.
+
+Hooks, MCP servers, skills, subagents and commands can point at the hat's own `hooks/` and `scripts/`
+with `${HAT_ROOT}`, for example `sh "${HAT_ROOT}/scripts/check.sh"`. `${CLAUDE_PLUGIN_ROOT}` works
+only inside a plugin. It isn't replaced in settings files. For Codex, `settings.codex.toml` can
+add to a translated subagent or server (`[agents.<name>]`, `[mcp_servers.<name>]`), or replace it with
+a table of its own that has a `config_file`, `command` or `url`.
+
+An embedded plugin needs a manifest
+(`.claude-plugin/plugin.json` or `.codex-plugin/plugin.json`) whose `name` is its folder's name.
+Marketplaces are listed once for the repo, as many as you like:
+
+```ts
+// hats.config.ts
+export default {
+  marketplaces: {
+    'my-plugins': { kind: 'git', url: 'https://github.com/me/my-plugins.git', ref: 'main' },
+    'local-plugins': { kind: 'local', path: '../local-plugins' },
+  },
+};
+```
+
+Only plugins stored in the marketplace's own repository install. An entry that points somewhere else
+(github, url, git-subdir, npm) is a hard finding. Claude Code starts one server when two plugins
+declare MCP servers with the same command and arguments.
+
+Only the `.md` files under `rules/` are copied, so anything else a rule pulls in with a relative
+`@import` is lost, and `node_modules` in an embedded plugin isn't installed. Both are soft findings. Links under `rules/`
+are refused.
+
+`rules/` holds instructions. Approval rules are separate: `permissions.claude-code.json` and
+`rules.codex.rules`.
+
 ## Build
 
 ```
 node src/cli.ts build [profile ...] --repo <hats repo> [--out <dir>] [--catalog <file>] [--dry-run] [--json]
 ```
 
-Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json}`,
-`out/<profile>/.codex/{AGENTS.md,config.toml,rules/agent-hats.rules}` and `out/<profile>/build.json`.
+Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/,skills/,agents/,commands/}`,
+`out/<profile>/.codex/{AGENTS.md,config.toml,rules/agent-hats.rules,skills/,agents/}` and `out/<profile>/build.json`.
 
 ## Run
 
@@ -103,6 +162,14 @@ blocking Bash for the reviewer subagent.
 
 - Hats only add. Layers apply in wearing order; the profile's top layer is last.
 - Instructions: each layer's fragment under a `## Hat: <name>` / `## Profile: <name>` heading.
+- Rules files: every layer's, side by side, in folders numbered by wearing order
+  (`rules/agent-hats/02-<hat>/`). None replaces another. The numbers only keep layers apart: Claude
+  Code loads the folders in no set order, so don't rely on a later rule beating an earlier one.
+- Skills, subagents, commands and MCP servers: a union; when two layers bring the same name, the later
+  layer's is used as a whole and a soft `hat-content-replaced` finding says so, unless the profile's own
+  folder settled it.
+- Plugins: a union; when two layers bring the same plugin name, the later layer's wins and a soft
+  `plugin-shadowed` finding says so.
 - Settings: each host's own format. Objects deep merge, arrays concatenate (hooks from every hat all
   run), later scalars win. A scalar clash between hats is a soft `setting-conflict` finding for the
   curator; a clash the profile's top layer settles is not reported.
@@ -133,5 +200,7 @@ A compiled root is Claude's user scope and Codex's user layer, so:
 - Codex: a trusted project's `.codex/` layer can override root values the same way. Replacing
   Codex's built-in instructions (`model_instructions_file`) is possible but not used.
 - Managed (enterprise) settings win over everything, by design.
-- Rebuilds only touch files the compiler wrote (listed in `build.json`); anything else in a root,
-  like the launcher's bookkeeping links, stays. A host that is no longer built loses its folder.
+- Rebuilds only touch files the compiler wrote (listed in `build.json`). A file of yours at a path a
+  hat needs is moved to `out/<profile>/replaced/`, with a soft finding; anything else in a root,
+  like the launcher's bookkeeping links, stays. A host that is no longer built loses its folder; what no build wrote in
+  it is moved there too. Nothing moves back by itself.

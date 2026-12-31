@@ -3,7 +3,7 @@
  *
  * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
  * missing host build) -> links for login and bookkeeping -> check that Claude won't delete shared
- * history -> trust sync in -> start the host with its root env var -> on exit: restore links a host
+ * history -> trust sync in -> the hats' MCP servers into .claude.json (Claude) -> start the host with its root env var -> on exit: restore links a host
  * replaced, write trust grants back, record the session for resume, report what else changed in the
  * profile's .claude.json.
  */
@@ -18,6 +18,8 @@ import { build } from '../core/build.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { claudeGlobalConfigPath, readClaudeJson, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { syncHatMcpServers } from '../sync/hat-mcp.ts';
+import { CLAUDE_MCP_FILE } from '../content/paths.ts';
 import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-changes.ts';
 import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
 import { accountOutDir, accountStateDir, OVERRIDING_AUTH_ENV, remoteControlBlockers, signedInEmail } from './accounts.ts';
@@ -159,6 +161,7 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   const contributors = options.contributors ?? (await (await import('../contributors.ts')).defaultContributors());
   const result = await build({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, contributors });
   for (const f of result.build.findings) {
+    if (f.code === 'your-file-replaced' || f.code === 'root-set-aside') log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;
@@ -279,6 +282,11 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
       const result = await carryCodexTrustIn({ realConfig: join(real.codexHome, 'config.toml'), profileConfig: join(root, 'config.toml') });
       for (const r of result.refused) notes.push(`couldn't carry trust for ${r.path} into the profile: ${r.reason}`);
     }
+  }
+
+  // Not part of trust sync: these come from the hats, not from your own config.
+  if (options.host === 'claude-code') {
+    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), profileFile: join(root, '.claude.json') })));
   }
 
   if (remoteControl) {

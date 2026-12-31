@@ -20,6 +20,7 @@ import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
 import { composeInstructions } from './instructions.ts';
 import { applySystemPrompt } from './system-prompt.ts';
 import { resolveProfile } from './load.ts';
+import { claudeRuleFiles, codexRuleFindings, ruleImportFindings } from './rules.ts';
 import {
   applyModel,
   concatClaudePermissions,
@@ -243,6 +244,11 @@ async function buildHost(
   if (instructions !== undefined) {
     changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES[host].instructions), content: instructions });
   }
+
+  findings.push(...ruleImportFindings(profile, host));
+  if (host === 'claude-code') {
+    for (const file of claudeRuleFiles(profile)) changes.push({ type: 'write', ...file });
+  } else findings.push(...codexRuleFindings(profile));
 
   // Two writers of one path: the later wins, flagged.
   const byPath = new Map<string, FileChange>();

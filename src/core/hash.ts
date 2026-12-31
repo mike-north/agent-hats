@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
-const SKIP = new Set(['node_modules', '.git', '.DS_Store', 'out']);
+const SKIP = new Set(['node_modules', '.git', '.DS_Store']);
 
 export function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
@@ -23,13 +23,14 @@ function sortKeys(value: unknown): unknown {
   return value;
 }
 
-/** Every regular file under dir, relative POSIX paths, sorted. Skips node_modules, .git, out. */
+/** Every regular file under dir, relative POSIX paths, sorted. Skips node_modules, .git, and a top-level out. */
 export async function listFiles(dir: string): Promise<string[]> {
   const found: string[] = [];
   async function walk(current: string): Promise<void> {
     const entries = await readdir(current, { withFileTypes: true });
     for (const entry of entries) {
-      if (SKIP.has(entry.name)) continue;
+      // Deeper down, out/ is content: a plugin may ship its build there.
+      if (SKIP.has(entry.name) || (current === dir && entry.name === 'out')) continue;
       const full = join(current, entry.name);
       if (entry.isDirectory()) await walk(full);
       else if (entry.isFile()) found.push(relative(dir, full).split(sep).join('/'));
@@ -39,12 +40,13 @@ export async function listFiles(dir: string): Promise<string[]> {
   return found.sort();
 }
 
-/** sha256 over a folder: for each file in sorted order, its path, a NUL, its length, a NUL, its bytes. */
+/** sha256 over a folder: for each file in sorted order, its path, a NUL, its length, a NUL, its bytes, and a mark when it is executable. */
 export async function hashDir(dir: string): Promise<string> {
   const hash = createHash('sha256');
   for (const file of await listFiles(dir)) {
     const bytes = await readFile(join(dir, file));
     hash.update(file).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+    if (((await stat(join(dir, file))).mode & 0o111) !== 0) hash.update('\0x');
   }
   return hash.digest('hex');
 }
