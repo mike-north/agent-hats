@@ -1,4 +1,5 @@
 export { launcherMain, LAUNCHER_HELP } from './cli.ts';
+export { ACCOUNT_ENV, accountsFile, chooseAccount, readAccounts, type AccountsConfig } from './accounts.ts';
 export {
   EXIT_NO_BUILD,
   MissingBuildError,
