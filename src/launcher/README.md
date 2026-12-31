@@ -32,7 +32,8 @@ also works.
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
 6. **On exit.** Restore links, write trust grants back (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
-   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`.
+   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. For Claude, print what else changed in the
+   profile's `.claude.json` (below).
 
 `hats resume` reruns the same profile and host in the recorded folder with `--resume <id>`
 (Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
@@ -101,5 +102,26 @@ status line.
 - Trust syncs at launch and exit, and while the session runs: the trust watcher
   (`src/watch/README.md`) writes a grant made in the session back right away and brings a grant
   made in your normal setup in. `--no-watch` turns the watcher off for one launch.
+- **Changes a session makes to `.claude.json`** (`src/sync/claude-json-changes.ts`). Claude keeps
+  configuration, approvals, account details and its own state in this one file. The launcher reads
+  the profile's copy before the host starts and again after it exits, and prints the net difference
+  by kind, for example:
+
+  ```
+  hats: changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):
+  hats:   configuration: MCP server "github" added for all folders
+  hats:   configuration: leftArrowOpensAgents set to false
+  hats:   approval: allowedTools: 2 entries added in /work/app
+  ```
+
+  It is a report only: the file stays as Claude left it, and nothing is written to your hats or
+  your own config beyond the trust grants above. State (counters, tips, caches, last-session
+  numbers) is not printed, so an ordinary session prints nothing. A key it doesn't know is named as
+  not recognized. Values are never printed, apart from true/false for the documented global config
+  keys: a changed MCP server shows which fields differ (`env`, `headers`, ...), and lists whose
+  entries could hold a secret show a count. Allowlisted keys that match your own file are left out.
+  A `theme` that differs from your own is marked, because the next launch copies yours back in.
+  Two sessions of one profile share the file, so each can report the other's changes. This runs
+  with `--no-watch` and `--isolated` too, and not for `hats blind`.
 - `hats blind` (`src/recipes/blind-subject/README.md`) is the stronger `--isolated`: a fresh root
   per launch in a seat, an empty HOME, memory off, a small env, transcripts archived per run.

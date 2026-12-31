@@ -4,7 +4,7 @@
  * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
  * missing host build) -> links for login and bookkeeping -> trust sync in -> start the host with
  * its root env var -> on exit: restore links a host replaced, write trust grants back, record the
- * session for resume.
+ * session for resume, report what else changed in the profile's .claude.json.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +15,8 @@ import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { build } from '../core/build.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
-import { claudeGlobalConfigPath, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { claudeGlobalConfigPath, readClaudeJson, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-changes.ts';
 import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
@@ -76,6 +77,8 @@ export interface RunOptions {
   syncTrust?: boolean;
   /** Watch trust while the session runs (default true when trust syncs; src/watch/). */
   watchTrust?: boolean;
+  /** Claude only: after the session, report what changed in the profile's .claude.json (default true). */
+  reportChanges?: boolean;
   /** 'auto' rebuilds a stale profile; 'never' uses build.json as it is. */
   rebuild?: 'auto' | 'never';
   /** Freshness check without marketplace lookups (they count as unverified, not stale). */
@@ -329,6 +332,34 @@ function signalNumber(signal: NodeJS.Signals): number | undefined {
   return table[signal];
 }
 
+/**
+ * Reads the profile's .claude.json before the host starts and returns a function that reads it
+ * again after the exit steps and describes the difference. Nothing is written, and a file that
+ * can't be read or compared costs a note, never the launch or the host's exit code. Error text is
+ * left out of the note, because a parse error can quote the file.
+ */
+async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<string[]>> {
+  const profileFile = join(prepared.root, '.claude.json');
+  const failed = [`couldn't tell what the session changed in ${profileFile}.`];
+  const before = await readClaudeJson(profileFile).then((json) => json ?? {}, () => undefined);
+  return async () => {
+    if (!before) return failed;
+    try {
+      const after = (await readClaudeJson(profileFile)) ?? {};
+      let real: Record<string, unknown> | undefined;
+      if (prepared.syncTrust) {
+        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
+        real = await readClaudeJson(realFile).catch(() => undefined);
+      }
+      const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
+      if (!lines.length) return [];
+      return [`changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):`, ...lines.map((l) => `  ${l}`)];
+    } catch {
+      return failed;
+    }
+  };
+}
+
 /** The whole launch. Returns the host's exit code. */
 export async function runProfile(options: RunOptions): Promise<number> {
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
@@ -336,6 +367,7 @@ export async function runProfile(options: RunOptions): Promise<number> {
   for (const note of prepared.notes) log(`hats: ${note}`);
   let code: number | null = null;
   let failure: unknown;
+  const changes = prepared.record.host === 'claude-code' && options.reportChanges !== false ? await watchClaudeJson(prepared) : undefined;
   // Trust granted on either side while the session runs (src/watch/); quiet until the host exits.
   const watcher = options.watchTrust === false ? undefined : await startLaunchTrustWatcher(prepared);
   try {
@@ -349,6 +381,7 @@ export async function runProfile(options: RunOptions): Promise<number> {
   for (const problem of watched?.errors ?? []) log(`hats: trust watcher: ${problem}`);
   const writtenBack = [...new Set([...(watched?.trustWrittenBack ?? []), ...finished.trustWrittenBack])].sort();
   if (writtenBack.length) log(`hats: trusted in your own ${HOST_LABEL[options.host]} config too: ${writtenBack.join(', ')}`);
+  for (const line of (await changes?.()) ?? []) log(`hats: ${line}`);
   if (failure) throw failure;
   return code ?? 1;
 }

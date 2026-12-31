@@ -77,9 +77,18 @@ export async function claudeGlobalConfigPath(configDir: string | undefined, home
 }
 
 export async function readClaudeJson(file: string): Promise<Json | undefined> {
-  const text = await readTextIfExists(file);
+  return parseClaudeJson(await readTextIfExists(file), file);
+}
+
+/** Parses the file's text. The error names the file only: Node's own message can quote a secret from it. */
+export function parseClaudeJson(text: string | undefined, file: string): Json | undefined {
   if (text === undefined || text.trim() === '') return undefined;
-  const parsed: unknown = JSON.parse(text);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${file} is not valid JSON`);
+  }
   if (!isObject(parsed)) throw new Error(`${file} is not a JSON object`);
   return parsed;
 }
