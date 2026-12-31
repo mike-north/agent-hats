@@ -1,0 +1,78 @@
+/** Which of the person's own skills a Codex launch turns off, and which stay. Temp homes only. */
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { parse } from 'smol-toml';
+import { describe, expect, it } from 'vitest';
+import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
+import { ownSkillsOff } from './codex-skills.ts';
+import { prepareLaunch } from './run.ts';
+
+async function world(...skills: string[]) {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'hats-skills-')));
+  const home = join(base, 'home');
+  const cwd = join(base, 'repo', 'app');
+  await mkdir(cwd, { recursive: true });
+  await mkdir(join(base, 'repo', '.git'));
+  const write = async (path: string) => {
+    await mkdir(dirname(join(base, path)), { recursive: true });
+    await writeFile(join(base, path), '---\nname: x\ndescription: x\n---\n');
+  };
+  for (const skill of skills) await write(join('home/.agents/skills', skill, 'SKILL.md'));
+  const off = async (platform: NodeJS.Platform = 'linux') => {
+    const { args, notes } = await ownSkillsOff({ userHome: home, cwd, platform });
+    const config = args.length ? (parse(args[1] as string) as { skills: { config: { path: string; enabled: boolean }[] } }).skills.config : [];
+    expect(config.every((c) => !c.enabled)).toBe(true);
+    return { paths: config.map((c) => c.path), notes, flag: args[0] };
+  };
+  return { base, home, cwd, write, off };
+}
+
+describe('ownSkillsOff', () => {
+  it('names every skill file, nested and linked ones too, and survives a loop', async () => {
+    const w = await world('plain', 'group/nested', 'say "hi"');
+    await w.write('elsewhere/linked/SKILL.md');
+    await symlink(join(w.base, 'elsewhere/linked'), join(w.home, '.agents/skills/linked'));
+    await symlink(join(w.home, '.agents/skills'), join(w.home, '.agents/skills/loop'));
+    const { paths, flag } = await w.off();
+    expect(flag).toBe('-c');
+    expect(paths.sort()).toEqual(
+      [join(w.base, 'elsewhere/linked'), ...['plain', 'group/nested', 'say "hi"'].map((s) => join(w.home, '.agents/skills', s))].map((d) => join(d, 'SKILL.md')).sort(),
+    );
+  });
+
+  it('adds nothing when you have no skills', async () => {
+    expect(await (await world()).off()).toEqual({ paths: [], notes: [], flag: undefined });
+  });
+
+  it("leaves a skill on that the project offers as well, from the folder up to the repository root", async () => {
+    const w = await world('mine');
+    for (const [dir, name] of [['repo/app', 'here'], ['repo', 'above']]) {
+      await w.write(`${dir}/.agents/skills/${name}/SKILL.md`);
+      await symlink(join(w.base, `${dir}/.agents/skills/${name}`), join(w.home, '.agents/skills', name as string));
+    }
+    expect((await w.off()).paths).toEqual([join(w.home, '.agents/skills/mine/SKILL.md')]);
+  });
+
+  it('says so when the list is too long for the system', async () => {
+    const w = await world(...Array.from({ length: 300 }, (_, i) => `a-skill-with-quite-a-long-name-for-this-test-${i}`));
+    expect((await w.off()).paths).toHaveLength(300);
+    const windows = await w.off('win32');
+    expect(windows.paths).toEqual([]);
+    expect(windows.notes.join()).toContain('(300)');
+  });
+});
+
+describe('hats run --host codex', () => {
+  it('turns your own skills off, ahead of your args, unless your home is shared', async () => {
+    const w = await world('mine');
+    const launch = async (home: string) =>
+      (await prepareLaunch({ repoDir: await copyFixtureRepo(), out: join(w.base, 'out'), catalog: FIXTURE_CATALOG, contributors: [], env: { HOME: w.home, PATH: '' }, cwd: w.cwd, log: () => {}, profile: 'code-reviewer', host: 'codex', home, args: ['exec', 'hi'] })).args;
+    for (const home of ['separate', 'isolated']) {
+      const args = await launch(home);
+      expect(args.findIndex((a) => a.startsWith('skills.config='))).toBeGreaterThan(0);
+      expect(args.slice(-2)).toEqual(['exec', 'hi']);
+    }
+    expect((await launch('shared')).join()).not.toContain('skills.config');
+  });
+});

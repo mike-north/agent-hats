@@ -41,7 +41,7 @@ for (const { host, bin, models } of HOSTS) {
     }, 30_000);
     afterAll(async () => {
       world?.stub.kill();
-      if (world && !process.env.AGENT_HATS_E2E_KEEP) await rm(world.base, { recursive: true, force: true });
+      if (world && !process.env.AGENT_HATS_E2E_KEEP) await rm(world.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     });
 
     const effortOf = (e: Logged) => e.body.output_config?.effort ?? e.body.reasoning?.effort;

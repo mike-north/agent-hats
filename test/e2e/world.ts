@@ -55,7 +55,7 @@ export async function markerCount(world: World): Promise<number> {
   return text.split('\n').filter(Boolean).length;
 }
 
-/** `script` is the stub's step list, or a prompt to send as it is. `extraHostArgs` go after the host's usual ones. */
+/** `script` is the stub's step list, or a prompt to send as it is. `extraHostArgs` go right before the prompt. */
 export function run(world: World, host: 'claude' | 'codex', profile: string, script: unknown, launcherFlags: string[] = [], repo = REPO, extraHostArgs: string[] = []) {
   const prompt = typeof script === 'string' ? script : `E2E ${JSON.stringify(script)}`;
   const env: Record<string, string> = {
@@ -74,7 +74,7 @@ export function run(world: World, host: 'claude' | 'codex', profile: string, scr
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     });
     // Bash is pre-approved for the test; deny rules and hooks still apply (deny beats allow).
-    hostArgs = ['-p', prompt, '--allowedTools', 'Bash', '--output-format', 'text'];
+    hostArgs = ['--allowedTools', 'Bash', '--output-format', 'text', ...extraHostArgs, '-p', prompt];
   } else {
     env.AGENT_HATS_CODEX_BIN = CODEX!;
     // The guard and plugin hooks only run once trusted (crawl decision 6): opt in for this launch.
@@ -86,10 +86,11 @@ export function run(world: World, host: 'claude' | 'codex', profile: string, scr
       'model_provider=e2e',
       '-c',
       `model_providers.e2e={name="e2e",base_url="http://127.0.0.1:${world.port}/v1",wire_api="responses"}`,
+      ...extraHostArgs,
       prompt,
     ];
   }
-  const result = spawnSync(process.execPath, [CLI, ...launcher, '--', ...hostArgs, ...extraHostArgs], {
+  const result = spawnSync(process.execPath, [CLI, ...launcher, '--', ...hostArgs], {
     cwd: world.work,
     env,
     encoding: 'utf8',

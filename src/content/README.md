@@ -23,4 +23,5 @@ repeated by `test/e2e/hat-content.e2e.test.ts`.
 - A `[agents.<name>]` table hides `agents/<name>.toml`, instructions included, unless its `config_file`
   names that file; then the file's description beats the table's. So for a table without `config_file` the
   compiler adds one and puts the table's description in the file (e2e).
-- Codex also lists skills from `~/.agents/skills` in every root, so yours show up in every hat there.
+- Codex also reads skills from `~/.agents/skills` in every root. `hats run` turns those off for the session
+  (`src/launcher/README.md`); Codex started on the root without it lists them.

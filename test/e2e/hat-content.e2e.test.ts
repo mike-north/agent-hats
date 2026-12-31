@@ -59,7 +59,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
     }, 30_000);
     afterAll(async () => {
       world?.stub.kill();
-      if (world && !process.env.AGENT_HATS_E2E_KEEP) await rm(world.base, { recursive: true, force: true });
+      if (world && !process.env.AGENT_HATS_E2E_KEEP) await rm(world.base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     });
 
     it('loads under plain names, and its hook and MCP servers run', async () => {
