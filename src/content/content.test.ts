@@ -218,8 +218,14 @@ describe('what a host cannot take', () => {
     expect(codes.sort()).toEqual(['soft codex-mcp-fields-dropped', 'soft codex-mcp-unsupported', 'soft codex-mcp-variable']);
   });
 
+  it('says so when it cannot check a hook field', async () => {
+    const { settings, codes } = await place('claude-code', await layer('kit', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"y","brandNew":1}]}]}}' }));
+    expect(settings).toMatchObject({ hooks: { Stop: [{ hooks: [{ brandNew: 1 }] }] } });
+    expect(codes).toEqual(['soft hat-hook-field-unknown']);
+  });
+
   it('drops a hook type that would stop Codex from starting', async () => {
-    const hooks = { Stop: [{ hooks: [{ type: 'http', url: 'x' }, { type: 'command', command: 'y' }] }], PreToolUse: [{ hooks: [{ type: 'http', url: 'x' }] }] };
+    const hooks = { Stop: [{ hooks: [{ type: 'http', url: 'https://x' }, { type: 'command', command: 'y' }] }], PreToolUse: [{ hooks: [{ type: 'http', url: 'https://x' }] }] };
     const { settings, codes } = await place('codex', await layer('kit', { 'hooks/hooks.json': JSON.stringify({ hooks }) }));
     expect(settings).toEqual({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'y' }] }] } });
     expect(codes).toEqual(['soft codex-hook-dropped', 'soft codex-hook-dropped']);
@@ -231,6 +237,8 @@ describe('what a host cannot take', () => {
     ['a number where a server needs text', { '.mcp.json': '{"mcpServers":{"m":{"command":"x","env":{"PORT":3000}}}}' }, 'hat-mcp-invalid'],
     ['a hook without its command', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command"}]}]}}' }, 'hat-hooks-invalid'],
     ['a hook type Claude Code lacks', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"Command","command":"x"}]}]}}' }, 'hat-hooks-invalid'],
+    ['a hook URL that is only a variable', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"http","url":"${HOOK_URL}"}]}]}}' }, 'hat-hooks-invalid'],
+    ['a text continueOnBlock', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","prompt":"p","continueOnBlock":"yes"}]}]}}' }, 'hat-hooks-invalid'],
     ['a hook timeout of 0', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","timeout":0}]}]}}' }, 'hat-hooks-invalid'],
     ['a name too long for a file', { 'agents/a.md': md('n'.repeat(300)) }, 'hat-content-name-too-long'],
     ['CLAUDE_PLUGIN_ROOT in a hook', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"$CLAUDE_PLUGIN_ROOT/x"}]}]}}' }, 'plugin-root-in-hat'],

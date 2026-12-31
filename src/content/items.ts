@@ -110,7 +110,7 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
         .filter((file) => file.path.endsWith('.md'))
         .map((file) => ({ name: file.path.slice(0, -'.md'.length).replaceAll('/', ':'), files: [file] })),
       agents: agentItems(placed, problem),
-      hooks: hookGroups(placed, problem),
+      hooks: hookGroups(placed, problem, (code, message, path) => soft(code, message, path, [host])),
       mcpServers: mcpServers(placed, problem),
       support: placed.filter((file) => /^(hooks|scripts)\//.test(file.path) && file.path !== 'hooks/hooks.json'),
     };
@@ -214,7 +214,7 @@ function agentItems(tree: Tree, problem: (code: string, message: string, path: s
   return items;
 }
 
-function hookGroups(tree: Tree, problem: (code: string, message: string, path: string) => void): Record<string, readonly unknown[]> {
+function hookGroups(tree: Tree, problem: (code: string, message: string, path: string) => void, soft: typeof problem): Record<string, readonly unknown[]> {
   const path = 'hooks/hooks.json';
   const parsed = parseObject(tree, path, problem);
   if (parsed === undefined) return {};
@@ -229,6 +229,9 @@ function hookGroups(tree: Tree, problem: (code: string, message: string, path: s
       problem('hat-hooks-invalid', `${path}: a ${event} entry ${wrong}`, path);
       return {};
     }
+    const handlers = (groups as { hooks: Record<string, unknown>[] }[]).flatMap((group) => group.hooks);
+    const unknown = new Set(handlers.flatMap((handler) => Object.keys(handler).filter((key) => !KNOWN_HOOK_FIELDS.has(key))));
+    if (unknown.size > 0) soft('hat-hook-field-unknown', `${path}: a ${event} hook sets ${[...unknown].join(', ')}, which agent-hats can't check. If the host rejects it, the hook or the host's whole settings file is ignored`, path);
   }
   return hooks as Record<string, readonly unknown[]>;
 }
@@ -255,14 +258,22 @@ const isFlag = (value: unknown): boolean => typeof value === 'boolean';
 const isTextList = (value: unknown): boolean => Array.isArray(value) && value.every(isText);
 const isTextMap = (value: unknown): boolean => isRecord(value) && Object.values(value).every(isText);
 
-/** Claude Code 2.1.358 skips a hook that breaks one of these, or the whole settings file. */
+/**
+ * What Claude Code 2.1.358 insists on. For a PreToolUse or PermissionRequest hook that breaks one of
+ * these it ignores the whole settings file, deny rules included; for other events, only that hook.
+ * Found by trying values, so a field that isn't here gets a soft finding.
+ */
 const HOOK_FIELDS: Readonly<Record<string, readonly [(value: unknown) => boolean, string]>> = {
   timeout: [(value) => typeof value === 'number' && value > 0, 'a number of seconds above 0'],
   shell: [(value) => value === 'bash' || value === 'powershell', 'bash or powershell'],
   if: [isText, 'text'],
   statusMessage: [isText, 'text'],
   model: [isText, 'text'],
+  rewakeMessage: [isText, 'text'],
+  rewakeSummary: [isText, 'text'],
+  url: [(value) => typeof value === 'string' && URL.canParse(value), 'a full URL (a variable can follow https://, not replace it)'],
   async: [isFlag, 'true or false'],
+  continueOnBlock: [isFlag, 'true or false'],
   asyncRewake: [isFlag, 'true or false'],
   once: [isFlag, 'true or false'],
   args: [isTextList, 'a list of text values'],
@@ -278,6 +289,8 @@ const REQUIRED_BY_HOOK_TYPE: Readonly<Record<string, readonly string[]>> = {
   agent: ['prompt'],
   mcp_tool: ['server', 'tool'],
 };
+
+const KNOWN_HOOK_FIELDS: ReadonlySet<string> = new Set(['type', ...Object.keys(HOOK_FIELDS), ...Object.values(REQUIRED_BY_HOOK_TYPE).flat()]);
 
 /** What keeps a server from starting in either host. Codex would refuse its whole config over it. */
 function serverProblem(name: string, server: Record<string, unknown>): string | undefined {
