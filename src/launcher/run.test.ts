@@ -261,6 +261,34 @@ describe('hats run --host claude', () => {
     expect(logs.join('\n')).toMatch(/has no Claude Code build: claude-code offers none of the profile's band .*\(no-acceptable-model\)\. It is built for Codex\./);
   });
 
+  it("starts the host with the real home's longer transcript retention, also after a rebuild", async () => {
+    const w = await world();
+    await writeFile(join(w.home, '.claude', 'settings.json'), '{"cleanupPeriodDays":3650}');
+    const seen: unknown[] = [];
+    const spawnHost: SpawnHost = async (_command, _args, { env }) => {
+      seen.push(JSON.parse(await readFile(join(env.CLAUDE_CONFIG_DIR as string, 'settings.json'), 'utf8')).cleanupPeriodDays);
+      return 0;
+    };
+    const launch = () => runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost });
+    await launch();
+    await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n');
+    await launch();
+    expect(w.logs.filter((l) => l.includes('rebuilding'))).toHaveLength(2);
+    expect(seen).toEqual([3650, 3650]);
+  });
+
+  it('an --isolated launch keeps the history of whichever home the root is still linked to', async () => {
+    const w = await world();
+    const other = join(w.home, '.claude-work');
+    await mkdir(other);
+    await writeFile(join(other, 'settings.json'), '{"cleanupPeriodDays":3650}');
+    const base = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const };
+    await prepareLaunch({ ...base, env: { ...w.env, CLAUDE_CONFIG_DIR: other } });
+    await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n'); // rebuilds settings.json
+    const { root } = await prepareLaunch({ ...base, bookkeeping: 'none', syncTrust: false });
+    expect(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(3650);
+  });
+
   it('with --isolated links nothing from the real home and syncs no trust', async () => {
     const w = await world();
     await writeFile(join(w.home, '.claude.json'), JSON.stringify({ projects: { [w.work]: { hasTrustDialogAccepted: true } } }));
