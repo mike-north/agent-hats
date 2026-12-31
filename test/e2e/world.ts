@@ -55,8 +55,8 @@ export async function markerCount(world: World): Promise<number> {
   return text.split('\n').filter(Boolean).length;
 }
 
-/** `script` is the stub's step list, or a prompt to send as it is. */
-export function run(world: World, host: 'claude' | 'codex', profile: string, script: unknown, launcherFlags: string[] = [], repo = REPO) {
+/** `script` is the stub's step list, or a prompt to send as it is. `extraHostArgs` go after the host's usual ones. */
+export function run(world: World, host: 'claude' | 'codex', profile: string, script: unknown, launcherFlags: string[] = [], repo = REPO, extraHostArgs: string[] = []) {
   const prompt = typeof script === 'string' ? script : `E2E ${JSON.stringify(script)}`;
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
@@ -89,7 +89,7 @@ export function run(world: World, host: 'claude' | 'codex', profile: string, scr
       prompt,
     ];
   }
-  const result = spawnSync(process.execPath, [CLI, ...launcher, '--', ...hostArgs], {
+  const result = spawnSync(process.execPath, [CLI, ...launcher, '--', ...hostArgs, ...extraHostArgs], {
     cwd: world.work,
     env,
     encoding: 'utf8',

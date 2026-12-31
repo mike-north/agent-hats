@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -76,5 +76,29 @@ describe('ensureLink', () => {
     expect(await readFile(join(real, '.credentials.json'), 'utf8')).toBe('new-token');
     expect((await lstat(join(root, '.credentials.json'))).isSymbolicLink()).toBe(true);
     if (outcome.action === 'healed') expect(await readFile(outcome.backup as string, 'utf8')).toBe('old-token');
+  });
+});
+
+/** A second file system, where this machine has one. */
+const OTHER_FS = await Promise.all(['/dev/shm', tmpdir()].map((d) => stat(d).catch(() => undefined))).then(([a, b]) => (a && b && a.dev !== b.dev ? '/dev/shm' : undefined));
+
+describe.skipIf(!OTHER_FS)('when the target is on another file system', () => {
+  it('copies a folder and keeps the original, and moves a file', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hats-links-'));
+    const other = await mkdtemp(join(OTHER_FS as string, 'hats-links-'));
+    try {
+      await mkdir(join(root, 'projects', 'a'), { recursive: true });
+      await writeFile(join(root, 'projects', 'a', 's.jsonl'), 'x');
+      await writeFile(join(root, 'history.jsonl'), 'h');
+      const spec = (name: string, kind: 'file' | 'dir') => ({ name, kind, target: join(other, name), purpose: 'bookkeeping' as const });
+      const outcome = await ensureLink(root, spec('projects', 'dir'), 'launch');
+      expect(outcome).toMatchObject({ action: 'adopted' });
+      expect(await readFile(join((outcome as { kept: string }).kept, 'a', 's.jsonl'), 'utf8')).toBe('x');
+      expect(await readFile(join(root, 'projects', 'a', 's.jsonl'), 'utf8')).toBe('x');
+      expect(await ensureLink(root, spec('history.jsonl', 'file'), 'launch')).toEqual({ name: 'history.jsonl', action: 'adopted' });
+      expect((await readdir(other)).sort()).toEqual(['history.jsonl', 'projects']);
+    } finally {
+      await rm(other, { recursive: true });
+    }
   });
 });

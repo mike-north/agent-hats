@@ -2,15 +2,16 @@
 
 While a `hats run` session is up, the launcher watches two files and keeps folder trust in step:
 
-| Host | Real file | Profile file |
-| --- | --- | --- |
-| Claude | `~/.claude.json` (or `<real CLAUDE_CONFIG_DIR>/.claude.json`) | `<root>/.claude.json` |
-| Codex | `<real CODEX_HOME>/config.toml` | `<root>/config.toml` |
+| Host | Shared file (separate home, the default) | With `--home shared` | Profile file |
+| --- | --- | --- | --- |
+| Claude | `<session home>/claude-code/.claude.json` | `~/.claude.json` (or `<real CLAUDE_CONFIG_DIR>/.claude.json`) | `<root>/.claude.json` |
+| Codex | `<session home>/codex/config.toml` | `<real CODEX_HOME>/config.toml` | `<root>/config.toml` |
 
 Each change runs one round: **trust grants back** (Claude `projects[<path>].hasTrustDialogAccepted`,
 Codex `trust_level = "trusted"`; grants only, never a revoke, nothing else), then **the allowlist in**
 (the same keys `hats run` copies at launch). The round is idempotent, so the watcher's own writes
-settle after one more round that writes nothing.
+settle after one more round that writes nothing. With a separate home your own file is read at launch
+only, never watched or written.
 
 - **Compare-and-swap writes (Claude).** Read, compute, read again just before the atomic rename,
   start over if the file moved. Claude rewrites both files while running. Codex edits go through the

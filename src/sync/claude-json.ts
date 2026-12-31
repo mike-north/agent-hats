@@ -152,13 +152,13 @@ export function mergeAllowlisted(profile: Json, slice: Json): { result: Json; ch
   return { result, changed };
 }
 
-/** Folders the profile file trusts and the real file doesn't. Pure. */
-export function trustGrants(profile: Json, real: Json): string[] {
+/** Folders the profile file trusts and the real file doesn't, leaving out `before`. Pure. */
+export function trustGrants(profile: Json, real: Json, before: ReadonlySet<string> = new Set()): string[] {
   const grants: string[] = [];
   const pp = isObject(profile.projects) ? profile.projects : {};
   const rp = isObject(real.projects) ? real.projects : {};
   for (const [path, entry] of Object.entries(pp)) {
-    if (!isObject(entry) || entry[CLAUDE_TRUST_KEY] !== true) continue;
+    if (!isObject(entry) || entry[CLAUDE_TRUST_KEY] !== true || before.has(path)) continue;
     const realEntry = rp[path];
     if (isObject(realEntry) && realEntry[CLAUDE_TRUST_KEY] === true) continue;
     grants.push(path);
@@ -202,18 +202,19 @@ export async function syncClaudeJsonIn(options: { realFile: string; profileFile:
   return { wrote: changed, trustedFolders: [...after].filter((p) => !before.has(p)).sort() };
 }
 
-/** At exit: copy trust grants made inside the profile session back to the real file. */
-export async function writeBackClaudeTrust(options: { realFile: string; profileFile: string }): Promise<string[]> {
+/** At exit: copy trust grants made inside the profile session back to the real file. `before`: folders trusted when it started. */
+export async function writeBackClaudeTrust(options: { realFile: string; profileFile: string; before?: ReadonlySet<string> }): Promise<string[]> {
   const profile = await readClaudeJson(options.profileFile);
   if (!profile) return [];
   // Read the real file as late as possible: Claude sessions on the real config rewrite it too.
   const real = (await readClaudeJson(options.realFile)) ?? {};
-  const grants = trustGrants(profile, real);
+  const grants = trustGrants(profile, real, options.before);
   if (grants.length) await atomicWriteFollowingLinks(options.realFile, render(applyTrustGrants(real, grants)));
   return grants;
 }
 
-function trustedSet(json: Json): Set<string> {
+/** Folders the file trusts. */
+export function trustedSet(json: Json): Set<string> {
   const set = new Set<string>();
   if (!isObject(json.projects)) return set;
   for (const [path, entry] of Object.entries(json.projects)) {

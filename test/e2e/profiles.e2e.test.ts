@@ -91,7 +91,7 @@ for (const { host, bin, models } of HOSTS) {
     }, 180_000);
 
     it.runIf(host === 'claude')('a profile session deletes shared history only with --allow-history-cleanup', async () => {
-      const claudeDir = join(world.home, '.claude');
+      const claudeDir = join(world.state, 'agent-hats', 'home', 'claude-code');
       const other = join(claudeDir, 'projects', '-some-other-project');
       await mkdir(other, { recursive: true });
       await mkdir(join(world.work, '.claude'), { recursive: true });

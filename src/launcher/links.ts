@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readlink, rename, rmdir, stat, symlink, unlink } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readlink, rename, rmdir, stat, symlink, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 /** One symlink the launcher keeps inside a compiled root. */
@@ -13,9 +13,11 @@ export interface LinkSpec {
 }
 
 export type LinkOutcome =
-  | { name: string; action: 'ok' | 'linked' | 'relinked' }
-  /** A real file or folder sat where the link goes and the target didn't exist: moved into place. */
-  | { name: string; action: 'adopted' }
+  | { name: string; action: 'ok' | 'linked' }
+  /** The link pointed somewhere else. */
+  | { name: string; action: 'relinked'; from: string }
+  /** A real file or folder sat where the link goes and the target didn't exist: moved into place. `kept`: the original, when a folder had to be copied. */
+  | { name: string; action: 'adopted'; kept?: string }
   /** At exit: the host replaced the link with a file during the session; its copy is newest. */
   | { name: string; action: 'healed'; backup: string | undefined }
   /** A real file or folder and an existing target: the root's copy was set aside, nothing deleted. */
@@ -66,23 +68,24 @@ export async function ensureLink(root: string, spec: LinkSpec, phase: 'launch' |
   }
   if (current.isSymbolicLink()) {
     const points = resolve(dirname(at), await readlink(at));
-    if (points === target) return { name: spec.name, action: 'ok' };
+    // At exit, a link to somewhere else belongs to a launch that has since chosen another home.
+    if (points === target || phase === 'exit') return { name: spec.name, action: 'ok' };
     await unlink(at);
     await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
-    return { name: spec.name, action: 'relinked' };
+    return { name: spec.name, action: 'relinked', from: points };
   }
 
   const targetExists = spec.kind === 'dir' ? (await readdirSafe(target)).length > 0 : await exists(target);
   if (!targetExists) {
     if (spec.kind === 'dir' && (await exists(target))) await rmdirEmpty(target);
-    await rename(at, target);
+    const kept = await move(at, target, now);
     await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
-    return { name: spec.name, action: 'adopted' };
+    return { name: spec.name, action: 'adopted', ...(kept ? { kept } : {}) };
   }
   if (phase === 'exit' && spec.kind === 'file' && current.isFile()) {
     const backup = `${target}.agent-hats-backup-${stamp(now)}`;
     await rename(target, backup);
-    await rename(at, target);
+    await move(at, target, now);
     await symlink(target, at, 'file');
     return { name: spec.name, action: 'healed', backup };
   }
@@ -90,6 +93,27 @@ export async function ensureLink(root: string, spec: LinkSpec, phase: 'launch' |
   await rename(at, aside);
   await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
   return { name: spec.name, action: 'set-aside', aside };
+}
+
+/** Renames, or copies when the target is on another file system. A copied folder's original is set aside; returns where. */
+async function move(from: string, to: string, now: Date): Promise<string | undefined> {
+  try {
+    await rename(from, to);
+    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+  }
+  // Under another name first: an interrupted copy must not look complete.
+  const partial = `${to}.agent-hats-copying-${stamp(now)}`;
+  await cp(from, partial, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+  await rename(partial, to);
+  if ((await lstat(from)).isFile()) {
+    await unlink(from);
+    return undefined;
+  }
+  const aside = `${from}.agent-hats-set-aside-${stamp(now)}`;
+  await rename(from, aside);
+  return aside;
 }
 
 async function readdirSafe(dir: string): Promise<string[]> {
@@ -114,7 +138,7 @@ export async function ensureLinks(root: string, specs: readonly LinkSpec[], phas
 export function describeLinkOutcomes(outcomes: readonly LinkOutcome[]): string[] {
   const lines: string[] = [];
   for (const o of outcomes) {
-    if (o.action === 'adopted') lines.push(`moved ${o.name} out of the profile root into its shared location and linked it`);
+    if (o.action === 'adopted') lines.push(`moved ${o.name} out of the profile root into its shared location and linked it${o.kept ? ` (the original stays at ${o.kept})` : ''}`);
     if (o.action === 'healed') lines.push(`the host replaced the ${o.name} link during the session; kept its new copy${o.backup ? ` (previous copy: ${o.backup})` : ''}`);
     if (o.action === 'set-aside') lines.push(`${o.name} in the profile root was set aside as ${o.aside}; the link to the shared copy is back`);
   }

@@ -31,13 +31,15 @@ export class HistoryAtRiskError extends Error {
 export interface HistoryPreflightOptions {
   /** The compiled root, with its links in place. */
   root: string;
+  /** True when the root shares the person's own Claude home. */
+  ownHome: boolean;
   /** Folder the session runs in; a relative --settings path starts here. */
   cwd: string;
   /** The person's own args for Claude. */
   args: readonly string[];
   /** False for subcommands such as `claude mcp`, which start no session. */
   startsSession: boolean;
-  /** Clean up as the real home would. */
+  /** Clean up with the period in the session home's settings.json, or Claude's default. */
   allowCleanup: boolean;
   now: Date;
 }
@@ -166,16 +168,16 @@ export async function historyPreflight(options: HistoryPreflightOptions): Promis
     if (((await settingsArgPeriod(own, options.cwd)) ?? 0) >= days) continue;
     // Theirs replaces ours, and a project's settings could then shorten the period.
     throw new HistoryAtRiskError(
-      `not starting Claude: with your own --settings, this session could delete Claude history you share with your normal setup. Add "cleanupPeriodDays": ${days} to those settings.`,
+      `not starting Claude: with your own --settings, this session could delete Claude history ${options.ownHome ? 'this profile shares with your normal setup' : 'kept from earlier sessions'}. Add "cleanupPeriodDays": ${days} to those settings.`,
     );
   }
 
   const notes: string[] = [];
   if ('days' in real) {
     const old = await countOlderThan(join(root, 'projects'), real.days, options.now);
-    const what = `${old} Claude transcript${old === 1 ? ' is' : 's are'} older than the ${real.days} days your normal setup keeps`;
+    const what = `${old} Claude transcript${old === 1 ? ' is' : 's are'} older than ${options.ownHome ? `the ${real.days} days your normal setup keeps` : `${real.days} days`}`;
     if (old && allowCleanup) notes.push(`${what}; this session may delete ${old === 1 ? 'it' : 'them'}.`);
-    else if (old) notes.push(`${what}. This session leaves ${old === 1 ? 'it' : 'them'} alone, but your normal Claude may delete ${old === 1 ? 'it' : 'them'}. To prevent that, raise cleanupPeriodDays in ${realFile}.`);
+    else if (old && options.ownHome) notes.push(`${what}. This session leaves ${old === 1 ? 'it' : 'them'} alone, but your normal Claude may delete ${old === 1 ? 'it' : 'them'}. To prevent that, raise cleanupPeriodDays in ${realFile}.`);
   }
   return { args, notes };
 }

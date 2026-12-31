@@ -16,7 +16,8 @@
 import { join } from 'node:path';
 import type { HostId } from '../types.ts';
 import type { LinkSpec } from './links.ts';
-import type { Env, RealHomes } from './paths.ts';
+import type { HostHomes } from './home.ts';
+import type { Env } from './paths.ts';
 
 export type CliHost = 'claude' | 'codex';
 
@@ -28,10 +29,10 @@ export function hostFromCli(value: string | undefined): HostId {
 
 export const HOST_LABEL: Readonly<Record<HostId, string>> = { 'claude-code': 'Claude Code', codex: 'Codex' };
 
-/** Bookkeeping shared with the real home: none in an isolated launch (the blind-subject recipe). */
+/** Whether the root links to a session home (home.ts). The blind-subject recipe links none. */
 export type BookkeepingPolicy = 'link' | 'none';
 
-export function bookkeepingLinks(host: HostId, real: RealHomes): LinkSpec[] {
+export function bookkeepingLinks(host: HostId, home: HostHomes): LinkSpec[] {
   const link = (name: string, kind: 'file' | 'dir', base: string): LinkSpec => ({
     name,
     target: join(base, name),
@@ -40,22 +41,22 @@ export function bookkeepingLinks(host: HostId, real: RealHomes): LinkSpec[] {
   });
   if (host === 'claude-code') {
     return [
-      link('projects', 'dir', real.claudeDir),
-      link('file-history', 'dir', real.claudeDir),
-      link('paste-cache', 'dir', real.claudeDir),
-      link('history.jsonl', 'file', real.claudeDir),
+      link('projects', 'dir', home.claudeDir),
+      link('file-history', 'dir', home.claudeDir),
+      link('paste-cache', 'dir', home.claudeDir),
+      link('history.jsonl', 'file', home.claudeDir),
     ];
   }
   return [
-    link('sessions', 'dir', real.codexHome),
-    link('archived_sessions', 'dir', real.codexHome),
-    link('history.jsonl', 'file', real.codexHome),
+    link('sessions', 'dir', home.codexHome),
+    link('archived_sessions', 'dir', home.codexHome),
+    link('history.jsonl', 'file', home.codexHome),
   ];
 }
 
 /** Env added for bookkeeping that isn't a link. */
-export function bookkeepingEnv(host: HostId, real: RealHomes, policy: BookkeepingPolicy): Record<string, string> {
-  if (host === 'codex' && policy === 'link') return { CODEX_SQLITE_HOME: real.codexSqliteHome };
+export function bookkeepingEnv(host: HostId, home: HostHomes | undefined): Record<string, string> {
+  if (host === 'codex' && home) return { CODEX_SQLITE_HOME: home.codexSqliteHome };
   return {};
 }
 

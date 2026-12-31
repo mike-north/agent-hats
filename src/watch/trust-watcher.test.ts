@@ -226,6 +226,7 @@ describe('runProfile with the watcher', () => {
       log: (line) => logs.push(line),
       profile: 'code-reviewer',
       host: 'claude-code',
+      home: 'shared',
       spawnHost,
     });
     expect(code).toBe(0);

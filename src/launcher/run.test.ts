@@ -54,7 +54,7 @@ function options(w: World, extra: Record<string, unknown> = {}) {
 }
 
 describe('hats run --host claude', () => {
-  it('builds a stale profile, links bookkeeping and login, syncs trust both ways and records the session', async () => {
+  it('with --home shared: builds a stale profile, links bookkeeping and login, syncs trust both ways and records the session', async () => {
     const w = await world();
     await writeFile(
       join(w.home, '.claude.json'),
@@ -84,7 +84,7 @@ describe('hats run --host claude', () => {
       return 0;
     };
 
-    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['--model', 'x'], spawnHost });
+    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--model', 'x'], spawnHost });
     expect(code).toBe(0);
     expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
 
@@ -310,7 +310,10 @@ describe('hats run --host claude', () => {
       return at === -1 ? undefined : JSON.parse(args[at + 1] as string).cleanupPeriodDays;
     };
     expect(await period(run)).toBe(KEEP_ALL_DAYS);
-    expect(await period([...run, '--allow-history-cleanup'])).toBe(90);
+    expect(await period([...run, '--home', 'shared', '--allow-history-cleanup'])).toBe(90);
+    // The hats' own home keeps its own period, whatever the normal one is.
+    await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'home', 'claude-code', 'settings.json'), '{"cleanupPeriodDays":45}');
+    expect(await period([...run, '--allow-history-cleanup'])).toBe(45);
     expect(await period([...run, '--', 'stop', '-p'])).toBe(KEEP_ALL_DAYS); // a prompt, despite the word
     // On resume Claude takes a subcommand's name as the next prompt.
     expect(await period(['resume', '--catalog', FIXTURE_CATALOG, '--', 'doctor'])).toBe(KEEP_ALL_DAYS);
@@ -320,30 +323,10 @@ describe('hats run --host claude', () => {
     expect(args).not.toContain('--session-id');
   });
 
-  it('an --isolated launch keeps the history of whichever home the root is still linked to', async () => {
-    const w = await world();
-    const other = join(w.home, '.claude-work');
-    await mkdir(other);
-    await writeFile(join(other, 'settings.json'), '{"cleanupPeriodDays":3650}');
-    const base = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const };
-    await prepareLaunch({ ...base, env: { ...w.env, CLAUDE_CONFIG_DIR: other } });
-    await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n'); // rebuilds settings.json
-    const { root } = await prepareLaunch({ ...base, bookkeeping: 'none', syncTrust: false });
-    expect(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(KEEP_ALL_DAYS);
-  });
-
-  it('with --isolated links nothing from the real home and syncs no trust', async () => {
-    const w = await world();
-    await writeFile(join(w.home, '.claude.json'), JSON.stringify({ projects: { [w.work]: { hasTrustDialogAccepted: true } } }));
-    const prepared = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', bookkeeping: 'none', syncTrust: false });
-    expect(prepared.links.map((l) => l.name).sort()).toEqual(['.claude.json', '.credentials.json']);
-    const own = await readFile(join(prepared.root, '.claude.json'), 'utf8').catch(() => '');
-    expect(own).toBe('');
-  });
 });
 
 describe('hats run --host codex', () => {
-  it('points SQLite state at the real home, carries trust in and out, and finds the session id', async () => {
+  it('with --home shared: points SQLite state at the real home, carries trust in and out, and finds the session id', async () => {
     const w = await world();
     await writeFile(join(w.home, '.codex', 'config.toml'), `# mine\n[projects."${w.work}"]\ntrust_level = "trusted"\n`);
     let seen: { args: readonly string[]; env: Record<string, string> } | undefined;
@@ -361,7 +344,7 @@ describe('hats run --host codex', () => {
       await writeFile(join(day, `rollout-x-${sessionId}.jsonl`), `${JSON.stringify(meta)}\n`);
       return 0;
     };
-    await runProfile({ ...options(w), profile: 'code-reviewer', host: 'codex', codexBypassHookTrust: true, spawnHost });
+    await runProfile({ ...options(w), profile: 'code-reviewer', host: 'codex', home: 'shared', codexBypassHookTrust: true, spawnHost });
 
     const root = await realpath(join(w.out, 'code-reviewer', '.codex'));
     expect(seen?.env.CODEX_HOME).toBe(root);
