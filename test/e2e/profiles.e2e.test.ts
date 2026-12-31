@@ -15,10 +15,11 @@
  * - a main-agent shell call runs, and the review-kit plugin's hook ran on it (both hosts)
  * - the subagent guard blocks Bash for the code reviewer's `reviewer` subagent, and lets a
  *   built-in subagent through for the PM
+ * - Claude's transcript cleanup in a profile session keeps what the real home's settings keep
  * - the PM's approval rules deny `pnpm test` (Claude permissions, Codex rules file)
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -194,6 +195,23 @@ for (const { host, bin, models } of HOSTS) {
       expect(outputs).toContain('builtin-ran');
       expect(outputs).toMatch(host === 'claude' ? /Permission to use Bash with command pnpm test has been denied/ : /policy forbids commands starting with `pnpm test`/);
     }, 180_000);
+
+    it.runIf(host === 'claude')("a profile session doesn't delete old transcripts the real home keeps", async () => {
+      const claudeDir = join(world.home, '.claude');
+      const project = join(claudeDir, 'projects', '-some-other-project');
+      await mkdir(project, { recursive: true });
+      // The example profiles set 30 days. The 400-day-old file shows the cleanup ran.
+      await writeFile(join(claudeDir, 'settings.json'), '{"cleanupPeriodDays":365}');
+      for (const days of [40, 400]) {
+        const file = join(project, `${days}-days-old.jsonl`);
+        await writeFile(file, '{"type":"user","message":{"role":"user","content":"old"}}\n');
+        const at = new Date(Date.now() - days * 86_400_000);
+        await utimes(file, at, at);
+      }
+      const res = run(world, host, 'pm', { steps: [{ bash: 'sleep 12' }] });
+      expect(res.code, res.output).toBe(0);
+      expect(await readdir(project)).toEqual(['40-days-old.jsonl']);
+    }, 60_000);
 
     it('records the top-level session, not a subagent, for hats resume', async () => {
       const sessions = join(world.state, 'agent-hats', 'sessions');
