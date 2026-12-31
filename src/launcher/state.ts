@@ -27,6 +27,10 @@ export interface SessionRecord {
   args: readonly string[];
   login: string;
   bookkeeping: 'link' | 'none';
+  /** The session home: 'shared' or a folder. Missing in older records, which used the person's own home. */
+  home?: string;
+  /** Launched with --isolated: no folder trust is synced on resume either. */
+  isolated?: true;
 }
 
 export function sessionsDir(state: string): string {

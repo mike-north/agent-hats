@@ -345,8 +345,9 @@ export async function loadRepoConfig(repoDir: string): Promise<RepoConfigLoad> {
   const value = await loadDefinitionModule(file);
   if (!isRecord(value)) throw new HatsError('invalid-definition', `${file}: default export must be an object`, file);
   for (const key of Object.keys(value)) {
-    if (key !== 'marketplaces') throw new HatsError('invalid-definition', `${file}: unknown field "${key}"`, file);
+    if (key !== 'marketplaces' && key !== 'home') throw new HatsError('invalid-definition', `${file}: unknown field "${key}"`, file);
   }
+  if (value.home !== undefined && typeof value.home !== 'string') throw new HatsError('invalid-definition', `${file}: home must be a string`, file);
   if (value.marketplaces !== undefined) {
     if (!isRecord(value.marketplaces)) throw new HatsError('invalid-definition', `${file}: marketplaces must be an object`, file);
     for (const [name, source] of Object.entries(value.marketplaces)) {

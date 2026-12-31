@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { HOST_LABEL, hostFromCli } from './hosts.ts';
 import { LOGIN_STRATEGIES } from './login.ts';
+import { parseHome, recordedHome } from './home.ts';
 import { resolveRealHomes, stateDir } from './paths.ts';
 import { HistoryAtRiskError } from './retention.ts';
 import { MissingBuildError, type RunOptions, runProfile } from './run.ts';
@@ -25,7 +26,10 @@ Run options:
   --cwd <dir>               Folder to run the session in (default: current folder)
   --login <strategy>        ${LOGIN_STRATEGIES.join(' | ')} (default: per-root;
                             env AGENT_HATS_LOGIN_CLAUDE / AGENT_HATS_LOGIN_CODEX)
-  --isolated                Link nothing from your real home and sync no trust
+  --home <where>            Where sessions are kept: separate (default; one home for all profiles),
+                            shared (your own Claude and Codex homes) or a folder.
+                            Default comes from home in hats.config
+  --isolated                Keep this profile's sessions to itself and sync no trust
   --no-watch                Sync trust at launch and exit only, not while the session runs
   --no-rebuild              Use build.json as it is, even when the hats changed
   --offline                 Check freshness without looking up git marketplaces
@@ -44,6 +48,7 @@ const RUN_OPTIONS = {
   catalog: { type: 'string' },
   cwd: { type: 'string' },
   login: { type: 'string' },
+  home: { type: 'string' },
   isolated: { type: 'boolean', default: false },
   'no-rebuild': { type: 'boolean', default: false },
   'no-watch': { type: 'boolean', default: false },
@@ -69,6 +74,15 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
   }
   const env = seams.env ?? process.env;
   const log = seams.log ?? ((line: string) => process.stderr.write(`${line}\n`));
+  let home: string | undefined;
+  try {
+    if (values.isolated && values.home) throw new Error('--isolated and --home choose different places; pass one.');
+    if (values.isolated) home = 'isolated';
+    else if (values.home) home = parseHome(values.home, seams.cwd ?? process.cwd(), (await resolveRealHomes(env)).home);
+  } catch (error) {
+    log(`hats: ${(error as Error).message}`);
+    return 1;
+  }
   const common = {
     out: values.out,
     catalog: values.catalog,
@@ -79,7 +93,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     codexBypassHookTrust: values['codex-bypass-hook-trust'],
     ...(values['no-watch'] ? { watchTrust: false } : {}),
     args: passthrough,
-    ...(values.isolated ? { bookkeeping: 'none' as const, syncTrust: false } : {}),
+    ...(home === undefined ? {} : { home }),
   };
 
   try {
@@ -101,7 +115,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     const records = await listSessions(state);
     if (values.list) {
       for (const r of records.slice(0, 30)) {
-        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}\n`);
+        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}${recordedHome(r) === 'shared' ? '  (in your own home)' : ''}\n`);
       }
       return 0;
     }
@@ -119,7 +133,8 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       repoDir: resolve(values.repo ?? record.repoDir),
       cwd: record.cwd,
       login: values.login ?? record.login,
-      ...(values.isolated || record.bookkeeping === 'none' ? { bookkeeping: 'none' as const, syncTrust: false } : {}),
+      // A session launched --isolated before session homes existed kept its files in the root.
+      ...(home === undefined && recordedHome(record) === undefined ? { bookkeeping: 'none' as const } : {}),
       resume: { hostSessionId: record.hostSessionId, from: record },
     });
   } catch (error) {

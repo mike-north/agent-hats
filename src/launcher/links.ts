@@ -13,7 +13,9 @@ export interface LinkSpec {
 }
 
 export type LinkOutcome =
-  | { name: string; action: 'ok' | 'linked' | 'relinked' }
+  | { name: string; action: 'ok' | 'linked' }
+  /** The link pointed somewhere else. */
+  | { name: string; action: 'relinked'; from: string }
   /** A real file or folder sat where the link goes and the target didn't exist: moved into place. */
   | { name: string; action: 'adopted' }
   /** At exit: the host replaced the link with a file during the session; its copy is newest. */
@@ -69,7 +71,7 @@ export async function ensureLink(root: string, spec: LinkSpec, phase: 'launch' |
     if (points === target) return { name: spec.name, action: 'ok' };
     await unlink(at);
     await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
-    return { name: spec.name, action: 'relinked' };
+    return { name: spec.name, action: 'relinked', from: points };
   }
 
   const targetExists = spec.kind === 'dir' ? (await readdirSafe(target)).length > 0 : await exists(target);
@@ -90,6 +92,14 @@ export async function ensureLink(root: string, spec: LinkSpec, phase: 'launch' |
   await rename(at, aside);
   await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
   return { name: spec.name, action: 'set-aside', aside };
+}
+
+/** Removes the named links from a root that should keep its own files. Anything else is left alone. */
+export async function removeLinks(root: string, names: readonly string[]): Promise<void> {
+  for (const name of names) {
+    const at = join(root, ...name.split('/'));
+    if ((await lstatOrUndefined(at))?.isSymbolicLink()) await unlink(at);
+  }
 }
 
 async function readdirSafe(dir: string): Promise<string[]> {

@@ -32,8 +32,8 @@ async function setup({ own = '{"cleanupPeriodDays":30}', real, shared = true, ag
     await writeFile(file, '{}\n');
     await utimes(file, at, at);
   }
-  const check = (args: string[] = [], extra: { allowCleanup?: boolean; startsSession?: boolean } = {}) =>
-    historyPreflight({ root, cwd: base, args, startsSession: true, allowCleanup: false, now: NOW, ...extra });
+  const check = (args: string[] = [], extra: { allowCleanup?: boolean; startsSession?: boolean; ownHome?: boolean } = {}) =>
+    historyPreflight({ root, ownHome: true, cwd: base, args, startsSession: true, allowCleanup: false, now: NOW, ...extra });
   const settings = async () => JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')) as Record<string, unknown>;
   return { base, home, check, settings };
 }
@@ -131,6 +131,9 @@ describe('historyPreflight', () => {
     expect(kept).toContain('2 Claude transcripts are older than the 60 days');
     expect(kept).toContain('your normal Claude may delete them');
     expect((await w.check([], { allowCleanup: true })).notes.join()).toContain('this session may delete them');
+    // No normal Claude cleans up a home that only profiles use.
+    expect((await w.check([], { ownHome: false })).notes).toEqual([]);
+    expect((await w.check([], { ownHome: false, allowCleanup: true })).notes.join()).toContain('older than 60 days; this session may delete them');
     // A link to nowhere and a plain file among the project folders don't matter.
     await symlink(join(w.base, 'gone'), join(w.home, 'projects', '-gone'));
     await writeFile(join(w.home, 'projects', 'note.txt'), '');

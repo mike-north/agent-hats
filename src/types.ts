@@ -187,6 +187,11 @@ export interface ProfileDefinition extends LayerContent {
 export interface HatsRepoConfig {
   /** Marketplace name -> source. Read by src/plugins/. */
   marketplaces?: Readonly<Record<string, MarketplaceSource>>;
+  /**
+   * Where profile sessions are kept: `separate` (default, one home for all profiles, apart from your
+   * own Claude and Codex homes), `shared` (your own homes), or a folder, relative to the hats repo.
+   */
+  home?: string;
 }
 
 export type MarketplaceSource =

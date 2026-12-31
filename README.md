@@ -10,7 +10,7 @@ agent-hats composes those plugins, with root-level config, into per-role config 
 ## A hats repo
 
 ```
-hats.config.ts                 optional: marketplaces for plugin references
+hats.config.ts                 optional: marketplaces for plugin references, where sessions are kept
 hats/<name>/hat.ts             defineHat({...}) (or hat.json / hat.mjs / hat.js)
 hats/<name>/instructions.md    optional fragment; also instructions.claude-code.md, instructions.codex.md
 hats/<name>/settings.claude-code.json, settings.codex.toml
@@ -44,13 +44,15 @@ Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json}`,
 ## Run
 
 ```
-hats run <profile> --host claude|codex [--repo dir] [--out dir] [--codex-bypass-hook-trust] [-- host args]
+hats run <profile> --host claude|codex [--repo dir] [--out dir] [--home where] [--codex-bypass-hook-trust] [-- host args]
 hats resume [session] [-- host args]      hats resume --list
 ```
 
 Rebuilds when the hats changed, points the host at the compiled root (`CLAUDE_CONFIG_DIR` /
-`CODEX_HOME`), links login and bookkeeping from your real home, then starts `claude` or `codex`
-with the plugin dirs and launch args from `build.json`. Pick `--out` (or `AGENT_HATS_OUT`) once and
+`CODEX_HOME`), links its login and session home, then starts `claude` or `codex` with
+the plugin dirs and launch args from `build.json`. Profiles keep their sessions in one home of their
+own, so you can resume a session in another profile while your normal Claude and Codex history stays
+as it is; `--home shared` or `home: 'shared'` in `hats.config` uses your normal homes instead. Pick `--out` (or `AGENT_HATS_OUT`) once and
 keep it: Claude keys its login to the config folder's path. After a Claude session, `hats run` lists
 the MCP servers, settings and approvals the session changed in the profile's `.claude.json`. Details: `src/launcher/README.md`.
 

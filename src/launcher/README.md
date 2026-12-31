@@ -1,7 +1,7 @@
 # Launcher and sync (crawl steps 6 and 7)
 
 ```
-hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--isolated]
+hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--home separate|shared|<folder>] [--isolated]
          [--no-rebuild] [--offline] [--allow-history-cleanup] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
 hats resume [session] [-- host args]      hats resume --list
 ```
@@ -17,12 +17,13 @@ also works.
 2. **Missing build.** No root for the host: one line from `build.json` and exit code 3, e.g.
    `Profile "security-reviewer" has no Claude Code build: claude-code offers none of the profile's
    band (gpt-6.1-sol at xhigh) ... (no-acceptable-model). It is built for Codex.`
-3. **Links** (login first, then bookkeeping), never deleting data: a real file in a link's place
+3. **Links** (login first, then the session home, below), never deleting data: a real file in a link's place
    is adopted when the target is missing and set aside otherwise. After the session, a file a host
    wrote over its link (temp file + rename) is treated as newest, moved to the target, and the link
    restored.
-4. **Trust in.** Claude: allowlist from the real `.claude.json` into the profile's. Codex: real
-   `[projects."<path>"] trust_level` entries into the compiled `config.toml`.
+4. **Trust in**, from your own config, then from the session home's. Claude: an allowlist from
+   `.claude.json` into the profile's. Codex: `[projects."<path>"] trust_level` entries into the
+   compiled `config.toml`.
 5. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
    string every time: Claude keys its Keychain entry to it). Ambient `CLAUDE_CONFIG_DIR`,
    `CODEX_HOME`, `CODEX_SQLITE_HOME` are scrubbed. Also set: `AGENT_HATS_PROFILE`, `_HOST`,
@@ -30,7 +31,7 @@ also works.
    Claude gets `--plugin-dir` per `launch.pluginDirs`, then `launch.args`, then `--session-id <uuid>`
    unless your args pick a session or run a subcommand. Codex gets `launch.args`, then
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
-6. **On exit.** Restore links, write trust grants back (trust key only, false -> true only), find
+6. **On exit.** Restore links, write trust grants back to the session home (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
    `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
    written by then costs a note; `hats run` still returns the host's exit code. For Claude, print what else changed in the
@@ -39,16 +40,33 @@ also works.
 `hats resume` reruns the same profile and host in the recorded folder with `--resume <id>`
 (Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
 
-## Bookkeeping shared with the real home
+## Where sessions are kept
 
-| Host | Linked from the real home | Per root |
+Every profile links to a **session home**, so a session started in one profile resumes in another.
+
+| `--home`, or `home` in `hats.config` | Sessions are in | Your own Claude and Codex homes |
+| --- | --- | --- |
+| `separate` (default) | `$XDG_STATE_HOME/agent-hats/home/{claude-code,codex}`, for all profiles | read for folder trust and onboarding, never written |
+| a folder: `./x`, `~/x`, `/x` | `<folder>/{claude-code,codex}`; a relative one starts at the hats repo in `hats.config`, at your folder on the command line | the same |
+| `shared` | your own homes: profiles see your sessions and you see theirs | written: sessions, history, folder trust |
+| `--isolated` | `$XDG_STATE_HOME/agent-hats/isolated/<profile>/`, for this profile only | not read or written; no folder trust is synced |
+
+The first of these decides: `--home` or `--isolated`, the home of the session you resume, `hats.config`,
+`separate`. "The session you resume" includes `hats run <other profile> -- --resume <id>`, when `<id>`
+is a session `hats` recorded.
+
+| Host | In the session home | Per root |
 | --- | --- | --- |
 | Claude | `projects/` (transcripts and auto memory), `history.jsonl`, `file-history/`, `paste-cache/` | `sessions/` (running-session markers), `backups/`, everything else Claude writes |
-| Codex | `sessions/`, `archived_sessions/`, `history.jsonl`; SQLite state via `CODEX_SQLITE_HOME` = the real one | `log/`, `shell_snapshots/`, `installation_id`, `skills/.system`, everything else |
+| Codex | `sessions/`, `archived_sessions/`, `history.jsonl`; SQLite state (memories too) via `CODEX_SQLITE_HOME` | `log/`, `shell_snapshots/`, `installation_id`, `skills/.system`, everything else |
 
-Sharing `projects/` shares Claude's auto memory across profiles, and sharing the SQLite home
-shares Codex memories (`memories_1.sqlite`). That follows the "link bookkeeping" decision; a
-profile that shouldn't see them can turn auto memory off in its settings, or launch `--isolated`.
+- **Changing the home moves no data.** Sessions stay where they were written and `hats resume` opens
+  them there. The first launch after a profile moves away from your own homes says where its earlier
+  sessions are; `hats resume --list` marks them "(in your own home)". Claude's `/resume` picker shows
+  only the current home, and auto memory written in the other home isn't loaded.
+- **One home at a time per profile.** A launch that would switch the home of a profile stops while a
+  Claude session of that profile is open. This isn't checked for Codex.
+- `--login link-real` is the exception to "never written": it exists to use, and renew, your own login.
 
 ### Check before Claude starts
 
@@ -60,10 +78,12 @@ none of them:
   `--settings`, which also beats the settings of the project you run in.
 - With your own `--settings`, Claude would ignore the launcher's. The launch stops with exit code 4
   unless yours sets `cleanupPeriodDays` to at least 36500 (with `--allow-history-cleanup`, to at
-  least your normal home's period).
-- If the normal `settings.json` can't be read, `--allow-history-cleanup` stops the launch too.
-- It says how many transcripts your normal Claude is due to delete, so you can raise the period first.
-- `--allow-history-cleanup` lets the session clean up with your normal home's period instead.
+  least the session home's period).
+- If the session home's `settings.json` can't be read, `--allow-history-cleanup` stops the launch too.
+- With `--home shared` it says how many transcripts your normal Claude is due to delete, so you can
+  raise the period first.
+- `--allow-history-cleanup` lets the session clean up with the period in the session home's
+  `settings.json` (Claude's 30 days when it sets none).
 
 Not covered: managed settings, which outrank everything here, and sessions you start with a Claude
 subcommand such as `claude agents` in a project whose own settings shorten the period.
@@ -119,8 +139,8 @@ status line.
   file's mode. The real Codex `config.toml` is edited line by line, never re-serialized; each edit
   is checked by parsing, and an edit that would change anything else is refused and reported.
 - Trust syncs at launch and exit, and while the session runs: the trust watcher
-  (`src/watch/README.md`) writes a grant made in the session back right away and brings a grant
-  made in your normal setup in. `--no-watch` turns the watcher off for one launch.
+  (`src/watch/README.md`) writes a grant made in the session to the session home right away and
+  brings in one made in another profile (or, with `--home shared`, in your normal setup). `--no-watch` turns the watcher off for one launch.
 - **Changes a session makes to `.claude.json`** (`src/sync/claude-json-changes.ts`). Claude keeps
   configuration, approvals, account details and its own state in this one file. The launcher reads
   the profile's copy before the host starts and again after it exits, and prints the net difference

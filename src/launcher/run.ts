@@ -2,7 +2,7 @@
  * `hats run <profile> --host claude|codex` and `hats resume`.
  *
  * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
- * missing host build) -> links for login and bookkeeping -> check that Claude won't delete shared
+ * missing host build) -> links for login and the session home -> check that Claude won't delete shared
  * history -> trust sync in -> start the host with its root env var -> on exit: restore links a host
  * replaced, write trust grants back, record the session for resume, report what else changed in the
  * profile's .claude.json.
@@ -15,10 +15,12 @@ import type { BuildContributor, BuildJson, HostBuildStatus, HostId } from '../ty
 import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { build } from '../core/build.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
+import { loadRepoConfig } from '../core/load.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
-import { claudeGlobalConfigPath, readClaudeJson, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { extractAllowlisted, mergeAllowlisted, readClaudeJson, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
 import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-changes.ts';
 import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
+import { assertLinksNotInUse, createSessionHome, type HostHomes, homeNamedByArgs, parseHome, realTrustFile, recordedHome, resolveSessionHome, trustFileOf } from './home.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
   type BookkeepingPolicy,
@@ -31,7 +33,7 @@ import {
   hostBinary,
   SCRUBBED_ENV,
 } from './hosts.ts';
-import { describeLinkOutcomes, ensureLinks, type LinkOutcome, type LinkSpec } from './links.ts';
+import { describeLinkOutcomes, ensureLinks, removeLinks, type LinkOutcome, type LinkSpec } from './links.ts';
 import { LOGIN_ENV, type LoginPlan, pickLoginStrategy } from './login.ts';
 import {
   type Env,
@@ -46,7 +48,7 @@ import {
   stateDir as defaultStateDir,
 } from './paths.ts';
 import { historyPreflight } from './retention.ts';
-import { saveSession, type SessionRecord } from './state.ts';
+import { listSessions, saveSession, type SessionRecord } from './state.ts';
 import { startLaunchTrustWatcher } from '../watch/index.ts';
 
 /** Exit code when the profile has no build for the requested host. */
@@ -76,7 +78,9 @@ export interface RunOptions {
   login?: string;
   /** 'none' links nothing from the real home (isolated / blind-subject launches). */
   bookkeeping?: BookkeepingPolicy;
-  /** Trust sync in at launch and write-back at exit (default true). */
+  /** Where sessions are kept: separate, shared, isolated or an absolute folder (home.ts). Default: hats.config's `home`, then separate. */
+  home?: string;
+  /** Trust sync in at launch and write-back at exit (default true, false for an isolated home). */
   syncTrust?: boolean;
   /** Watch trust while the session runs (default true when trust syncs; src/watch/). */
   watchTrust?: boolean;
@@ -113,7 +117,8 @@ export interface PreparedLaunch {
   links: LinkSpec[];
   linkOutcomes: LinkOutcome[];
   record: SessionRecord;
-  syncTrust: boolean;
+  /** The file folder trust is written back to; undefined when this launch syncs none. */
+  trustFile: string | undefined;
   notes: string[];
   build: BuildJson;
 }
@@ -186,6 +191,48 @@ function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status
   return { args, hostSessionId, source };
 }
 
+/** The session home for this launch: what the caller asked for, the home of a session the args name, hats.config, then separate. */
+async function chooseHome(options: RunOptions, ctx: { repoDir: string; state: string; userHome: string; notes: string[] }): Promise<string> {
+  if (options.home !== undefined) return options.home;
+  const named = options.resume ? recordedHome(options.resume.from) : homeNamedByArgs(await listSessions(ctx.state), options.host, options.args ?? []);
+  if (named !== undefined) return named;
+  let configured: string | undefined;
+  try {
+    configured = (await loadRepoConfig(ctx.repoDir)).config.home;
+  } catch (error) {
+    ctx.notes.push(`couldn't read the home setting from hats.config (${(error as Error).message}); keeping this session in the separate home.`);
+  }
+  return configured === undefined ? 'separate' : parseHome(configured, ctx.repoDir, ctx.userHome);
+}
+
+/** Tells someone whose profile used their own home where the earlier sessions are and how to reach them. */
+function movedAwayNotes(outcomes: readonly LinkOutcome[], host: HostId, real: RealHomes, home: HostHomes): string[] {
+  const own = host === 'claude-code' ? real.claudeDir : real.codexHome;
+  const name = host === 'claude-code' ? 'projects' : 'sessions';
+  if (!outcomes.some((o) => o.name === name && o.action === 'relinked' && o.from === join(own, name))) return [];
+  return [
+    `this profile now keeps sessions in ${host === 'claude-code' ? home.claudeDir : home.codexHome}, apart from your own ${HOST_LABEL[host]} home.`,
+    `  Its earlier sessions are untouched in ${own}: \`hats resume --list\` shows them and \`hats resume <id>\` opens them there.`,
+    `  To keep using your own home, pass --home shared or set home: 'shared' in hats.config.`,
+  ];
+}
+
+/** Copies folder trust from `source` into the profile's config. Returns notes. */
+async function carryTrustIn(host: HostId, source: string, root: string): Promise<string[]> {
+  if (host === 'claude-code') {
+    await syncClaudeJsonIn({ realFile: source, profileFile: join(root, '.claude.json') });
+    return [];
+  }
+  const result = await carryCodexTrustIn({ realConfig: source, profileConfig: join(root, 'config.toml') });
+  return result.refused.map((r) => `couldn't carry trust for ${r.path} into the profile: ${r.reason}`);
+}
+
+/** Writes trust the profile holds back to `target`. */
+async function carryTrustOut(host: HostId, target: string, root: string): Promise<{ changed: string[]; refused: { path: string; reason: string }[] }> {
+  if (host === 'claude-code') return { changed: await writeBackClaudeTrust({ realFile: target, profileFile: join(root, '.claude.json') }), refused: [] };
+  return writeBackCodexTrust({ realConfig: target, profileConfig: join(root, 'config.toml') });
+}
+
 /** Everything up to starting the host. Writes links, synced files and nothing else. */
 export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch> {
   const env: Env = options.env ?? process.env;
@@ -209,18 +256,27 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const real = await resolveRealHomes(env);
   const state = options.stateDir ?? defaultStateDir(env, real.home);
   const policy: BookkeepingPolicy = options.bookkeeping ?? 'link';
-  const syncTrust = options.syncTrust ?? policy === 'link';
+  const homeNotes: string[] = [];
+  const home = policy === 'link' ? resolveSessionHome(await chooseHome(options, { repoDir, state, userHome: real.home, notes: homeNotes }), { real, stateDir: state, profile: options.profile }) : undefined;
+  const isolated = home?.isolated === true || options.resume?.from.isolated === true;
+  const syncTrust = options.syncTrust ?? (home !== undefined && !isolated);
 
   const strategy = pickLoginStrategy(options.host, options.login ?? env[LOGIN_ENV[options.host]]);
   const login = strategy.plan({ host: options.host, profile: options.profile, real, stateDir: state, platform: options.platform ?? process.platform });
-  const links = [...login.links, ...(policy === 'link' ? bookkeepingLinks(options.host, real) : [])];
+  const links = [...login.links, ...(home ? bookkeepingLinks(options.host, home) : [])];
+  if (options.host === 'claude-code') await assertLinksNotInUse(root, links);
+  if (home) await createSessionHome(home, options.host);
+  // An earlier launch may have linked this root to a home this one must not write to.
+  else await removeLinks(root, bookkeepingLinks(options.host, real).map((l) => l.name));
   const linkOutcomes = await ensureLinks(root, links, 'launch');
-  const notes = [...login.notes, ...describeLinkOutcomes(linkOutcomes)];
+  const notes = [...homeNotes, ...login.notes, ...describeLinkOutcomes(linkOutcomes)];
+  if (home && !home.shared) notes.push(...movedAwayNotes(linkOutcomes, options.host, real, home));
   const cwd = resolve(options.cwd ?? process.cwd());
   let historyArgs: string[] = [];
   if (options.host === 'claude-code') {
     const history = await historyPreflight({
       root,
+      ownHome: home?.shared === true,
       cwd,
       args: options.args ?? [],
       startsSession: options.resume !== undefined || !claudeArgsRunSubcommand(options.args ?? []),
@@ -231,21 +287,28 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     notes.push(...history.notes);
   }
 
+  let trustFile: string | undefined;
   if (syncTrust) {
-    if (options.host === 'claude-code') {
-      const realFile = await claudeGlobalConfigPath(real.claudeDirIsDefault ? undefined : real.claudeDir, real.home);
-      await syncClaudeJsonIn({ realFile, profileFile: join(root, '.claude.json') });
-    } else {
-      const result = await carryCodexTrustIn({ realConfig: join(real.codexHome, 'config.toml'), profileConfig: join(root, 'config.toml') });
-      for (const r of result.refused) notes.push(`couldn't carry trust for ${r.path} into the profile: ${r.reason}`);
+    const own = await realTrustFile(real, options.host);
+    trustFile = home ? await trustFileOf(home, real, options.host) : own;
+    if (trustFile !== own) {
+      // Only read. A file of the person's that can't be used costs a note: this launch doesn't depend on it.
+      try {
+        notes.push(...(await carryTrustIn(options.host, own, root)));
+      } catch (error) {
+        notes.push(`couldn't read folder trust from your own ${HOST_LABEL[options.host]} config: ${(error as Error).message}`);
+      }
     }
+    notes.push(...(await carryTrustIn(options.host, trustFile, root)));
+    // What the profile already trusts goes to the hats' home now, so the exit report names only new grants.
+    if (trustFile !== own) await carryTrustOut(options.host, trustFile, root);
   }
 
   const id = randomUUID();
   const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, historyArgs);
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
-  Object.assign(childEnv, status.launch.env ?? {}, bookkeepingEnv(options.host, real, policy));
+  Object.assign(childEnv, status.launch.env ?? {}, bookkeepingEnv(options.host, home));
   childEnv[HOST_ROOT_ENV[options.host]] = root;
   childEnv[PROFILE_ENV] = options.profile;
   childEnv[HOST_ENV] = options.host;
@@ -267,8 +330,10 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     args: [...(options.args ?? [])],
     login: login.strategy,
     bookkeeping: policy,
+    ...(home ? { home: home.id } : {}),
+    ...(isolated ? { isolated: true as const } : {}),
   };
-  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, syncTrust, notes, build: buildJson };
+  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, notes, build: buildJson };
 }
 
 export interface FinishResult {
@@ -286,20 +351,16 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
   notes.push(...describeLinkOutcomes(outcomes));
 
   let trustWrittenBack: string[] = [];
-  if (prepared.syncTrust) {
+  if (prepared.trustFile !== undefined) {
+    const realFile = prepared.trustFile;
     try {
-      if (prepared.record.host === 'claude-code') {
-        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
-        trustWrittenBack = await writeBackClaudeTrust({ realFile, profileFile: join(prepared.root, '.claude.json') });
-      } else {
-        const result = await writeBackCodexTrust({ realConfig: join(prepared.real.codexHome, 'config.toml'), profileConfig: join(prepared.root, 'config.toml') });
-        trustWrittenBack = result.changed;
-        for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
-      }
+      const result = await carryTrustOut(prepared.record.host, realFile, prepared.root);
+      trustWrittenBack = result.changed;
+      for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to ${realFile}: ${r.reason}`);
     } catch (error) {
       // The session is over: a config file that can't be parsed, read or written costs a note, not
       // the host's exit code or the session record.
-      notes.push(`couldn't write trust granted in the session back to your own ${HOST_LABEL[prepared.record.host]} config: ${(error as Error).message}`);
+      notes.push(`couldn't write trust granted in the session back to ${realFile}: ${(error as Error).message}`);
     }
   }
 
@@ -371,9 +432,12 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
     try {
       const after = (await readClaudeJson(profileFile)) ?? {};
       let real: Record<string, unknown> | undefined;
-      if (prepared.syncTrust) {
-        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
-        real = await readClaudeJson(realFile).catch(() => undefined);
+      if (prepared.trustFile !== undefined) {
+        // What the next launch carries in: your own file, plus folder trust kept in the hats' home.
+        const read = (file: string) => readClaudeJson(file).catch(() => undefined);
+        const own = await read(await realTrustFile(prepared.real, 'claude-code'));
+        const kept = await read(prepared.trustFile);
+        real = own || kept ? mergeAllowlisted(own ?? {}, extractAllowlisted(kept ?? {})).result : undefined;
       }
       const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
       if (!lines.length) return [];
@@ -404,7 +468,7 @@ export async function runProfile(options: RunOptions): Promise<number> {
   for (const note of finished.notes) log(`hats: ${note}`);
   for (const problem of watched?.errors ?? []) log(`hats: trust watcher: ${problem}`);
   const writtenBack = [...new Set([...(watched?.trustWrittenBack ?? []), ...finished.trustWrittenBack])].sort();
-  if (writtenBack.length) log(`hats: trusted in your own ${HOST_LABEL[options.host]} config too: ${writtenBack.join(', ')}`);
+  if (writtenBack.length) log(`hats: ${prepared.record.home === 'shared' ? `trusted in your own ${HOST_LABEL[options.host]} config too` : 'trusted for your other profiles too'}: ${writtenBack.join(', ')}`);
   for (const line of (await changes?.()) ?? []) log(`hats: ${line}`);
   if (failure) throw failure;
   return code ?? 1;
