@@ -49,7 +49,7 @@ Every profile links to a **session home**, so a session started in one profile r
 | `separate` (default) | `$XDG_STATE_HOME/agent-hats/home/{claude-code,codex}`, for all profiles | read for folder trust and onboarding, never written |
 | a folder: `./x`, `~/x`, `/x` | `<folder>/{claude-code,codex}`; a relative one starts at the hats repo in `hats.config`, at your folder on the command line | the same |
 | `shared` | your own homes: profiles see your sessions and you see theirs | written: sessions, history, folder trust |
-| `--isolated` | a folder per profile, account and output folder in `$XDG_STATE_HOME/agent-hats`, under `isolated/` | not read or written; no folder trust is synced, and what it grants stays in the profile |
+| `--isolated` | a folder per profile, account and output folder: `$XDG_STATE_HOME/agent-hats/isolated/…`, or `accounts/<account>/isolated/…` there | not read or written; no folder trust is synced, and what it grants stays in the profile |
 
 The first of these decides: `--home` or `--isolated`, the home of the session you resume, `hats.config`,
 `separate`. "The session you resume" includes `hats run <other profile> -- --resume <id>`, when `<id>`

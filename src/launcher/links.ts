@@ -105,7 +105,7 @@ async function move(from: string, to: string, now: Date): Promise<string | undef
   }
   // Under another name first: an interrupted copy must not look complete.
   const partial = `${to}.agent-hats-copying-${stamp(now)}`;
-  await cp(from, partial, { recursive: true, preserveTimestamps: true });
+  await cp(from, partial, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
   await rename(partial, to);
   if ((await lstat(from)).isFile()) {
     await unlink(from);

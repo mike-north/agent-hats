@@ -140,7 +140,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
     let account = record.account;
     if (values.account !== undefined && values.account !== record.account) {
-      if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(record.id));
+      if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(positionals[0] ?? record.id));
       account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, profile: record.profile, env }) : values.account;
       log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the profile's own login"}; resuming on ${account} sends the whole conversation to that account.`);
     }
