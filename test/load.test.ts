@@ -1,6 +1,8 @@
-import { mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { summarize } from '../src/cli.ts';
+import { compile } from '../src/core/compile.ts';
 import { HatsError } from '../src/core/errors.ts';
 import { loadLayer, parsePluginRef, resolveProfile } from '../src/core/load.ts';
 import { copyFixtureRepo, FIXTURE_REPO, testCatalog } from './helpers.ts';
@@ -28,6 +30,18 @@ describe('resolveProfile', () => {
     // permission lists are pulled out of settings.json fragments; other permission keys stay
     expect(pm.permissions['claude-code'].allow).toEqual(['WebFetch(domain:linear.app)']);
     expect(pm.settings['claude-code'].permissions).toEqual({ defaultMode: 'default' });
+  });
+
+  it('needs Remote Control when any one layer does, and names it in the build', async () => {
+    const repo = await copyFixtureRepo();
+    const catalog = await testCatalog();
+    const hat = join(repo, 'hats', 'avoid-coding', 'hat.json');
+    const compiled = async () => (await compile({ repoDir: repo, profile: 'pm', catalog, outDir: join(repo, 'out') })).build;
+    expect(await compiled()).not.toHaveProperty('remoteControl');
+    await writeFile(hat, JSON.stringify({ ...JSON.parse(await readFile(hat, 'utf8')), remoteControl: true }));
+    const build = await compiled();
+    expect(build.remoteControl).toEqual(['avoid-coding']);
+    expect(summarize({ profile: 'pm', outDir: '/o', build, changes: [], failed: false })).toContain('needed by avoid-coding, so it takes a separate Claude sign-in');
   });
 
   it('turns a missing hat into a hard profile-level finding', async () => {
@@ -92,6 +106,13 @@ describe('loadLayer validation', () => {
   it('rejects unknown fields, so typos do not silently do nothing', async () => {
     const dir = await layerDir('alpha');
     await expect(loadLayer('hat', dir, { name: 'alpha', instruction: 'x' })).rejects.toMatchObject({ code: 'invalid-definition' });
+  });
+
+  it('takes remoteControl as a boolean, and keeps it only when true', async () => {
+    const dir = await layerDir('alpha');
+    expect((await loadLayer('hat', dir, { name: 'alpha', remoteControl: true })).remoteControl).toBe(true);
+    expect(await loadLayer('hat', dir, { name: 'alpha', remoteControl: false })).not.toHaveProperty('remoteControl');
+    await expect(loadLayer('hat', dir, { name: 'alpha', remoteControl: 'yes' })).rejects.toMatchObject({ code: 'invalid-definition' });
   });
 
   it('rejects a hats field on a hat (only profiles wear hats)', async () => {
