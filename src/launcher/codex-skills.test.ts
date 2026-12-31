@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
 import { ownSkillsOff } from './codex-skills.ts';
 import { prepareLaunch } from './run.ts';
+import { saveSession } from './state.ts';
 
 async function world(...skills: string[]) {
   const base = await realpath(await mkdtemp(join(tmpdir(), 'hats-skills-')));
@@ -20,7 +21,7 @@ async function world(...skills: string[]) {
   };
   for (const skill of skills) await write(join('home/.agents/skills', skill, 'SKILL.md'));
   const root = join(base, 'root');
-  const off = async (options: { platform?: NodeJS.Platform; cwd?: string; args?: string[] } = {}) => {
+  const off = async (options: { platform?: NodeJS.Platform; cwd?: string; resumedCwd?: string; args?: string[] } = {}) => {
     const { args, notes } = await ownSkillsOff({ userHome: home, root, cwd, args: [], platform: 'linux', ...options });
     const config = args.length ? (parse(args[1] as string) as { skills: { config: { path: string; enabled: boolean }[] } }).skills.config : [];
     expect(config.every((c) => !c.enabled)).toBe(true);
@@ -47,7 +48,7 @@ describe('ownSkillsOff', () => {
   });
 
   /** Links `target` from the person's own skills, next to one of their own, and returns what is turned off. */
-  async function linked(target: string, options?: (w: Awaited<ReturnType<typeof world>>) => Promise<{ cwd?: string; args?: string[] }>) {
+  async function linked(target: string, options?: (w: Awaited<ReturnType<typeof world>>) => Promise<{ cwd?: string; resumedCwd?: string; args?: string[] }>) {
     const w = await world('mine');
     await w.write(`${target}/SKILL.md`);
     await symlink(join(w.base, target), join(w.home, '.agents/skills/linked'));
@@ -71,6 +72,9 @@ describe('ownSkillsOff', () => {
     for (const flag of [['-C', 'repo/app'], ['--cd', 'repo/app'], ['--cd=repo/app'], ['-Crepo/app']]) {
       expect(await linked(target, async (w) => ({ cwd: w.base, args: ['exec', ...flag] })), flag.join(' ')).toEqual([MINE]);
     }
+    // Codex takes a relative -C from the real folder.
+    expect(await linked(target, async (w) => ({ cwd: await elsewhere(w), args: ['-C', '../app'] }))).toEqual([MINE]);
+    expect(await linked(target, async (w) => ({ cwd: w.base, resumedCwd: w.cwd }))).toEqual([MINE]);
     expect(await linked(target, async (w) => ({ cwd: w.home }))).toHaveLength(2); // another project
   });
 
@@ -80,6 +84,15 @@ describe('ownSkillsOff', () => {
     await mkdir(join(w.home, '.codex'));
     await symlink(join(w.home, '.agents/skills'), join(w.home, '.codex/skills'));
     expect((await w.off({ cwd: w.home })).paths).toHaveLength(1);
+  });
+
+  it('says so when a linked folder is too big to look through', async () => {
+    const w = await world('zzz');
+    for (let i = 0; i < 50; i++) for (let j = 0; j < 101; j++) await mkdir(join(w.base, 'big', String(i), String(j)), { recursive: true });
+    await symlink(join(w.base, 'big'), join(w.home, '.agents/skills/big'));
+    const { paths, notes } = await w.off();
+    expect(paths).toEqual([]);
+    expect(notes.join()).toContain('more than 5000 folders');
   });
 
   it('says so when the list is too long for the system', async () => {
@@ -92,6 +105,19 @@ describe('ownSkillsOff', () => {
 });
 
 describe('hats run --host codex', () => {
+  it('keeps the skills of the project whose session it resumes', async () => {
+    const w = await world('mine');
+    await w.write('repo/.agents/skills/x/SKILL.md');
+    await symlink(join(w.base, 'repo/.agents/skills/x'), join(w.home, '.agents/skills/x'));
+    const options = { repoDir: await copyFixtureRepo(), out: join(w.base, 'out'), catalog: FIXTURE_CATALOG, contributors: [], env: { HOME: w.home, PATH: '' }, log: () => {}, profile: 'code-reviewer', host: 'codex' as const };
+    const state = join(w.home, '.local', 'state', 'agent-hats');
+    const { record } = await prepareLaunch({ ...options, cwd: w.cwd });
+    await saveSession(state, { ...record, hostSessionId: 'abc' });
+    const skills = async (args: string[]) => (await prepareLaunch({ ...options, cwd: w.base, args })).args.find((a) => a.startsWith('skills.config='));
+    expect(await skills([])).toContain('repo/.agents/skills/x');
+    expect(await skills(['resume', 'abc'])).not.toContain('repo/.agents/skills/x');
+  });
+
   it('turns your own skills off, ahead of your args, unless your home is shared', async () => {
     const w = await world('mine');
     const launch = async (home: string) =>

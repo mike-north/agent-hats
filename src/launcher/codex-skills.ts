@@ -27,12 +27,13 @@ async function skillFiles(dir: string, seen = new Set<string>(), depth = 0): Pro
   return found;
 }
 
-/** The folders the session may run in: the launch's, and any the args give Codex with -C or --cd. */
-function workingDirs(cwd: string, args: readonly string[]): string[] {
-  const dirs = [cwd];
+/** The folders the session may run in: the launch's, and any the args give Codex with -C or --cd, which Codex takes from the real one. */
+async function workingDirs(cwd: string, args: readonly string[]): Promise<string[]> {
+  const starts = [cwd, await realpath(cwd).catch(() => cwd)];
+  const dirs = [...starts];
   args.forEach((arg, i) => {
     const value = arg === '-C' || arg === '--cd' ? args[i + 1] : /^(?:--cd=|-C=?)(.+)$/s.exec(arg)?.[1];
-    if (value) dirs.push(resolve(cwd, value));
+    if (value) dirs.push(...starts.map((start) => resolve(start, value)));
   });
   return dirs;
 }
@@ -62,14 +63,16 @@ export interface OwnSkillsOff {
 }
 
 /** Codex args that turn the person's own skills off. One that is also the project's or the profile's stays on. */
-export async function ownSkillsOff(options: { userHome: string; root: string; cwd: string; args: readonly string[]; platform: NodeJS.Platform }): Promise<OwnSkillsOff> {
+export async function ownSkillsOff(options: { userHome: string; root: string; cwd: string; /** Where the session being resumed ran: Codex goes back there. */ resumedCwd?: string; args: readonly string[]; platform: NodeJS.Platform }): Promise<OwnSkillsOff> {
   const folder = join(options.userHome, OWN);
   const seen = new Set<string>();
   const own = [...new Set(await skillFiles(folder, seen))].filter((file) => !file.startsWith(options.root + sep));
-  if (!own.length) return { args: [], notes: [] };
   const notes = seen.size >= MAX_FOLDERS ? [`${folder} leads to more than ${MAX_FOLDERS} folders; Codex may show skills from the rest of them in this session.`] : [];
+  if (!own.length) return { args: [], notes };
   const project = new Set<string>();
-  for (const dir of await projectSkillDirs(workingDirs(options.cwd, options.args), options.userHome)) {
+  const dirs = await workingDirs(options.cwd, options.args);
+  if (options.resumedCwd !== undefined) dirs.push(options.resumedCwd);
+  for (const dir of await projectSkillDirs(dirs, options.userHome)) {
     for (const file of await skillFiles(dir)) project.add(file);
   }
   const off = own.filter((file) => !project.has(file));
