@@ -144,6 +144,42 @@ describe('hats run --host claude', () => {
     expect(credentials).toBe('signed-in');
   });
 
+  it("reports what the session changed in the profile's .claude.json, without values, and copies none of it back", async () => {
+    const w = await world();
+    const realText = JSON.stringify({ projects: { [w.work]: { hasTrustDialogAccepted: true } } });
+    await writeFile(join(w.home, '.claude.json'), realText);
+    const play: SpawnHost = async (_c, _a, { env }) => {
+      const file = join(env.CLAUDE_CONFIG_DIR as string, '.claude.json');
+      const config = JSON.parse(await readFile(file, 'utf8'));
+      config.numStartups = 1;
+      config.mcpServers = { gh: { command: 'npx', env: { TOKEN: 'hunter2' } } };
+      await writeFile(file, JSON.stringify(config));
+      return 0;
+    };
+    const run = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const, spawnHost: play };
+    await runProfile(run);
+    const at = w.logs.findIndex((l) => l.includes("changed in this profile's .claude.json"));
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(w.logs.slice(at + 1)).toEqual(['hats:   configuration: MCP server "gh" added for all folders']);
+    expect(w.logs.join('\n')).not.toContain('hunter2');
+    expect(await readFile(join(w.home, '.claude.json'), 'utf8')).toBe(realText);
+
+    // The next session leaves the same server in place: nothing to report.
+    w.logs.length = 0;
+    await runProfile(run);
+    expect(w.logs.filter((l) => l.includes('.claude.json'))).toEqual([]);
+
+    // Works without the trust sync, and can be turned off.
+    const remove: SpawnHost = async (_c, _a, { env }) => {
+      await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), '{}');
+      return 0;
+    };
+    await runProfile({ ...run, spawnHost: play, reportChanges: false });
+    w.logs.length = 0;
+    await runProfile({ ...run, spawnHost: remove, bookkeeping: 'none', syncTrust: false });
+    expect(w.logs.some((l) => l.includes('MCP server "gh" removed'))).toBe(true);
+  });
+
   it("doesn't add --session-id when the person's args already pick a session", async () => {
     const w = await world();
     const prepared = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['--continue'] });

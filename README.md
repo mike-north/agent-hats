@@ -51,7 +51,8 @@ hats resume [session] [-- host args]      hats resume --list
 Rebuilds when the hats changed, points the host at the compiled root (`CLAUDE_CONFIG_DIR` /
 `CODEX_HOME`), links login and bookkeeping from your real home, then starts `claude` or `codex`
 with the plugin dirs and launch args from `build.json`. Pick `--out` (or `AGENT_HATS_OUT`) once and
-keep it: Claude keys its login to the config folder's path. Details: `src/launcher/README.md`.
+keep it: Claude keys its login to the config folder's path. After a Claude session, `hats run` lists
+the MCP servers, settings and approvals the session changed in the profile's `.claude.json`. Details: `src/launcher/README.md`.
 
 ## Example: PM and code reviewer
 
