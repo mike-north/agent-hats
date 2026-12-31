@@ -78,6 +78,14 @@ wrong `--home` is still found the next time.
   the links of one started since in another home.
 - **Trust that couldn't be written back** (a broken config file, a killed launcher) stays in the profile
   that granted it; other profiles ask again.
+- **Your own Codex skills.** Codex reads `~/.agents/skills` in every root. Unless the home is `shared`, the
+  launcher turns each skill there off for the session, with Codex's `skills.config` setting passed as
+  `-c`; your folder isn't changed. A skill that is also the project's or the profile's (a link to the
+  same file) stays on; the launcher takes the project from the folder you start in, `-C`, and the folder
+  of a session `hats` recorded when you resume it by id. Skills in your home folder count as yours even when it is a git repository. One
+  you add during the session shows up in it, a `-c skills.config=…` of your own replaces the launcher's,
+  and with more skills than fit in one argument (about 1,000) or more than 5,000 folders, a note says
+  that yours may be shown.
 - `--login link-real` is the exception to "never written": it exists to use, and renew, your own login.
 
 ### Check before Claude starts

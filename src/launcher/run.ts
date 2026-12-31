@@ -25,6 +25,7 @@ import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-c
 import { carryCodexTrustIn, readTrust, writeBackCodexTrust } from '../sync/codex-trust.ts';
 import { assertLinksNotInUse, createSessionHome, type HostHomes, homeOfSession, isLegacyIsolated, parseHome, realTrustFile, resolveSessionHome, sessionNamedByArgs, trustFileOf } from './home.ts';
 import { accountOutDir, accountStateDir, OVERRIDING_AUTH_ENV, remoteControlBlockers, signedInEmail } from './accounts.ts';
+import { ownSkillsOff } from './codex-skills.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
   type BookkeepingPolicy,
@@ -174,7 +175,7 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   return result.build;
 }
 
-function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, historyArgs: readonly string[]) {
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, hostOnlyArgs: readonly string[]) {
   const user = [...(options.args ?? [])];
   const launchArgs = [...(status.launch.args ?? [])];
   let hostSessionId: string | undefined;
@@ -182,7 +183,7 @@ function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status
   const args: string[] = [];
   if (options.host === 'claude-code') {
     for (const dir of status.launch.pluginDirs ?? []) args.push('--plugin-dir', resolve(profileOut, dir));
-    args.push(...launchArgs, ...historyArgs);
+    args.push(...launchArgs, ...hostOnlyArgs);
     if (options.resume) {
       hostSessionId = options.resume.hostSessionId;
       if (hostSessionId) args.push('--resume', hostSessionId);
@@ -194,7 +195,7 @@ function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status
       args.push('--session-id', sessionId);
     }
   } else {
-    args.push(...launchArgs);
+    args.push(...launchArgs, ...hostOnlyArgs);
     if (options.codexBypassHookTrust) args.push(CODEX_BYPASS_HOOK_TRUST_FLAG);
     if (options.resume) {
       hostSessionId = options.resume.hostSessionId;
@@ -349,7 +350,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   // Printed now: the links have moved, so if something below stops the launch, the next one can't tell.
   if (home && !home.shared) for (const note of movedAwayNotes(linkOutcomes, options.host, real, home)) log(`hats: ${note}`);
   const cwd = resolve(options.cwd ?? process.cwd());
-  let historyArgs: string[] = [];
+  let hostOnlyArgs: string[] = [];
   if (options.host === 'claude-code') {
     const history = await historyPreflight({
       root,
@@ -360,8 +361,12 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
       allowCleanup: options.allowHistoryCleanup ?? false,
       now: now(),
     });
-    historyArgs = history.args;
+    hostOnlyArgs = history.args;
     notes.push(...history.notes);
+  } else if (!home?.shared) {
+    const skills = await ownSkillsOff({ userHome: real.home, root, cwd, resumedCwd: sessionNamedByArgs(records, 'codex', options.args ?? [])?.cwd, args: options.args ?? [], platform: options.platform ?? process.platform });
+    hostOnlyArgs = skills.args;
+    notes.push(...skills.notes);
   }
 
   let trustFile: string | undefined;
@@ -398,7 +403,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   const id = randomUUID();
-  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, historyArgs);
+  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, hostOnlyArgs);
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
   if (remoteControl) {
