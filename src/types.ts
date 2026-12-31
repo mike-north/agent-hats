@@ -143,8 +143,8 @@ export type InstructionsInput =
  * - subagents.json (read by src/hooks/subagent-guard/)
  * - rules/**\/*.md, in Claude Code's rules format (optional `paths` frontmatter)
  *
- * Reserved for plugin-shaped top-level content, which src/plugins/ wraps into a generated plugin:
- * skills/, agents/, commands/, hooks/claude.yaml, .mcp.json. The core loader doesn't read them.
+ * src/content/ puts these where a person's own would be in the host's root; the core loader doesn't
+ * read them: skills/, agents/, commands/, hooks/, scripts/, .mcp.json.
  *
  * plugins/<name>/ holds whole plugins that belong to the layer. src/plugins/ installs each under its
  * own name.

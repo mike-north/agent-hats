@@ -1,10 +1,10 @@
 /**
  * The plugins contributor: installs every plugin a profile's hats name, plus each layer's embedded
- * plugins (embedded.ts) and generated plugin (generated.ts), into the compiled Claude Code and Codex roots.
+ * plugins (embedded.ts), into the compiled Claude Code and Codex roots.
  *
  * Merge rule: hats only add, and the config nearest to execution wins. Plugins are a
- * union in layer order. When two layers bring a plugin of the same name (from two marketplaces, or a
- * marketplace plugin and a layer's own content), the later layer's wins and a soft finding names the
+ * union in layer order. When two layers bring a plugin of the same name (from two marketplaces, or an
+ * embedded one), the later layer's wins and a soft finding names the
  * one it replaced, since both would claim the same skill namespace.
  *
  * Install, per host (see hosts.ts for the layouts and where they were checked):
@@ -31,8 +31,8 @@ import type {
   LoadedLayer,
   PluginRef,
 } from '../types.ts';
-import { buildEmbeddedPlugin, listEmbeddedPlugins } from './embedded.ts';
-import { GENERATED_MARKETPLACE, buildGeneratedPlugin, type GeneratedPlugin } from './generated.ts';
+import { EMBEDDED_MARKETPLACE, buildEmbeddedPlugin, listEmbeddedPlugins } from './embedded.ts';
+import type { ProjectedPlugin } from './project.ts';
 import {
   CLAUDE_PLUGINS_DIR,
   CODEX_CACHE_DIR,
@@ -54,11 +54,8 @@ export interface PluginsContributorOptions {
   git?: GitRunner;
 }
 
-/**
- * Where a plugin comes from: a marketplace reference, a layer's own skills/, agents/ and so on, or a
- * whole plugin in the layer's plugins/ folder.
- */
-export type PluginKind = 'marketplace' | 'generated' | 'embedded';
+/** Where a plugin comes from: a marketplace reference, or the layer's plugins/ folder. */
+export type PluginKind = 'marketplace' | 'embedded';
 
 /** One plugin as a profile wears it, after the merge rule. */
 export interface PlannedPlugin {
@@ -68,8 +65,8 @@ export interface PlannedPlugin {
   layer: string;
   kind: PluginKind;
   ref?: PluginRef;
-  /** For a plugin made from a layer's folder (generated or embedded): the build, for every host. */
-  built?: GeneratedPlugin;
+  /** For an embedded plugin: the build, for every host. */
+  built?: ProjectedPlugin;
 }
 
 export interface LockEntry {
@@ -97,7 +94,7 @@ export interface PluginsLock {
 
 export function createPluginsContributor(options: PluginsContributorOptions = {}): BuildContributor {
   const resolvers = new WeakMap<object, MarketplaceResolver>();
-  const built = new Map<string, Promise<LayerPlugins>>();
+  const built = new Map<string, Promise<readonly ProjectedPlugin[]>>();
 
   const resolverFor = (ctx: ContributorContext): MarketplaceResolver => {
     let resolver = resolvers.get(ctx.profile);
@@ -115,7 +112,7 @@ export function createPluginsContributor(options: PluginsContributorOptions = {}
   };
 
   // Projection covers both hosts in one call, so a layer's plugins are built once per build.
-  const layerPlugins = (layer: LoadedLayer): Promise<LayerPlugins> => {
+  const layerPlugins = (layer: LoadedLayer): Promise<readonly ProjectedPlugin[]> => {
     const key = `${layer.kind}:${layer.name}:${layer.hash}:${layer.dir}`;
     let pending = built.get(key);
     if (pending === undefined) {
@@ -133,37 +130,30 @@ export function createPluginsContributor(options: PluginsContributorOptions = {}
   };
 }
 
-/** The plugins made from one layer's own folder. */
-export interface LayerPlugins {
-  embedded: readonly GeneratedPlugin[];
-  generated?: GeneratedPlugin;
-}
-
 const BOTH_HOSTS: readonly HostId[] = ['claude-code', 'codex'];
 
-export async function buildLayerPlugins(layer: LoadedLayer): Promise<LayerPlugins> {
-  const embedded: GeneratedPlugin[] = [];
+async function buildLayerPlugins(layer: LoadedLayer): Promise<readonly ProjectedPlugin[]> {
+  const embedded: ProjectedPlugin[] = [];
   for (const name of await listEmbeddedPlugins(layer)) embedded.push(await buildEmbeddedPlugin(layer, name, BOTH_HOSTS));
-  const generated = await buildGeneratedPlugin(layer, BOTH_HOSTS);
-  return generated === undefined ? { embedded } : { embedded, generated };
+  return embedded;
 }
 
 /** Applies the merge rule: union in layer order, the nearest layer wins a name. */
 export async function planPlugins(
   layers: readonly LoadedLayer[],
-  layerPlugins: (layer: LoadedLayer) => Promise<LayerPlugins>,
+  layerPlugins: (layer: LoadedLayer) => Promise<readonly ProjectedPlugin[]>,
 ): Promise<{ plan: PlannedPlugin[]; findings: Finding[] }> {
   const byName = new Map<string, PlannedPlugin>();
   const findings: Finding[] = [];
   const add = (next: PlannedPlugin): void => {
     const previous = byName.get(next.plugin);
-    // The same reference in two hats is one plugin. Two plugins made from layer folders never are,
-    // though they share a marketplace name.
+    // The same reference in two hats is one plugin. Two embedded plugins never are, though they
+    // share a marketplace name.
     if (previous !== undefined && (previous.marketplace !== next.marketplace || previous.kind !== 'marketplace' || next.kind !== 'marketplace')) {
       findings.push({
         severity: 'soft',
         code: 'plugin-shadowed',
-        message: `${next.layer} brings ${next.plugin}@${next.marketplace}, which replaces ${previous.plugin}@${previous.marketplace} from ${previous.layer} (same plugin name)${previous.kind === 'generated' ? `, so ${previous.layer}'s own skills, agents, commands, hooks and MCP servers are not installed` : ''}`,
+        message: `${next.layer} brings ${next.plugin}@${next.marketplace}, which replaces ${previous.plugin}@${previous.marketplace} from ${previous.layer} (same plugin name)`,
         layer: next.layer,
         path: next.plugin,
       });
@@ -176,22 +166,9 @@ export async function planPlugins(
     for (const ref of layer.plugins) {
       add({ plugin: ref.plugin, marketplace: ref.marketplace, layer: layer.name, kind: 'marketplace', ref });
     }
-    const { embedded, generated } = await layerPlugins(layer);
-    for (const built of embedded) {
-      add({ plugin: built.name, marketplace: GENERATED_MARKETPLACE, layer: layer.name, kind: 'embedded', built });
+    for (const built of await layerPlugins(layer)) {
+      add({ plugin: built.name, marketplace: EMBEDDED_MARKETPLACE, layer: layer.name, kind: 'embedded', built });
     }
-    if (generated === undefined) continue;
-    if (embedded.some((e) => e.name === generated.name)) {
-      findings.push({
-        severity: 'hard',
-        code: 'embedded-plugin-name-taken',
-        message: `${layer.name}: plugins/${generated.name} has the name of the plugin generated from this folder's own skills, agents, commands, hooks or .mcp.json; rename it or move that content into it`,
-        layer: layer.name,
-        path: generated.name,
-      });
-      continue;
-    }
-    add({ plugin: generated.name, marketplace: GENERATED_MARKETPLACE, layer: layer.name, kind: 'generated', built: generated });
   }
   return { plan: [...byName.values()], findings };
 }
@@ -199,7 +176,7 @@ export async function planPlugins(
 async function contributePlugins(
   ctx: ContributorContext,
   resolver: MarketplaceResolver,
-  layerPlugins: (layer: LoadedLayer) => Promise<LayerPlugins>,
+  layerPlugins: (layer: LoadedLayer) => Promise<readonly ProjectedPlugin[]>,
   git: GitRunner = defaultGit,
 ): Promise<ContributorResult> {
   const { host } = ctx;

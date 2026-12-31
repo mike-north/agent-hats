@@ -10,12 +10,10 @@
  */
 import { access, lstat, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, posix, sep } from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import type { Finding, HostId, LoadedLayer, ResolvedProfile, RuleFile } from '../types.ts';
 import { HOST_FILES, HOST_ROOT_DIR } from '../types.ts';
 import { HatsError } from './errors.ts';
-
-const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
+import { parseFrontmatter, splitFrontmatter } from './frontmatter.ts';
 
 /** Reads every `.md` file under `<layer dir>/rules/`, sorted by path. Other files are ignored, as Claude Code does. */
 export async function loadRules(layerDir: string, where: string): Promise<RuleFile[]> {
@@ -63,34 +61,12 @@ async function relativeImports(body: string, rulesDir: string, dir: string): Pro
   return [...new Set(found)];
 }
 
-/**
- * Parses frontmatter as Claude Code does: when strict YAML fails, plain top-level values such as
- * `paths: **\/*.ts` or `description: Style: be strict` are quoted and tried again.
- * Which values count was matched to Claude Code 2.1.358 by running it: anything it would load unscoped
- * must still fail here.
- */
-function parseFrontmatter(text: string): unknown {
-  try {
-    return parseYaml(text);
-  } catch (error) {
-    const quoted = text.replace(/^([A-Za-z_-]+):[ \t]+(.+?)[ \t]*$/gm, (line, key: string, value: string) =>
-      /^(".*"|'.*')$/.test(value) || !/[{}[\]*&#!|>%@`]|: /.test(value) ? line : `${key}: ${JSON.stringify(value)}`,
-    );
-    try {
-      return parseYaml(quoted);
-    } catch {
-      throw error;
-    }
-  }
-}
-
 function parseRule(content: string, where: string): Pick<RuleFile, 'body' | 'scope'> {
-  const match = FRONTMATTER.exec(content);
-  if (!match) return { body: content.trim() };
-  const body = content.slice(match[0].length).trim();
+  const { front, body } = splitFrontmatter(content);
+  if (front === undefined) return { body };
   let data: unknown;
   try {
-    data = parseFrontmatter(match[1] ?? '');
+    data = parseFrontmatter(front);
   } catch (error) {
     // Claude Code would load the rule with no scope at all; say so at build time instead.
     const reason = (error as Error).message.split('\n')[0];

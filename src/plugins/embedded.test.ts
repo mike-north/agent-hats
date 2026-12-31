@@ -45,7 +45,7 @@ const content = (result: ContributorResult, path: string): string | undefined =>
 const codes = (result: ContributorResult): string[] => (result.findings ?? []).map((f) => `${f.severity} ${f.code}`);
 
 describe('plugins embedded in a hat', () => {
-  it('sit next to the hat\'s own content and plugins from several marketplaces, each under its own name', async () => {
+  it('sit next to plugins from several marketplaces, each under its own name', async () => {
     const market = (name: string) => ({
       [`${name}/.claude-plugin/marketplace.json`]: JSON.stringify({ name, plugins: [{ name: `${name}-tool`, source: `./${name}-tool` }] }),
       [`${name}/${name}-tool/.claude-plugin/plugin.json`]: manifest(`${name}-tool`),
@@ -70,22 +70,20 @@ describe('plugins embedded in a hat', () => {
       `${base}/two/two-tool`,
       `${base}/agent-hats/alpha`,
       `${base}/agent-hats/beta`,
-      `${base}/agent-hats/kit`,
     ]);
     expect(JSON.parse(content(claude, `${base}/agent-hats/alpha/.claude-plugin/plugin.json`)!)).toEqual({ name: 'alpha', version: '1.2.3' });
-    // The generated plugin doesn't swallow the embedded ones.
-    expect(claude.changes?.filter((c) => c.path.startsWith(`${base}/agent-hats/kit/plugins`))).toEqual([]);
-    // Authored source gets the same treatment as the hat's own content.
+    // The hat's own skill is src/content/'s business.
+    expect(claude.changes?.filter((c) => c.path.includes('/own/'))).toEqual([]);
     expect(JSON.parse(content(claude, `${base}/agent-hats/beta/hooks/hooks.json`)!)).toMatchObject({ hooks: { PostToolUse: [{ matcher: 'Write' }] } });
 
     const codex = await contribute('codex', layers, markets);
     expect(codes(codex)).toEqual([]);
     expect(Object.keys((codex.settings as { plugins: object }).plugins)).toEqual([
-      'one-tool@one', 'two-tool@two', 'alpha@agent-hats', 'beta@agent-hats', 'kit@agent-hats',
+      'one-tool@one', 'two-tool@two', 'alpha@agent-hats', 'beta@agent-hats',
     ]);
     expect(content(codex, '.codex/plugins/cache/agent-hats/alpha/1.2.3/skills/a/SKILL.md')).not.toContain('disable-model-invocation');
     const lock = JSON.parse(content(codex, '.codex/agent-hats/plugins.lock.json')!);
-    expect(lock.plugins.map((p: { kind: string }) => p.kind)).toEqual(['marketplace', 'marketplace', 'embedded', 'embedded', 'generated']);
+    expect(lock.plugins.map((p: { kind: string }) => p.kind)).toEqual(['marketplace', 'marketplace', 'embedded', 'embedded']);
   });
 
   it('lets the nearest hat win a plugin name and says so', async () => {
@@ -96,11 +94,6 @@ describe('plugins embedded in a hat', () => {
     const result = await contribute('claude-code', [await hat('a'), await hat('b')]);
     expect(result.findings).toEqual([expect.objectContaining({ severity: 'soft', code: 'plugin-shadowed', layer: 'b' })]);
     expect(content(result, '.claude/agent-hats/plugins/agent-hats/x/.claude-plugin/plugin.json')).toContain('2.0.0');
-  });
-
-  it('refuses a plugin that would hide the hat\'s own content', async () => {
-    await put({ 'hats/a/skills/s/SKILL.md': skill('s'), 'hats/a/plugins/a/.claude-plugin/plugin.json': manifest('a') });
-    expect(codes(await contribute('claude-code', [await hat('a')]))).toEqual(['hard embedded-plugin-name-taken']);
   });
 
   it('refuses a missing manifest, a different name, and a link out of the hat', async () => {
@@ -139,21 +132,16 @@ describe('content an embedded plugin would lose', () => {
     await put({ 'hats/a/plugins/x/hooks/hooks.json': content(first, '.claude/agent-hats/plugins/agent-hats/x/hooks/hooks.json')! });
     expect(codes(await contribute('claude-code', [await hat('a')]))).toEqual(['soft embedded-plugin-node-modules-skipped']);
   });
-
-  it('says so when a later hat\'s plugin takes the place of a hat\'s own content', async () => {
-    await put({ 'hats/a/skills/s/SKILL.md': skill('s'), 'hats/b/plugins/a/.claude-plugin/plugin.json': manifest('a') });
-    const result = await contribute('claude-code', [await hat('a'), await hat('b')]);
-    expect(result.findings?.[0]).toMatchObject({ severity: 'soft', code: 'plugin-shadowed', message: expect.stringContaining("a's own skills") });
-  });
 });
 
-describe('subagents on Codex', () => {
+describe('a plugin\'s subagents on Codex', () => {
   it('are reported unless the hats declare them in Codex settings', async () => {
-    await put({ 'hats/a/agents/reviewer.md': skill('reviewer') });
-    const report = expect.objectContaining({ severity: 'soft', code: 'codex-agents-not-loaded', path: 'a@agent-hats' });
+    const plugin = { 'hats/a/plugins/x/.claude-plugin/plugin.json': manifest('x'), 'hats/b/plugins/x/.claude-plugin/plugin.json': manifest('x') };
+    await put({ ...plugin, 'hats/a/plugins/x/agents/reviewer.md': skill('reviewer') });
+    const report = expect.objectContaining({ severity: 'soft', code: 'codex-agents-not-loaded', path: 'x@agent-hats' });
     expect((await contribute('codex', [await hat('a')])).findings).toEqual([report]);
     expect((await contribute('claude-code', [await hat('a')])).findings).toEqual([]);
-    await put({ 'hats/b/agents/deep/file.md': skill('"other"') });
+    await put({ 'hats/b/plugins/x/agents/deep/file.md': skill('"other"') });
     expect((await contribute('codex', [await hat('b')])).findings?.[0]?.message).toContain('folder: other.');
     const declared = await hat('a', { settings: { codex: { agents: { reviewer: { description: 'Reviews.' } } } } });
     expect((await contribute('codex', [declared])).findings).toEqual([]);

@@ -16,8 +16,8 @@ hats/<name>/instructions.md    optional fragment; also instructions.claude-code.
 hats/<name>/settings.claude-code.json, settings.codex.toml
 hats/<name>/permissions.claude-code.json, rules.codex.rules
 hats/<name>/rules/**/*.md      rules files in Claude Code's format, optionally scoped with `paths`
-hats/<name>/skills/, agents/, commands/, hooks/claude.yaml, .mcp.json
-                               the hat's own content, installed as one plugin named after the hat
+hats/<name>/skills/, agents/, commands/, hooks/claude.yaml or hooks/hooks.json, scripts/, .mcp.json
+                               the hat's own content, loaded like your user-level configuration
 hats/<name>/plugins/<plugin>/  whole plugins that are part of the hat, each under its own name
 profiles/<name>/profile.ts     defineProfile({ hats: ['baseline', ...], modelBand: [...], ...top layer })
 ```
@@ -38,17 +38,34 @@ export default defineProfile({
 
 ## What a hat can contain
 
+A hat looks like a user-level configuration folder: its skills, rules, subagents, commands, hooks,
+MCP servers and settings sit in its root, and a session treats them as it treats the ones in
+`~/.claude` or `~/.codex`. A skill called `review` is `/review`. It can bring whole plugins as well.
+
 | Ingredient | Where | Claude Code | Codex |
 | --- | --- | --- | --- |
-| Skills | `skills/` | yes, as `<hat>:<skill>` | yes |
+| Skills | `skills/` | yes | yes |
 | Rules files | `rules/**/*.md` | yes; a rule with `paths` loads when a matching file is used | as text in AGENTS.md, always loaded, with any scope in words |
-| Subagents | `agents/*.md` | yes, as `<hat>:<agent>` | no; declare `[agents.<name>]` in `settings.codex.toml` |
-| MCP servers | `.mcp.json` | yes | yes |
+| Subagents | `agents/*.md` | yes | yes, with name, description and instructions; other fields such as `tools` and `model` are dropped with a soft finding |
+| Commands | `commands/` | yes | no; Codex has none (soft finding) |
+| Hooks | `hooks/claude.yaml` or `hooks/hooks.json` | yes | yes, once trusted; a hook type Codex doesn't have is dropped with a soft finding |
+| MCP servers | `.mcp.json` | yes, with `hats run` | yes; `${VAR}` works only as a whole `env` value of the same name or a whole header |
 | Settings | `settings.claude-code.json`, `settings.codex.toml` | yes | yes |
 | Embedded plugins | `plugins/<plugin>/` | yes | yes |
 | Marketplace plugins | `plugins: ['<plugin>@<marketplace>']` | yes | yes |
 
-A profile folder can hold all of these too. An embedded plugin needs a manifest
+A profile folder can hold all of these too.
+
+Against the project you work in, a hat's content has the precedence yours would. In Claude Code a
+hat's skill beats a project skill of the same name, and a project's subagent or MCP server beats the
+hat's.
+
+Hooks, MCP servers, skills, subagents and commands can point at the hat's own `hooks/` and `scripts/`
+with `${HAT_ROOT}`, for example `sh "${HAT_ROOT}/scripts/check.sh"`. `${CLAUDE_PLUGIN_ROOT}` works
+only inside a plugin. A table for the same subagent or server in `settings.codex.toml`
+(`[agents.<name>]`, `[mcp_servers.<name>]`) replaces the translated one on Codex.
+
+An embedded plugin needs a manifest
 (`.claude-plugin/plugin.json` or `.codex-plugin/plugin.json`) whose `name` is its folder's name.
 Marketplaces are listed once for the repo, as many as you like:
 
@@ -79,8 +96,8 @@ are refused.
 node src/cli.ts build [profile ...] --repo <hats repo> [--out <dir>] [--catalog <file>] [--dry-run] [--json]
 ```
 
-Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/}`,
-`out/<profile>/.codex/{AGENTS.md,config.toml,rules/agent-hats.rules}` and `out/<profile>/build.json`.
+Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/,skills/,agents/,commands/}`,
+`out/<profile>/.codex/{AGENTS.md,config.toml,rules/agent-hats.rules,skills/,agents/}` and `out/<profile>/build.json`.
 
 ## Run
 
@@ -118,6 +135,9 @@ blocking Bash for the reviewer subagent.
 - Rules files: every layer's, side by side, in folders numbered by wearing order
   (`rules/agent-hats/02-<hat>/`). None replaces another. The numbers only keep layers apart: Claude
   Code loads the folders in no set order, so don't rely on a later rule beating an earlier one.
+- Skills, subagents, commands and MCP servers: a union; when two layers bring the same name, the later
+  layer's is used as a whole and a soft `hat-content-replaced` finding says so, unless the profile's own
+  folder settled it.
 - Plugins: a union; when two layers bring the same plugin name, the later layer's wins and a soft
   `plugin-shadowed` finding says so.
 - Settings: each host's own format. Objects deep merge, arrays concatenate (hooks from every hat all

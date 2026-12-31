@@ -20,7 +20,7 @@ A hat or profile adds `subagents.json` to its folder:
 }
 ```
 
-- Keys are agent types as the host reports them in `agent_type` (Claude plugin agents look like
+- Keys are agent types as the host reports them in `agent_type` (a hat's own `agents/reviewer.md` is `reviewer`; Claude plugin agents look like
   `my-plugin:reviewer`). An empty entry means "allowed, no limits".
 - Tool names are each host's own. `*` is a wildcard (`mcp__github__*`, or `*` for everything). In
   Codex, `Edit`/`Write` also cover `apply_patch` and `Agent` covers `spawn_agent`, like Codex matchers.

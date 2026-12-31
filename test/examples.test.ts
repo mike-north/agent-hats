@@ -19,8 +19,11 @@ describe('example profiles', () => {
       expect(r.failed, JSON.stringify(r.build.findings)).toBe(false);
       expect(r.build.hosts['claude-code'].status).toBe('built');
       expect(r.build.hosts.codex.status).toBe('built');
-      // The only expected note: Codex runs the guard only once its hooks are trusted (decision 6).
-      expect(r.build.findings.map((f) => f.code)).toEqual(['subagent-guard-needs-codex-trust']);
+      // Codex runs the guard only once its hooks are trusted (decision 6), and has no `tools` for a subagent.
+      expect(r.build.findings.map((f) => f.code)).toEqual([
+        'subagent-guard-needs-codex-trust',
+        ...(r.profile === 'code-reviewer' ? ['codex-agent-fields-dropped'] : []),
+      ]);
       expect(Object.keys(r.build.inputs.marketplaces)).toEqual(['hats-examples']);
     }
 
@@ -31,9 +34,10 @@ describe('example profiles', () => {
 
     const reviewer = await readFile(join(out, 'code-reviewer', '.codex', 'config.toml'), 'utf8');
     expect(reviewer).toContain('[plugins."review-kit@hats-examples"]');
-    expect(reviewer).toContain('[agents.reviewer]');
+    expect(await readFile(join(out, 'code-reviewer', '.codex', 'agents', 'reviewer.toml'), 'utf8')).toContain('developer_instructions');
+    expect(await readFile(join(out, 'pm', '.codex', 'skills', 'write-spec', 'SKILL.md'), 'utf8')).toBe(await readFile(join(out, 'pm', '.claude', 'skills', 'write-spec', 'SKILL.md'), 'utf8'));
     const rules = JSON.parse(await readFile(join(out, 'code-reviewer', '.claude', 'agent-hats', 'subagent-guard.rules.json'), 'utf8'));
-    expect(JSON.stringify(rules)).toContain('code-review:reviewer');
+    expect(Object.keys(rules.types)).toContain('reviewer');
     // The code-review hat's rules file: native in Claude Code, part of AGENTS.md in Codex.
     const severity = 'Label every review finding as fixed-in-PR';
     const ruleFile = results.find((r) => r.profile === 'code-reviewer')!.changes.find((c) => c.path.endsWith('-code-review/severity.md'));
@@ -45,7 +49,6 @@ describe('example profiles', () => {
       '.claude/agent-hats/plugins/hats-examples/bug-handoff',
       '.claude/agent-hats/plugins/hats-examples/review-kit',
       '.claude/agent-hats/plugins/agent-hats/pr-summary',
-      '.claude/agent-hats/plugins/agent-hats/code-review',
     ]);
   });
 });
