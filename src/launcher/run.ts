@@ -19,6 +19,7 @@ import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { claudeGlobalConfigPath, readClaudeJson, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
 import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-changes.ts';
 import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
+import { ACCOUNT_ENV, accountOutDir, accountStateDir, OVERRIDING_AUTH_ENV, remoteControlBlockers, signedInEmail } from './accounts.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
   type BookkeepingPolicy,
@@ -74,6 +75,13 @@ export interface RunOptions {
   env?: Env;
   /** Login strategy name; default from AGENT_HATS_LOGIN_CLAUDE / _CODEX, then per-root. */
   login?: string;
+  /**
+   * Claude only: account name, already chosen (accounts.ts). It gets its own root and login, for
+   * profiles that need Remote Control.
+   */
+  account?: string;
+  /** Refuse to launch when the account can't be used, instead of saying so and going on without it. */
+  accountRequired?: boolean;
   /** 'none' links nothing from the real home (isolated / blind-subject launches). */
   bookkeeping?: BookkeepingPolicy;
   /** Trust sync in at launch and write-back at exit (default true). */
@@ -192,13 +200,39 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const now = options.now ?? (() => new Date());
   if (options.codexBypassHookTrust && options.host !== 'codex') throw new Error('--codex-bypass-hook-trust applies to --host codex only.');
+  if (options.account !== undefined && options.host !== 'claude-code') throw new Error('--account applies to --host claude only.');
 
   const repoDir = resolve(options.repoDir);
-  const outDir = resolveOutDir({ out: options.out, repoDir, env });
-  const buildJson = await freshBuild({ ...options, repoDir }, outDir, log);
-  const status = buildJson?.hosts?.[options.host];
-  if (!buildJson || !status || status.status !== 'built') {
-    throw new MissingBuildError(missingBuildMessage(options.profile, options.host, buildJson, outDir));
+  const baseOutDir = resolveOutDir({ out: options.out, repoDir, env });
+  const builtIn = async (dir: string) => {
+    const json = await freshBuild({ ...options, repoDir }, dir, log);
+    const hostStatus = json?.hosts?.[options.host];
+    if (!json || !hostStatus || hostStatus.status !== 'built') {
+      throw new MissingBuildError(missingBuildMessage(options.profile, options.host, json, dir));
+    }
+    return { buildJson: json, status: hostStatus };
+  };
+  // The plain build says whether the profile needs Remote Control, which decides if an account applies.
+  let outDir = baseOutDir;
+  let { buildJson, status } = await builtIn(outDir);
+  const remoteControl = options.host === 'claude-code' ? buildJson.remoteControl : undefined;
+  const account = remoteControl ? options.account : undefined;
+  const accountNotes: string[] = [];
+  if (options.account !== undefined && account === undefined) {
+    const why = `"${options.profile}" doesn't need Remote Control, so it has one sign-in of its own`;
+    if (options.accountRequired) {
+      throw new Error(
+        `Can't use account ${options.account}: ${why}. To choose accounts for it, set remoteControl: true in one of its hats or in the profile. You then sign in once for each profile, account and machine.`,
+      );
+    }
+    accountNotes.push(`${why}; the default account ${options.account} isn't used`);
+  }
+  if (account !== undefined) {
+    outDir = accountOutDir(baseOutDir, account);
+    if (options.rebuild === 'never' && !(await readBuildJson(join(outDir, options.profile)))) {
+      throw new MissingBuildError(`Profile "${options.profile}" has no build for account ${account} yet. Launch it once without --no-rebuild.`);
+    }
+    ({ buildJson, status } = await builtIn(outDir));
   }
 
   const profileOut = join(outDir, options.profile);
@@ -212,10 +246,11 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const syncTrust = options.syncTrust ?? policy === 'link';
 
   const strategy = pickLoginStrategy(options.host, options.login ?? env[LOGIN_ENV[options.host]]);
-  const login = strategy.plan({ host: options.host, profile: options.profile, real, stateDir: state, platform: options.platform ?? process.platform });
+  if (account !== undefined && strategy.name !== 'per-root') throw new Error(`--account needs the per-root login strategy, not ${strategy.name}: each account keeps its own sign-in.`);
+  const login = strategy.plan({ host: options.host, profile: options.profile, real, stateDir: accountStateDir(state, account), platform: options.platform ?? process.platform });
   const links = [...login.links, ...(policy === 'link' ? bookkeepingLinks(options.host, real) : [])];
   const linkOutcomes = await ensureLinks(root, links, 'launch');
-  const notes = [...login.notes, ...describeLinkOutcomes(linkOutcomes)];
+  const notes = [...accountNotes, ...login.notes, ...describeLinkOutcomes(linkOutcomes)];
   const cwd = resolve(options.cwd ?? process.cwd());
   let historyArgs: string[] = [];
   if (options.host === 'claude-code') {
@@ -241,11 +276,27 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     }
   }
 
+  if (remoteControl) {
+    const email = signedInEmail(await readClaudeJson(join(root, '.claude.json')).catch(() => undefined));
+    if (account !== undefined) notes.push(`${options.profile} on account ${account} (${email ?? 'no sign-in recorded yet'})`);
+    if (!email) notes.push(`${options.profile} needs Remote Control (set by ${remoteControl.join(', ')}), which takes a /login sign-in for each profile, account and machine. This one has none yet: sign in once and it stays.`);
+  }
+
   const id = randomUUID();
   const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, historyArgs);
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
+  if (remoteControl) {
+    const dropped = OVERRIDING_AUTH_ENV.filter((key) => childEnv[key]);
+    for (const key of OVERRIDING_AUTH_ENV) delete childEnv[key];
+    if (dropped.length) notes.push(`left ${dropped.join(', ')} out of the session: Remote Control needs the /login sign-in, and ${dropped.length > 1 ? 'they' : 'it'} would replace it`);
+    if (account !== undefined) childEnv[ACCOUNT_ENV] = account;
+  }
   Object.assign(childEnv, status.launch.env ?? {}, bookkeepingEnv(options.host, real, policy));
+  if (remoteControl) {
+    const blocking = remoteControlBlockers(childEnv, await readClaudeJson(join(root, 'settings.json')).catch(() => undefined));
+    if (blocking.length) notes.push(`Remote Control won't be available in this session while ${blocking.join(', ')} is set`);
+  }
   childEnv[HOST_ROOT_ENV[options.host]] = root;
   childEnv[PROFILE_ENV] = options.profile;
   childEnv[HOST_ENV] = options.host;
@@ -260,7 +311,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     host: options.host,
     cwd,
     repoDir,
-    outDir,
+    outDir: baseOutDir,
+    ...(account !== undefined ? { account } : {}),
     startedAt: now().toISOString(),
     ...(hostSessionId ? { hostSessionId } : {}),
     hostSessionIdSource: source,

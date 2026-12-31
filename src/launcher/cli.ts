@@ -6,6 +6,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { chooseAccount } from './accounts.ts';
 import { HOST_LABEL, hostFromCli } from './hosts.ts';
 import { LOGIN_STRATEGIES } from './login.ts';
 import { resolveRealHomes, stateDir } from './paths.ts';
@@ -25,6 +26,11 @@ Run options:
   --cwd <dir>               Folder to run the session in (default: current folder)
   --login <strategy>        ${LOGIN_STRATEGIES.join(' | ')} (default: per-root;
                             env AGENT_HATS_LOGIN_CLAUDE / AGENT_HATS_LOGIN_CODEX)
+  --account <name>          Claude account to sign in with, listed in
+                            ~/.config/agent-hats/accounts.json. Only for profiles that need
+                            Remote Control (remoteControl: true); you sign in once for each
+                            profile, account and machine (default: AGENT_HATS_ACCOUNT, then
+                            the defaults in that file, then the profile's own login)
   --isolated                Link nothing from your real home and sync no trust
   --no-watch                Sync trust at launch and exit only, not while the session runs
   --no-rebuild              Use build.json as it is, even when the hats changed
@@ -34,7 +40,7 @@ Run options:
   --codex-bypass-hook-trust Pass --dangerously-bypass-hook-trust to Codex (opt-in, this launch only)
 
 Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
-newest session recorded for the current folder.
+newest session recorded for the current folder. It keeps the session's account; --account changes it.
 `;
 
 const RUN_OPTIONS = {
@@ -44,6 +50,7 @@ const RUN_OPTIONS = {
   catalog: { type: 'string' },
   cwd: { type: 'string' },
   login: { type: 'string' },
+  account: { type: 'string' },
   isolated: { type: 'boolean', default: false },
   'no-rebuild': { type: 'boolean', default: false },
   'no-watch': { type: 'boolean', default: false },
@@ -86,11 +93,16 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (command === 'run') {
       const [profile] = positionals;
       if (!profile) throw new Error('hats run needs a profile name.');
+      const host = hostFromCli(values.host);
+      // Codex has no accounts here: a default is ignored, and runProfile refuses an explicit one.
+      const account = host === 'claude-code' ? await chooseAccount({ requested: values.account, profile, env }) : values.account;
       return await runProfile({
         ...seams,
         ...common,
         profile,
-        host: hostFromCli(values.host),
+        host,
+        account,
+        accountRequired: values.account !== undefined,
         repoDir: resolve(values.repo ?? '.'),
         cwd: values.cwd ? resolve(values.cwd) : seams.cwd,
       });
@@ -101,7 +113,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     const records = await listSessions(state);
     if (values.list) {
       for (const r of records.slice(0, 30)) {
-        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}\n`);
+        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}${r.account ? ` (${r.account})` : ''}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}\n`);
       }
       return 0;
     }
@@ -110,9 +122,17 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (values.host && hostFromCli(values.host) !== record.host) throw new Error(`Session ${record.id} ran on ${HOST_LABEL[record.host]}.`);
     if (record.hostSessionIdSource === 'ambiguous') log(`hats: the ${HOST_LABEL[record.host]} session id for ${record.id} was a best guess; check it's the right conversation.`);
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
+    let account = record.account;
+    if (values.account !== undefined && values.account !== record.account) {
+      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, profile: record.profile, env }) : values.account;
+      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the profile's own login"}; resuming on ${account} sends the whole conversation to that account.`);
+    }
     return await runProfile({
       ...seams,
       ...common,
+      account,
+      // Never move a session to another sign-in without being asked.
+      accountRequired: account !== undefined,
       out: values.out ?? record.outDir,
       profile: record.profile,
       host: record.host,

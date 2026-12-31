@@ -1,9 +1,9 @@
 # Launcher and sync (crawl steps 6 and 7)
 
 ```
-hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--isolated]
+hats run <profile> --host claude|codex [--account name] [--login per-root|link-real|shared-store] [--isolated]
          [--no-rebuild] [--offline] [--allow-history-cleanup] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
-hats resume [session] [-- host args]      hats resume --list
+hats resume [session] [--account name] [-- host args]      hats resume --list
 ```
 
 `src/cli.ts` dispatches `run` and `resume` here (`hats run ...`); `node src/launcher/cli.ts run ...`
@@ -77,6 +77,38 @@ Login is per host and swappable (`--login`, or `AGENT_HATS_LOGIN_CLAUDE` / `AGEN
 | `per-root` (default) | Login files kept in `$XDG_STATE_HOME/agent-hats/login/<profile>/claude-code/` (`.credentials.json`, `.claude.json`) and linked in; Keychain entry keyed to the root's stable path. Sign in once per profile. | `auth.json` kept in `.../login/<profile>/codex/` and linked in. With the keyring store, an entry per CODEX_HOME if Codex keys it that way. Sign in once per profile. |
 | `link-real` | Links the real `.credentials.json`. Only shares a login that is a file (Linux, Windows, or macOS after a Keychain write failure). | Links the real `auth.json`. Works with `cli_auth_credentials_store = "file"`. Tested on 0.179. |
 | `shared-store` | Not offered: Claude keys its Keychain entry per config folder. | Links nothing; for a keyring entry every CODEX_HOME shares. |
+
+### Remote Control and Claude accounts
+
+`remoteControl: true` on a hat or a profile's own layer says its Claude sessions need Remote
+Control. The build lists the layers that asked in `build.json` (`remoteControl`). For those profiles:
+
+- **Sign-ins.** Remote Control needs a claude.ai `/login` sign-in; API keys and `claude setup-token`
+  tokens don't work. Claude keeps one sign-in per config folder, so there is one for each profile,
+  account and machine. The launcher says so whenever it finds none recorded.
+- **Shell credentials.** Variables Claude puts ahead of `/login` (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, the Bedrock, Vertex and Foundry switches,
+  `ANTHROPIC_PROFILE`, `ANTHROPIC_FEDERATION_RULE_ID`) are left out of the session, and named.
+- **Other settings that turn Remote Control off** are named, not changed: a custom
+  `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+  `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, and any of these or `apiKeyHelper` in the hats' own settings.
+- **`--account name`** picks the account: first the flag, then `AGENT_HATS_ACCOUNT`, then
+  `profiles.<name>` and `default` in `$XDG_CONFIG_HOME/agent-hats/accounts.json`. With none of them,
+  the profile's own sign-in is used. The file lists every name, so a typo is refused.
+- **Where it lives.** An account gets its own root, `<out>/.accounts/<account>/<profile>/`, and its
+  own login files, `$XDG_STATE_HOME/agent-hats/accounts/<account>/login/<profile>/claude-code/`.
+  Transcripts stay shared, so `hats resume` works across accounts.
+- **Resume** stays on the account the session ran on, whatever the defaults say now. `--account`
+  moves it, after a warning that the whole conversation goes to that account.
+
+A name is only a label: the launcher can't tell whether you signed in to the account you meant, so
+it prints the email Claude recorded. It needs the `per-root` strategy. On a Mac, Claude keeps each
+folder's sign-in in the Keychain, keyed to the folder's path; that is from Claude's docs, not
+tested here.
+
+Profiles without the option keep one sign-in each. `--account` refuses them, a default account is
+ignored with a note, and shell credentials are left alone. Codex has no accounts here: `--account`
+is refused and defaults are ignored. `hats blind` ignores the option.
 
 ### Picking a Codex login strategy: the throwaway CODEX_HOME test
 

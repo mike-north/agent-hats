@@ -1,0 +1,199 @@
+/** Accounts: the names file, which account a launch gets, and that each pair keeps its own login. */
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
+import { accountsFile, chooseAccount, readAccounts } from './accounts.ts';
+import { launcherMain } from './cli.ts';
+import type { SpawnHost } from './run.ts';
+import { listSessions } from './state.ts';
+
+async function home(config?: unknown): Promise<Record<string, string>> {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'hats-accounts-')));
+  const env = { HOME: dir, PATH: process.env.PATH ?? '' };
+  if (config !== undefined) {
+    await mkdir(join(dir, '.config', 'agent-hats'), { recursive: true });
+    await writeFile(accountsFile(env), typeof config === 'string' ? config : JSON.stringify(config));
+  }
+  return env;
+}
+
+const CONFIG = { accounts: ['work', 'personal', 'client'], default: 'personal', profiles: { pm: 'work' } };
+
+describe('accounts.json', () => {
+  it('sits in XDG_CONFIG_HOME, and no file means no accounts', async () => {
+    expect(accountsFile({ HOME: '/h', XDG_CONFIG_HOME: '/x' })).toBe('/x/agent-hats/accounts.json');
+    expect(accountsFile({ HOME: '/h' })).toBe('/h/.config/agent-hats/accounts.json');
+    expect(await chooseAccount({ profile: 'pm', env: await home() })).toBeUndefined();
+  });
+
+  it.each([
+    ['{', "isn't valid JSON"],
+    [[], 'expected an object'],
+    [{}, '"accounts" must be a list'],
+    [{ accounts: ['../work'] }, "isn't an account name"],
+    [{ accounts: ['Work'] }, "isn't an account name"],
+    [{ accounts: ['work'], default: 'home' }, '"default" names "home"'],
+    [{ accounts: ['work'], profiles: { pm: 'home' } }, '"profiles.pm" names "home"'],
+    [{ accounts: ['work'], profile: {} }, 'unknown key "profile"'],
+  ])('refuses %j', async (config, message) => {
+    await expect(readAccounts(accountsFile(await home(config)))).rejects.toThrow(message);
+  });
+});
+
+describe('chooseAccount', () => {
+  it('takes --account, then AGENT_HATS_ACCOUNT, then the profile default, then the overall default', async () => {
+    const env = await home(CONFIG);
+    const inShell = { ...env, AGENT_HATS_ACCOUNT: 'client' };
+    expect(await chooseAccount({ requested: 'personal', profile: 'pm', env: inShell })).toBe('personal');
+    expect(await chooseAccount({ profile: 'pm', env: inShell })).toBe('client');
+    expect(await chooseAccount({ profile: 'pm', env })).toBe('work');
+    expect(await chooseAccount({ profile: 'reviewer', env })).toBe('personal');
+    expect(await chooseAccount({ profile: 'constructor', env })).toBe('personal');
+  });
+
+  it('refuses a name the file does not list', async () => {
+    const env = await home(CONFIG);
+    await expect(chooseAccount({ requested: 'wrok', profile: 'pm', env })).rejects.toThrow(/Unknown account "wrok"\. .*work, personal, client/);
+    await expect(chooseAccount({ profile: 'pm', env: { ...env, AGENT_HATS_ACCOUNT: 'x' } })).rejects.toThrow('(from AGENT_HATS_ACCOUNT)');
+  });
+});
+
+/** Turns the option on in the code-reviewer profile's own layer. */
+async function needRemoteControl(repo: string): Promise<void> {
+  const file = join(repo, 'profiles', 'code-reviewer', 'profile.json');
+  await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: true }));
+}
+
+describe('hats run --account', () => {
+  async function world(config: unknown = { accounts: ['work', 'personal'] }, remoteControl = true) {
+    const env = await home(config);
+    const work = join(env.HOME as string, 'app');
+    await mkdir(work, { recursive: true });
+    const repo = await copyFixtureRepo();
+    if (remoteControl) await needRemoteControl(repo);
+    const out = join(env.HOME as string, 'out');
+    const logs: string[] = [];
+    const seen: { root: string; env: Record<string, string>; args: readonly string[]; credentials: string | undefined }[] = [];
+    /** Plays Claude: notes what it was given, then signs in as `email`. */
+    const claude = (email: string): SpawnHost => async (_c, args, { env: child }) => {
+      const root = (child.CLAUDE_CONFIG_DIR ?? child.CODEX_HOME) as string;
+      seen.push({ root, env: child, args, credentials: await readFile(join(root, '.credentials.json'), 'utf8').catch(() => undefined) });
+      await writeFile(join(root, '.credentials.json'), email);
+      await writeFile(join(root, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: email } }));
+      return 0;
+    };
+    const hats = (argv: string[], email = 'x@example.com', extra: Record<string, string> = {}) => {
+      logs.length = 0;
+      const dirs = argv[0] === 'run' ? ['--repo', repo, '--out', out] : [];
+      return launcherMain([...argv, ...dirs, '--catalog', FIXTURE_CATALOG], { env: { ...env, ...extra }, cwd: work, contributors: [], spawnHost: claude(email), log: (l) => logs.push(l) });
+    };
+    return { env, repo, out, logs, seen, hats, state: join(env.HOME as string, '.local', 'state', 'agent-hats') };
+  }
+
+  const RUN = ['run', 'code-reviewer', '--host', 'claude'];
+
+  it('keeps a root and a login per profile and account, next to the plain login', async () => {
+    const w = await world();
+    expect(await w.hats([...RUN, '--account', 'work'], 'me@work.example')).toBe(0);
+    expect(w.logs.join('\n')).toContain('code-reviewer on account work (no sign-in recorded yet');
+    expect(await w.hats([...RUN, '--account', 'personal'], 'me@home.example')).toBe(0);
+    expect(await w.hats(RUN, 'plain@example.com')).toBe(0);
+    expect(new Set(w.seen.map((s) => s.root)).size).toBe(3);
+    expect(w.seen.map((s) => s.credentials)).toEqual([undefined, undefined, undefined]);
+
+    await w.hats([...RUN, '--account', 'work'], 'me@work.example');
+    expect(w.logs.join('\n')).toContain('code-reviewer on account work (me@work.example)');
+    expect(w.seen[3]?.root).toBe(w.seen[0]?.root);
+    expect(w.seen[3]?.credentials).toBe('me@work.example');
+    await w.hats(RUN);
+    expect(w.seen[4]?.credentials).toBe('plain@example.com');
+    expect(w.seen[4]?.env.AGENT_HATS_ACCOUNT).toBeUndefined();
+  });
+
+  it('leaves out shell credentials that would replace the sign-in, without printing them', async () => {
+    const w = await world();
+    const shell = { ANTHROPIC_API_KEY: 'hunter2', CLAUDE_CODE_OAUTH_TOKEN: 'hunter3', ANTHROPIC_MODEL: 'm' };
+    await w.hats([...RUN, '--account', 'work'], 'a@b.example', shell);
+    expect(w.seen[0]?.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(w.seen[0]?.env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(w.seen[0]?.env).toMatchObject({ ANTHROPIC_MODEL: 'm', AGENT_HATS_ACCOUNT: 'work' });
+    expect(w.logs.join('\n')).toContain('left ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN out of the session');
+    expect(w.logs.join('\n')).not.toMatch(/hunter/);
+    await w.hats(RUN, 'a@b.example', shell);
+    expect(w.seen[1]?.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+  });
+
+  it('says what the option costs until there is a sign-in, and what still turns Remote Control off', async () => {
+    const w = await world();
+    const cost = 'takes a /login sign-in for each profile, account and machine';
+    await w.hats(RUN, 'a@b.example', { ANTHROPIC_BASE_URL: 'https://gateway.example' });
+    expect(w.logs.join('\n')).toContain('needs Remote Control (set by code-reviewer)');
+    expect(w.logs.join('\n')).toContain(cost);
+    expect(w.logs.join('\n')).toContain("won't be available in this session while ANTHROPIC_BASE_URL is set");
+    await w.hats(RUN);
+    expect(w.logs.join('\n')).not.toMatch(/Remote Control/);
+    await w.hats([...RUN, '--account', 'work']);
+    expect(w.logs.join('\n')).toContain(cost);
+  });
+
+  it('keeps one sign-in, and the shell credentials, for a profile without the option', async () => {
+    const w = await world({ accounts: ['work'], default: 'work' }, false);
+    expect(await w.hats([...RUN, '--account', 'work'])).toBe(1);
+    expect(w.logs.join('\n')).toContain('set remoteControl: true in one of its hats');
+    expect(w.seen).toHaveLength(0);
+
+    expect(await w.hats(RUN, 'a@b.example', { ANTHROPIC_API_KEY: 'k' })).toBe(0);
+    expect(w.logs.join('\n')).toContain("the default account work isn't used");
+    expect(w.seen[0]?.root).not.toContain('.accounts');
+    expect(w.seen[0]?.env.ANTHROPIC_API_KEY).toBe('k');
+    expect((await listSessions(w.state))[0]).not.toHaveProperty('account');
+  });
+
+  it("won't resume an account's session on another sign-in after the option is turned off", async () => {
+    const w = await world();
+    await w.hats([...RUN, '--account', 'work']);
+    const file = join(w.repo, 'profiles', 'code-reviewer', 'profile.json');
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: false }));
+    expect(await w.hats(['resume'])).toBe(1);
+    expect(w.logs.join('\n')).toContain("Can't use account work");
+    expect(w.seen).toHaveLength(1);
+  });
+
+  it('resumes on the recorded account whatever the defaults say, and warns before moving a session', async () => {
+    const w = await world({ accounts: ['work', 'personal'], default: 'personal' });
+    await w.hats([...RUN, '--account', 'work']);
+    const [record] = await listSessions(w.state);
+    expect(record).toMatchObject({ account: 'work', outDir: w.out });
+
+    await w.hats(['resume'], 'x@example.com', { AGENT_HATS_ACCOUNT: 'personal' });
+    expect(w.seen[1]?.root).toBe(w.seen[0]?.root);
+    expect(w.logs.join('\n')).not.toContain('whole conversation');
+
+    await w.hats(['resume', record?.id as string, '--account', 'personal']);
+    expect(w.seen[2]?.root).toContain(join('.accounts', 'personal'));
+    expect(w.seen[2]?.args).toContain(record?.id);
+    expect(w.logs.join('\n')).toContain('ran on account work; resuming on personal sends the whole conversation');
+  });
+
+  it('keeps a session from before accounts on its own login', async () => {
+    const w = await world({ accounts: ['work'] });
+    await w.hats(RUN);
+    await writeFile(accountsFile(w.env), JSON.stringify({ accounts: ['work'], default: 'work' }));
+    await w.hats(['resume']);
+    expect(w.seen[1]?.root).toBe(w.seen[0]?.root);
+  });
+
+  it('refuses what an account cannot apply to, and ignores a default for Codex', async () => {
+    const w = await world({ accounts: ['work'], default: 'work' });
+    expect(await w.hats([...RUN, '--account', 'nope'])).toBe(1);
+    expect(await w.hats([...RUN, '--account', 'work', '--login', 'link-real'])).toBe(1);
+    expect(w.logs.join('\n')).toContain('needs the per-root login strategy');
+    expect(await w.hats(['run', 'code-reviewer', '--host', 'codex', '--account', 'work'])).toBe(1);
+    expect(w.logs.join('\n')).toContain('--account applies to --host claude only');
+    expect(w.seen).toHaveLength(0);
+    expect(await w.hats(['run', 'code-reviewer', '--host', 'codex'], 'x@example.com', { AGENT_HATS_ACCOUNT: 'work' })).toBe(0);
+    expect(w.seen[0]?.root).not.toContain('.accounts');
+  });
+});

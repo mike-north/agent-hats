@@ -160,6 +160,15 @@ export interface LayerContent {
   systemPrompt?: InstructionsInput;
   /** Per-subagent limits, raw; validated by src/hooks/subagent-guard/. Same shape as subagents.json. */
   subagents?: unknown;
+  /**
+   * Claude only: this layer's sessions need Remote Control (steering them from claude.ai or the
+   * Claude app). Default false. One layer saying true is enough for the profile.
+   *
+   * It costs sign-ins. Remote Control only works with a `/login` sign-in, and Claude Code keeps one
+   * per config folder, so you sign in once for each profile, account and machine. In return the
+   * profile can use `hats run --account`. It states a need: it doesn't start Remote Control.
+   */
+  remoteControl?: boolean;
 }
 
 export interface HatDefinition extends LayerContent {
@@ -228,6 +237,8 @@ export interface LoadedLayer {
   systemPrompt?: ResolvedInstructions;
   /** Inline `subagents`, or the parsed subagents.json when there is no inline value. */
   subagents?: unknown;
+  /** Set only when the layer needs Remote Control. */
+  remoteControl?: true;
 }
 
 export interface ResolvedProfile {
@@ -376,6 +387,8 @@ export interface BuildJson {
   /** The band after intersecting every layer's narrowing band. */
   effectiveBand: ModelBand;
   hosts: Readonly<Record<HostId, HostBuildStatus>>;
+  /** The layers that need Remote Control (LayerContent.remoteControl). Absent when none does. */
+  remoteControl?: readonly string[];
   /** Where each permission rule came from, so the curator can find buried allows. */
   permissionSources: {
     'claude-code': readonly { list: 'allow' | 'ask' | 'deny'; rule: string; layer: string }[];

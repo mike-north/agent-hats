@@ -87,6 +87,9 @@ export function summarize(result: BuildResult, dryRun = false): string {
     if (status.status === 'built') lines.push(`  ${root}: built with ${describeEntry(status.model)} (${status.files.length} files)`);
     else lines.push(`  ${root}: not built (${status.reason}). ${status.detail}`);
   }
+  if (result.build.remoteControl) {
+    lines.push(`  Remote Control: needed by ${result.build.remoteControl.join(', ')}, so Claude signs in once for each profile, account and machine`);
+  }
   for (const f of result.build.findings) {
     lines.push(`  ${f.severity === 'hard' ? 'error' : 'note'} [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }

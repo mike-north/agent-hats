@@ -126,6 +126,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     });
   }
 
+  const remoteControl = profile.layers.filter((l) => l.remoteControl).map((l) => l.name);
   const build: BuildJson = {
     schema: 1,
     compiler: { name: COMPILER_NAME, version: COMPILER_VERSION },
@@ -138,6 +139,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     },
     effectiveBand,
     hosts,
+    ...(remoteControl.length ? { remoteControl } : {}),
     permissionSources,
     findings,
   };
