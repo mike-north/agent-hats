@@ -167,13 +167,13 @@ export async function carryCodexTrustIn(options: { realConfig: string; profileCo
   return applyEntries(options.profileConfig, todo);
 }
 
-/** At exit: copy "trusted" entries made inside the profile back to the real config.toml. */
-export async function writeBackCodexTrust(options: { realConfig: string; profileConfig: string }): Promise<CodexTrustResult> {
+/** At exit: copy "trusted" entries made inside the profile back to the real config.toml. `before`: folders trusted when the session started. */
+export async function writeBackCodexTrust(options: { realConfig: string; profileConfig: string; before?: ReadonlySet<string> }): Promise<CodexTrustResult> {
   const profile = await readTrustFile(options.profileConfig);
   const real = await readTrustFile(options.realConfig);
   const todo: [string, TrustLevel][] = [];
   for (const [path, level] of [...profile].sort(([a], [b]) => a.localeCompare(b))) {
-    if (level === 'trusted' && real.get(path) !== 'trusted') todo.push([path, 'trusted']);
+    if (level === 'trusted' && real.get(path) !== 'trusted' && !options.before?.has(path)) todo.push([path, 'trusted']);
   }
   return applyEntries(options.realConfig, todo);
 }

@@ -14,10 +14,10 @@ export function trustFilesFor(prepared: { record: Pick<PreparedLaunch['record'],
  * trust (an isolated or blind-subject launch).
  */
 export async function startLaunchTrustWatcher(
-  prepared: Pick<PreparedLaunch, 'record' | 'root' | 'trustFile'>,
+  prepared: Pick<PreparedLaunch, 'record' | 'root' | 'trustFile' | 'trustedBefore'>,
   options: Pick<TrustWatcherOptions, 'pollMs' | 'debounceMs' | 'pollOnly'> = {},
 ): Promise<TrustWatcher | undefined> {
   if (prepared.trustFile === undefined) return undefined;
   const files = trustFilesFor({ ...prepared, trustFile: prepared.trustFile });
-  return startTrustWatcher({ host: prepared.record.host, ...files, ...options });
+  return startTrustWatcher({ host: prepared.record.host, ...files, before: prepared.trustedBefore, ...options });
 }

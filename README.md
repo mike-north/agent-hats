@@ -44,7 +44,7 @@ Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json}`,
 ## Run
 
 ```
-hats run <profile> --host claude|codex [--repo dir] [--out dir] [--home where] [--codex-bypass-hook-trust] [-- host args]
+hats run <profile> --host claude|codex [--account name] [--repo dir] [--out dir] [--home where] [--codex-bypass-hook-trust] [-- host args]
 hats resume [session] [-- host args]      hats resume --list
 ```
 
@@ -55,6 +55,35 @@ own, so you can resume a session in another profile while your normal Claude and
 as it is; `--home shared` or `home: 'shared'` in `hats.config` uses your normal homes instead. Pick `--out` (or `AGENT_HATS_OUT`) once and
 keep it: Claude keys its login to the config folder's path. After a Claude session, `hats run` lists
 the MCP servers, settings and approvals the session changed in the profile's `.claude.json`. Details: `src/launcher/README.md`.
+
+### Remote Control and Claude accounts
+
+A hat, or a profile's own layer, can say that its Claude sessions need
+[Remote Control](https://code.claude.com/docs/en/remote-control), which steers a running session
+from claude.ai or the Claude app:
+
+```ts
+export default defineHat({ name: 'orchestrated', remoteControl: true });
+```
+
+It's off by default, and one layer saying `true` is enough for the profile. It states a need; you
+still start Remote Control yourself. **It costs sign-ins:** Remote Control only works with a
+`/login` sign-in, and Claude keeps one for each config folder, so you sign in separately
+for each profile, account and machine. Two such profiles on two accounts and two machines are eight
+sign-ins. Each one expires, and you then make it again.
+
+In return, you can choose the account when you launch. List your names for them in
+`~/.config/agent-hats/accounts.json`, on your machine only. It holds no credentials:
+
+```json
+{ "accounts": ["work", "personal"], "default": "personal", "profiles": { "pm": "work" } }
+```
+
+```
+hats run pm --host claude --account work
+```
+
+A profile without the option keeps one sign-in of its own, and `--account` refuses it.
 
 ## Example: PM and code reviewer
 

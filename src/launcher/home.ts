@@ -10,7 +10,7 @@
  *
  * Every root links to its session home, so choosing another one only moves links, never data.
  */
-import { mkdir, readdir, readFile, readlink } from 'node:fs/promises';
+import { access, mkdir, readdir, readFile, readlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import type { HostId } from '../types.ts';
 import { claudeGlobalConfigPath } from '../sync/claude-json.ts';
@@ -41,6 +41,9 @@ export function parseHome(value: string, base: string, userHome: string): string
   throw new Error(`home must be separate, shared or a folder path (such as ./hats-home), not "${value}".`);
 }
 
+const separateDir = (state: string) => join(state, 'home');
+const isolatedDir = (state: string, profile: string) => join(state, 'isolated', profile);
+
 /** `home`: separate, shared, isolated or an absolute folder. */
 export function resolveSessionHome(home: string, ctx: { real: RealHomes; stateDir: string; profile: string }): SessionHome {
   const { real } = ctx;
@@ -48,7 +51,7 @@ export function resolveSessionHome(home: string, ctx: { real: RealHomes; stateDi
     return { shared: true, isolated: false, id: 'shared', claudeDir: real.claudeDir, codexHome: real.codexHome, codexSqliteHome: real.codexSqliteHome };
   }
   const isolated = home === 'isolated';
-  const dir = isolated ? join(ctx.stateDir, 'isolated', ctx.profile) : home === 'separate' ? join(ctx.stateDir, 'home') : home;
+  const dir = isolated ? isolatedDir(ctx.stateDir, ctx.profile) : home === 'separate' ? separateDir(ctx.stateDir) : home;
   if (!isAbsolute(dir)) throw new Error(`the session home must be an absolute path, not "${dir}".`);
   const codexHome = join(dir, 'codex');
   return { shared: false, isolated, id: dir, claudeDir: join(dir, 'claude-code'), codexHome, codexSqliteHome: codexHome };
@@ -75,18 +78,52 @@ export async function trustFileOf(home: SessionHome, real: RealHomes, host: Host
   return join(hostHome(home, host), host === 'codex' ? 'config.toml' : '.claude.json');
 }
 
-/**
- * The home of a session the person's own args name (`-- --resume <id>`), so a session recorded in
- * another home can still be picked up in any profile. Only an arg that is exactly a known id counts.
- */
-export function homeNamedByArgs(records: readonly SessionRecord[], host: HostId, args: readonly string[]): string | undefined {
-  const hit = records.find((r) => r.host === host && r.hostSessionId && args.some((a) => a === r.hostSessionId || a === `--resume=${r.hostSessionId}`));
-  return hit && recordedHome(hit);
+/** The recorded session that the person's own args name (`-- --resume <id>`). Only an arg that is exactly a known id counts. */
+export function sessionNamedByArgs(records: readonly SessionRecord[], host: HostId, args: readonly string[]): SessionRecord | undefined {
+  return records.find((r) => r.host === host && r.hostSessionId && args.some((a) => a === r.hostSessionId || a === `--resume=${r.hostSessionId}`));
 }
 
-/** Where a recorded session lives. Records from before session homes existed used the person's own. */
-export function recordedHome(record: SessionRecord): string | undefined {
-  return record.home ?? (record.bookkeeping === 'none' ? undefined : 'shared');
+/** Launched with --isolated before session homes existed. */
+export function isLegacyIsolated(record: SessionRecord): boolean {
+  return record.home === undefined && record.bookkeeping === 'none';
+}
+
+/**
+ * Where a recorded session is, and whether it began isolated. Looks for its transcript in the homes
+ * its records name, because a resume that was pointed at the wrong home leaves a record too. When
+ * none has it, the first record decides.
+ */
+export async function homeOfSession(
+  records: readonly SessionRecord[],
+  session: SessionRecord,
+  ctx: { real: RealHomes; stateDir: string },
+): Promise<{ home: string; isolated: boolean }> {
+  const { host, hostSessionId } = session;
+  const mine = hostSessionId === undefined ? [] : records.filter((r) => r.host === host && r.hostSessionId === hostSessionId);
+  const first = mine.at(-1) ?? session;
+  // Before session homes existed, --isolated recorded into the root, or into the person's own home
+  // when an earlier launch had linked it.
+  const homesOf = (r: SessionRecord) => (r.home !== undefined ? [r.home] : isLegacyIsolated(r) ? [isolatedDir(ctx.stateDir, r.profile), 'shared', separateDir(ctx.stateDir)] : ['shared']);
+  const isolated = first.isolated === true || isLegacyIsolated(first);
+  for (const home of new Set(mine.flatMap(homesOf))) {
+    if (hostSessionId !== undefined && (await holdsSession(resolveSessionHome(home, { ...ctx, profile: first.profile }), host, hostSessionId))) return { home, isolated };
+  }
+  return { home: homesOf(first)[0] as string, isolated };
+}
+
+async function holdsSession(home: HostHomes, host: HostId, hostSessionId: string): Promise<boolean> {
+  if (host === 'claude-code') {
+    const projects = join(home.claudeDir, 'projects');
+    for (const project of await readdir(projects).catch(() => [])) {
+      if (await access(join(projects, project, `${hostSessionId}.jsonl`)).then(() => true, () => false)) return true;
+    }
+    return false;
+  }
+  for (const folder of ['sessions', 'archived_sessions']) {
+    const files = await readdir(join(home.codexHome, folder), { recursive: true }).catch(() => []);
+    if (files.some((f) => f.includes(hostSessionId))) return true;
+  }
+  return false;
 }
 
 /**

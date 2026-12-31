@@ -2,7 +2,7 @@
  * Where profile sessions are kept, launched end to end with a fake host and temp homes.
  * "The person's own home" is a temp HOME; no test touches a real one.
  */
-import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -62,6 +62,14 @@ async function ownFiles(home: string): Promise<Record<string, string>> {
   return files;
 }
 
+/** A host that trusts a folder in the profile's .claude.json. */
+const trust = (folder: string) => async (root: string) => {
+  const file = join(root, '.claude.json');
+  const config = JSON.parse((await readFile(file, 'utf8').catch(() => '')) || '{}');
+  config.projects = { ...config.projects, [folder]: { hasTrustDialogAccepted: true } };
+  await writeFile(file, JSON.stringify(config));
+};
+
 const CLAUDE_HOME = ['home', 'claude-code'];
 
 describe('the separate home (default)', () => {
@@ -111,8 +119,10 @@ describe('the separate home (default)', () => {
     const w = await world();
     await writeFile(join(w.home, '.claude.json'), '{oops');
     expect(await w.run('code-reviewer')).toBe(0);
-    expect(w.logs.join('\n')).toContain("couldn't read folder trust from your own Claude Code config");
+    expect(w.logs.join('\n')).toContain(`couldn't read folder trust from ${w.home}/.claude.json`);
     expect(await readFile(join(w.home, '.claude.json'), 'utf8')).toBe('{oops');
+    await writeFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), '{oops'); // the same for the hats' own file
+    expect(await w.run('code-reviewer')).toBe(0);
   });
 });
 
@@ -167,6 +177,46 @@ describe('sessions from before the separate home', () => {
   });
 });
 
+describe('--isolated sessions from before the separate home', () => {
+  /** Turns the latest record into one an older version wrote. */
+  async function asOldIsolated(w: Awaited<ReturnType<typeof world>>) {
+    const { home: _, isolated: __, ...record } = await w.latest();
+    await saveSession(w.state, { ...record, bookkeeping: 'none' });
+    return record.id;
+  }
+  const saveOwn = async (root: string, id: string) => {
+    await mkdir(join(root, 'projects', '-work'), { recursive: true });
+    await writeFile(join(root, 'projects', '-work', `${id}.jsonl`), '{}\n');
+  };
+  const holds = (_id: string, seen: { found?: string[] }) => async (root: string) => void (seen.found = await readdir(join(root, 'projects', '-work')).catch(() => []));
+
+  it('resume from your own home when an earlier launch had linked the profile there', async () => {
+    const w = await world();
+    await w.run('code-reviewer', ['--home', 'shared']);
+    const id = await asOldIsolated(w);
+    await saveOwn(join(w.home, '.claude'), id);
+    const seen: { found?: string[] } = {};
+    expect(await w.hats(['resume', id], [], holds(id, seen))).toBe(0);
+    expect(seen.found).toEqual([`${id}.jsonl`]);
+  });
+
+  it('move from the root to the isolated home, not to the one all profiles share', async () => {
+    const w = await world();
+    await w.run('code-reviewer', ['--home', 'shared']);
+    const id = await asOldIsolated(w);
+    const root = w.seen[0]!.root;
+    await unlink(join(root, 'projects'));
+    await saveOwn(root, id);
+    const seen: { found?: string[] } = {};
+    await w.run('pm', [], [], holds(id, seen));
+    await w.run('code-reviewer', [], [], holds(id, seen));
+    expect(seen.found).toEqual([]);
+    expect(w.logs.join('\n')).toContain('earlier --isolated sessions');
+    expect(await w.hats(['resume', id], [], holds(id, seen))).toBe(0);
+    expect(seen.found).toEqual([`${id}.jsonl`]);
+  });
+});
+
 describe('choosing the home', () => {
   const config = (value: string) => `export default { home: ${JSON.stringify(value)} };\n`;
 
@@ -182,12 +232,65 @@ describe('choosing the home', () => {
     expect((await w.latest()).home).toBe(join(w.state, 'home'));
   });
 
+  it('resumes a session whose id was never found in the home it ran in', async () => {
+    const w = await world();
+    await w.hats(['run', 'code-reviewer', '--host', 'codex', '--home', 'shared']); // writes no rollout to find an id in
+    expect((await w.latest()).hostSessionId).toBeUndefined();
+    await w.hats(['resume']);
+    expect((await w.latest()).home).toBe('shared');
+  });
+
+  it('a resume pointed at the wrong home does not hide the session afterwards', async () => {
+    const w = await world();
+    await w.run('code-reviewer', ['--home', 'shared']);
+    const { id } = await w.latest();
+    await w.hats(['resume', id, '--home', 'separate']);
+    await w.hats(['resume', id]);
+    expect((await w.latest()).home).toBe('shared');
+    // The transcript decides over the records.
+    await mkdir(join(w.state, ...CLAUDE_HOME, 'projects', '-work'), { recursive: true });
+    await writeFile(join(w.state, ...CLAUDE_HOME, 'projects', '-work', `${id}.jsonl`), '');
+    await w.hats(['resume', id]);
+    expect((await w.latest()).home).toBe(join(w.state, 'home'));
+  });
+
+  it("an ending session leaves the links of one that started in another home", async () => {
+    const w = await world();
+    let root = '';
+    await w.run('code-reviewer', [], [], async (at) => {
+      root = at;
+      await w.run('code-reviewer', ['--home', 'shared']);
+    });
+    expect(await readlink(join(root, 'projects'))).toBe(join(w.home, '.claude', 'projects'));
+  });
+
+  it('says where earlier sessions are even when the launch then stops', async () => {
+    const w = await world();
+    await w.run('code-reviewer', ['--home', 'shared']);
+    expect(await w.run('code-reviewer', [], ['--settings', '{}'])).toBe(4);
+    expect(w.logs.join('\n')).toContain('Its earlier sessions are untouched in');
+  });
+
+  it("a trust grant goes only to the home of the session that made it", async () => {
+    const w = await world();
+    const before = await readFile(join(w.home, '.claude.json'), 'utf8');
+    await w.run('code-reviewer', ['--home', 'shared']);
+    const { id } = await w.latest();
+    await w.run('pm', [], [], trust('/work/hats-only'));
+    await w.run('code-reviewer');
+    await w.hats(['resume', id]);
+    expect(JSON.parse(await readFile(join(w.home, '.claude.json'), 'utf8'))).toEqual(JSON.parse(before));
+    // Trust from your own setup is read each time, not copied, so revoking it there still counts for new profiles.
+    expect(JSON.parse(await readFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), 'utf8')).projects).toEqual({ '/work/hats-only': { hasTrustDialogAccepted: true } });
+  });
+
   it('refuses a word it does not know, and --isolated with --home', async () => {
     expect(() => parseHome('share', '/repo', '/me')).toThrow('not "share"');
     expect(parseHome('./x', '/repo', '/me')).toBe('/repo/x');
     expect(parseHome('~/x', '/repo', '/me')).toBe('/me/x');
     const w = await world();
     expect(await w.run('code-reviewer', ['--home', 'share'])).toBe(1);
+    expect(await w.run('code-reviewer', ['--home', ''])).toBe(1);
     expect(await w.run('code-reviewer', ['--home', 'shared', '--isolated'])).toBe(1);
     expect(w.seen).toEqual([]);
   });
@@ -215,9 +318,7 @@ describe('--isolated', () => {
     await w.run('code-reviewer', ['--isolated'], [], async (root) => {
       expect(await readdir(join(root, 'projects'))).toEqual([]);
       await w.say('alone.jsonl')(root);
-      const file = join(root, '.claude.json');
-      const config = JSON.parse((await readFile(file, 'utf8')) || '{}');
-      await writeFile(file, JSON.stringify({ ...config, projects: { '/work/secret': { hasTrustDialogAccepted: true } } }));
+      await trust('/work/secret')(root);
     });
     const { id } = await w.latest();
     expect(await ownFiles(w.home)).toEqual(before);
@@ -228,6 +329,13 @@ describe('--isolated', () => {
     expect(await w.hats(['resume', id], [], async (root) => void (found = await readdir(join(root, 'projects'))))).toBe(0);
     expect(found).toEqual(['alone.jsonl']);
     expect((await w.latest()).isolated).toBe(true);
+    // Named by id in another profile, it is still isolated; and its grant went to no other profile.
+    await w.run('pm', [], ['--resume', id], trust('/work/secret-too'));
+    expect(await w.latest()).toMatchObject({ isolated: true, home: join(w.state, 'isolated', 'code-reviewer') });
+    expect(w.logs.join('\n')).not.toContain('trusted');
+    await w.run('code-reviewer', ['--home', 'shared']);
+    expect(await readFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), 'utf8').catch(() => '')).not.toContain('secret');
+    expect(await ownFiles(w.home)).toEqual(before);
     expect((await lstat(join(w.state, 'isolated', 'code-reviewer', 'claude-code', 'projects'))).isDirectory()).toBe(true);
   });
 });

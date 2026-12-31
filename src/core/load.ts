@@ -190,7 +190,7 @@ function splitClaudeSettings(
   return out;
 }
 
-const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents']);
+const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl']);
 const PROFILE_KEYS = new Set([...LAYER_KEYS, 'hats', 'keepCodingInstructions']);
 
 /**
@@ -312,6 +312,10 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     systemPrompt,
   };
   if (subagents !== undefined) layer.subagents = subagents;
+  if (value.remoteControl !== undefined && typeof value.remoteControl !== 'boolean') {
+    throw new HatsError('invalid-definition', `${where}: remoteControl must be true or false`, dir);
+  }
+  if (value.remoteControl) layer.remoteControl = true;
   if (typeof value.description === 'string') layer.description = value.description;
   const band = checkBand(value.modelBand, `${where}: modelBand`);
   if (band) layer.modelBand = band;

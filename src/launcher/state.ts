@@ -15,7 +15,10 @@ export interface SessionRecord {
   host: HostId;
   cwd: string;
   repoDir: string;
+  /** Output folder as given; an account's builds sit in a folder below it. */
   outDir: string;
+  /** Account name (accounts.ts); absent when the profile's own login was used. */
+  account?: string;
   startedAt: string;
   endedAt?: string;
   exitCode?: number | null;

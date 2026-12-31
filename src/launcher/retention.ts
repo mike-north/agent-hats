@@ -168,7 +168,7 @@ export async function historyPreflight(options: HistoryPreflightOptions): Promis
     if (((await settingsArgPeriod(own, options.cwd)) ?? 0) >= days) continue;
     // Theirs replaces ours, and a project's settings could then shorten the period.
     throw new HistoryAtRiskError(
-      `not starting Claude: with your own --settings, this session could delete Claude history this profile shares${options.ownHome ? ' with your normal setup' : ' with other profiles'}. Add "cleanupPeriodDays": ${days} to those settings.`,
+      `not starting Claude: with your own --settings, this session could delete Claude history ${options.ownHome ? 'this profile shares with your normal setup' : 'kept from earlier sessions'}. Add "cleanupPeriodDays": ${days} to those settings.`,
     );
   }
 

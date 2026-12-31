@@ -35,6 +35,8 @@ export interface TrustWatcherOptions {
   realFile: string;
   /** Claude: the profile root's .claude.json. Codex: the compiled config.toml. */
   profileFile: string;
+  /** Folders the profile trusted before the session: not grants, so not written back. */
+  before?: ReadonlySet<string>;
   /** Stat poll interval (default 1000 ms). */
   pollMs?: number;
   /** Quiet time after a change before reconciling (default 250 ms). */
@@ -94,14 +96,14 @@ function trustedFolders(json: Json | undefined): Set<string> {
 }
 
 /** One Claude round: grants back to the real file, then the allowlist in. */
-export async function reconcileClaude(realFile: string, profileFile: string): Promise<{ back: string[]; in: string[] }> {
+export async function reconcileClaude(realFile: string, profileFile: string, trustedBefore?: ReadonlySet<string>): Promise<{ back: string[]; in: string[] }> {
   const back: string[] = [];
   const brought: string[] = [];
   const profile = parseClaudeJson(await readTextIfExists(profileFile), profileFile);
   if (profile) {
     await casUpdate(realFile, (text) => {
       const real = parseClaudeJson(text, realFile) ?? {};
-      const grants = trustGrants(profile, real);
+      const grants = trustGrants(profile, real, trustedBefore);
       back.length = 0;
       back.push(...grants);
       return grants.length ? render(applyTrustGrants(real, grants)) : undefined;
@@ -123,8 +125,8 @@ export async function reconcileClaude(realFile: string, profileFile: string): Pr
 }
 
 /** One Codex round, with the line-level editors the launcher uses at launch and exit. */
-export async function reconcileCodex(realFile: string, profileFile: string): Promise<{ back: string[]; in: string[]; refused: string[] }> {
-  const out = await writeBackCodexTrust({ realConfig: realFile, profileConfig: profileFile });
+export async function reconcileCodex(realFile: string, profileFile: string, trustedBefore?: ReadonlySet<string>): Promise<{ back: string[]; in: string[]; refused: string[] }> {
+  const out = await writeBackCodexTrust({ realConfig: realFile, profileConfig: profileFile, before: trustedBefore });
   const into = await carryCodexTrustIn({ realConfig: realFile, profileConfig: profileFile });
   const refused = [...out.refused, ...into.refused].map((r) => `${r.path}: ${r.reason}`);
   return { back: out.changed, in: into.changed, refused };
@@ -158,11 +160,11 @@ export function startTrustWatcher(options: TrustWatcherOptions): TrustWatcher {
     report.rounds++;
     try {
       if (options.host === 'claude-code') {
-        const r = await reconcileClaude(options.realFile, options.profileFile);
+        const r = await reconcileClaude(options.realFile, options.profileFile, options.before);
         for (const p of r.back) back.add(p);
         for (const p of r.in) brought.add(p);
       } else {
-        const r = await reconcileCodex(options.realFile, options.profileFile);
+        const r = await reconcileCodex(options.realFile, options.profileFile, options.before);
         for (const p of r.back) back.add(p);
         for (const p of r.in) brought.add(p);
         for (const e of r.refused) errors.add(e);

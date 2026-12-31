@@ -1,9 +1,9 @@
 # Launcher and sync (crawl steps 6 and 7)
 
 ```
-hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--home separate|shared|<folder>] [--isolated]
+hats run <profile> --host claude|codex [--account name] [--login per-root|link-real|shared-store] [--home separate|shared|<folder>] [--isolated]
          [--no-rebuild] [--offline] [--allow-history-cleanup] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
-hats resume [session] [-- host args]      hats resume --list
+hats resume [session] [--account name] [-- host args]      hats resume --list
 ```
 
 `src/cli.ts` dispatches `run` and `resume` here (`hats run ...`); `node src/launcher/cli.ts run ...`
@@ -31,7 +31,7 @@ also works.
    Claude gets `--plugin-dir` per `launch.pluginDirs`, then `launch.args`, then `--session-id <uuid>`
    unless your args pick a session or run a subcommand. Codex gets `launch.args`, then
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
-6. **On exit.** Restore links, write trust grants back to the session home (trust key only, false -> true only), find
+6. **On exit.** Restore links, write trust granted in this session back to the session home (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
    `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
    written by then costs a note; `hats run` still returns the host's exit code. For Claude, print what else changed in the
@@ -49,11 +49,12 @@ Every profile links to a **session home**, so a session started in one profile r
 | `separate` (default) | `$XDG_STATE_HOME/agent-hats/home/{claude-code,codex}`, for all profiles | read for folder trust and onboarding, never written |
 | a folder: `./x`, `~/x`, `/x` | `<folder>/{claude-code,codex}`; a relative one starts at the hats repo in `hats.config`, at your folder on the command line | the same |
 | `shared` | your own homes: profiles see your sessions and you see theirs | written: sessions, history, folder trust |
-| `--isolated` | `$XDG_STATE_HOME/agent-hats/isolated/<profile>/`, for this profile only | not read or written; no folder trust is synced |
+| `--isolated` | `$XDG_STATE_HOME/agent-hats/isolated/<profile>/`, for this profile only | not read or written; no folder trust is synced, and what it grants stays in the profile |
 
 The first of these decides: `--home` or `--isolated`, the home of the session you resume, `hats.config`,
 `separate`. "The session you resume" includes `hats run <other profile> -- --resume <id>`, when `<id>`
-is a session `hats` recorded.
+is a session `hats` recorded. A recorded session is looked up by its transcript, so one resumed with the
+wrong `--home` is still found the next time.
 
 | Host | In the session home | Per root |
 | --- | --- | --- |
@@ -64,8 +65,11 @@ is a session `hats` recorded.
   them there. The first launch after a profile moves away from your own homes says where its earlier
   sessions are; `hats resume --list` marks them "(in your own home)". Claude's `/resume` picker shows
   only the current home, and auto memory written in the other home isn't loaded.
+- **Earlier `--isolated` sessions** that were kept in the root move to the profile's isolated home at
+  its next launch; ones that went to your own homes stay there. `hats resume` finds both.
 - **One home at a time per profile.** A launch that would switch the home of a profile stops while a
-  Claude session of that profile is open. This isn't checked for Codex.
+  Claude session of that profile is open. This isn't checked for Codex. A session that ends doesn't move
+  the links of one started since in another home.
 - `--login link-real` is the exception to "never written": it exists to use, and renew, your own login.
 
 ### Check before Claude starts
@@ -97,6 +101,47 @@ Login is per host and swappable (`--login`, or `AGENT_HATS_LOGIN_CLAUDE` / `AGEN
 | `per-root` (default) | Login files kept in `$XDG_STATE_HOME/agent-hats/login/<profile>/claude-code/` (`.credentials.json`, `.claude.json`) and linked in; Keychain entry keyed to the root's stable path. Sign in once per profile. | `auth.json` kept in `.../login/<profile>/codex/` and linked in. With the keyring store, an entry per CODEX_HOME if Codex keys it that way. Sign in once per profile. |
 | `link-real` | Links the real `.credentials.json`. Only shares a login that is a file (Linux, Windows, or macOS after a Keychain write failure). | Links the real `auth.json`. Works with `cli_auth_credentials_store = "file"`. Tested on 0.179. |
 | `shared-store` | Not offered: Claude keys its Keychain entry per config folder. | Links nothing; for a keyring entry every CODEX_HOME shares. |
+
+### Remote Control and Claude accounts
+
+`remoteControl: true` on a hat or a profile's own layer says its Claude sessions need Remote
+Control. The build lists the layers that asked in `build.json` (`remoteControl`). For those profiles:
+
+- **Sign-ins.** Remote Control needs a claude.ai `/login` sign-in; API keys and `claude setup-token`
+  tokens don't work. Claude keeps one sign-in per config folder, so there is one for each profile,
+  account and machine. Each expires on its own, and using Claude doesn't extend it
+  (`hats run <profile> --host claude -- auth status --text` shows when). The launcher says all this
+  whenever it finds no sign-in recorded.
+- **Shell credentials.** Variables Claude puts ahead of `/login` (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, the cloud provider switches and the rest of
+  `OVERRIDING_AUTH_ENV` in `accounts.ts`) are left out of the session, and named.
+- **Other settings that turn Remote Control off** are named, not changed: a custom
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_UNIX_SOCKET`, the variables that stop feature-flag fetching, and
+  in the hats' own settings any of these, `apiKeyHelper` or `disableRemoteControl`. It doesn't look
+  at the project's settings, your own `--settings`, managed settings or `~/.config/anthropic`.
+- **`--account name`** picks the account: first the flag, then `AGENT_HATS_ACCOUNT`, then
+  `profiles.<name>` and `default` in `$XDG_CONFIG_HOME/agent-hats/accounts.json`. With none of them,
+  the profile's own sign-in is used. The file lists every name, so a typo is refused.
+- **Where it lives.** An account gets its own root, `<out>/.accounts/<account>/<profile>/`, and its
+  own login files, `$XDG_STATE_HOME/agent-hats/accounts/<account>/login/<profile>/claude-code/`.
+  Transcripts stay shared, so `hats resume` works across accounts.
+- **Resume** stays on the account the session ran on, whatever the defaults say now. `--account`
+  moves it, after a warning that the whole conversation goes to that account. An `--isolated`
+  session can't move.
+- **Claude's own ways to resume** see every account's transcripts, because those are shared. With
+  `-- --continue` or `-- --resume`, the launcher warns that the conversation goes to the sign-in you
+  launched on. It can't warn about `/resume` inside a session.
+- **`--no-rebuild`** is refused when the account's build differs from the plain one: only a launch
+  on the account rebuilds its root.
+
+A name is only a label: the launcher can't tell whether you signed in to the account you meant, so
+it prints the email Claude last recorded there. It needs the `per-root` strategy. On a Mac, Claude keeps each
+folder's sign-in in the Keychain, keyed to the folder's path; that is from Claude's docs, not
+tested here.
+
+Profiles without the option keep one sign-in each. `--account` refuses them, `accounts.json` and
+`AGENT_HATS_ACCOUNT` are ignored, and shell credentials are left alone. Codex has no accounts here: `--account`
+is refused and defaults are ignored. `hats blind` ignores the option.
 
 ### Picking a Codex login strategy: the throwaway CODEX_HOME test
 

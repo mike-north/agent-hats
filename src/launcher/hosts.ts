@@ -98,5 +98,12 @@ export function claudeArgsChooseSession(args: readonly string[]): boolean {
   return args.some((a) => CLAUDE_SESSION_FLAGS.has(a.split('=')[0] ?? a));
 }
 
+const CLAUDE_CONTINUE_FLAGS = new Set(['--continue', '-c', '--resume', '-r', '--from-pr']);
+
+/** True when the person's own args carry on a conversation that already exists. */
+export function claudeArgsContinue(args: readonly string[]): boolean {
+  return args.some((a) => CLAUDE_CONTINUE_FLAGS.has(a.split('=')[0] ?? a));
+}
+
 /** The Codex flag the launcher may pass through, opt-in per launch (crawl decision 6). */
 export const CODEX_BYPASS_HOOK_TRUST_FLAG = '--dangerously-bypass-hook-trust';

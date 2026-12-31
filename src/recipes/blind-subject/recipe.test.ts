@@ -187,6 +187,20 @@ describe('hats blind --host claude', () => {
     expect(env?.GITHUB_TOKEN).toBeUndefined();
   });
 
+  it('ignores a need for Remote Control, so a key passed by name still works', async () => {
+    const w = await world();
+    const file = join(w.repo, 'profiles', 'code-reviewer', 'profile.json');
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: true }));
+    let key: string | undefined;
+    const spawnHost: SpawnHost = async (_command, _args, { env }) => {
+      key = env.ANTHROPIC_API_KEY;
+      return 0;
+    };
+    await runBlindSubject(options(w, { profile: 'code-reviewer', host: 'claude-code', passEnv: ['ANTHROPIC_API_KEY'], spawnHost }) as never);
+    expect(key).toBe('sk-test');
+    expect(w.logs.join('\n')).not.toContain('Remote Control');
+  });
+
   it('takes over a seat whose holder is gone', async () => {
     const w = await world();
     const seatDir = join(w.blindDir, 'code-reviewer', 'slot-1');

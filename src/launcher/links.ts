@@ -68,7 +68,8 @@ export async function ensureLink(root: string, spec: LinkSpec, phase: 'launch' |
   }
   if (current.isSymbolicLink()) {
     const points = resolve(dirname(at), await readlink(at));
-    if (points === target) return { name: spec.name, action: 'ok' };
+    // At exit, a link to somewhere else belongs to a launch that has since chosen another home.
+    if (points === target || phase === 'exit') return { name: spec.name, action: 'ok' };
     await unlink(at);
     await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
     return { name: spec.name, action: 'relinked', from: points };
@@ -92,14 +93,6 @@ export async function ensureLink(root: string, spec: LinkSpec, phase: 'launch' |
   await rename(at, aside);
   await symlink(target, at, spec.kind === 'dir' ? 'dir' : 'file');
   return { name: spec.name, action: 'set-aside', aside };
-}
-
-/** Removes the named links from a root that should keep its own files. Anything else is left alone. */
-export async function removeLinks(root: string, names: readonly string[]): Promise<void> {
-  for (const name of names) {
-    const at = join(root, ...name.split('/'));
-    if ((await lstatOrUndefined(at))?.isSymbolicLink()) await unlink(at);
-  }
 }
 
 async function readdirSafe(dir: string): Promise<string[]> {
