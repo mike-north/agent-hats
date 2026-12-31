@@ -43,7 +43,7 @@ export function isInside(parent: string, child: string): boolean {
  * (as Codex and Claude require of plugin content); any other link, and any special file, is a
  * `TreeError`. `.git` and `node_modules` are skipped.
  */
-export async function readTree(root: string, options: { skip?: (rel: string) => boolean } = {}): Promise<Tree> {
+export async function readTree(root: string, options: { skip?: (rel: string) => boolean; onSkipDir?: (rel: string) => void } = {}): Promise<Tree> {
   const realRoot = await realpath(root);
   const files: Tree = [];
   async function walk(dir: string): Promise<void> {
@@ -61,7 +61,10 @@ export async function readTree(root: string, options: { skip?: (rel: string) => 
         info = await stat(full);
       }
       if (info.isDirectory()) {
-        if (SKIP_DIRS.has(entry.name)) continue;
+        if (SKIP_DIRS.has(entry.name)) {
+          options.onSkipDir?.(rel);
+          continue;
+        }
         await walk(full);
       } else if (info.isFile()) {
         const content = new Uint8Array(await readFile(full));

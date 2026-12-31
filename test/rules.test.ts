@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadRules } from '../src/core/rules.ts';
 import { build } from '../src/core/build.ts';
 import { copyFixtureRepo, readTree, tempDir, testCatalog } from './helpers.ts';
 
@@ -61,12 +62,37 @@ describe('rules files', () => {
   });
 
   it.each([
-    ['frontmatter that is not YAML', '---\npaths: *.ts\n---\nx\n'],
+    ['frontmatter that is not YAML', '---\npaths:\n  - **/*.ts\n---\nx\n'],
     ['paths that are not strings', '---\npaths: [1]\n---\nx\n'],
   ])('refuses %s instead of loading the rule unscoped', async (_, content) => {
     const repo = await repoWith({ 'hats/baseline/rules/bad.md': content });
     const result = await buildPm(repo, await tempDir());
     expect(result.build.findings).toContainEqual(expect.objectContaining({ severity: 'hard', code: 'invalid-rule', layer: 'baseline' }));
+  });
+
+  it.each([
+    ['paths: **/*.ts', ['**/*.ts']],
+    ['description: Style: be strict\npaths:\n  - "src/**"', ['src/**']],
+  ])('reads the loose YAML Claude Code accepts: %s', async (front, scope) => {
+    const repo = await repoWith({ 'hats/baseline/rules/a.md': `---\n${front}\n---\nx\n` });
+    expect((await loadRules(join(repo, 'hats/baseline'), 'hat baseline'))[0]).toMatchObject({ scope, body: 'x' });
+  });
+
+  it('refuses rules that is itself a link or a file', async () => {
+    const repo = await repoWith({ 'shared/s.md': 'x\n', 'hats/avoid-coding/rules': 'x\n' });
+    await symlink(join(repo, 'shared'), join(repo, 'hats/baseline/rules'));
+    const result = await buildPm(repo, await tempDir());
+    for (const layer of ['baseline', 'avoid-coding']) {
+      expect(result.build.findings).toContainEqual(expect.objectContaining({ severity: 'hard', code: 'invalid-rule', layer }));
+    }
+  });
+
+  it('reports an imported file that is left behind, but not a mention', async () => {
+    const repo = await repoWith({ 'hats/baseline/rules/a.md': 'See @../notes.txt. Ask @someone about @scope/pkg.\n', 'hats/baseline/notes.txt': 'n' });
+    const result = await buildPm(repo, await tempDir());
+    const found = result.build.findings.filter((f) => f.code === 'rule-import-not-copied');
+    expect(found.map((f) => f.host)).toEqual(['claude-code', 'codex']);
+    expect(found[0]!.message).toContain('imports @../notes.txt, which');
   });
 
   it('refuses a linked rule, whose changes the layer hash would miss', async () => {

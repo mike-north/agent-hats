@@ -66,6 +66,10 @@ Only plugins stored in the marketplace's own repository install. An entry that p
 (github, url, git-subdir, npm) is a hard finding. Claude Code starts one server when two plugins
 declare MCP servers with the same command and arguments.
 
+Each rule is copied on its own, so a file it pulls in with a relative `@import` is lost, and
+`node_modules` in an embedded plugin isn't installed. Both are soft findings. Links under `rules/`
+are refused.
+
 `rules/` holds instructions. Approval rules are separate: `permissions.claude-code.json` and
 `rules.codex.rules`.
 
@@ -111,7 +115,8 @@ blocking Bash for the reviewer subagent.
 - Hats only add. Layers apply in wearing order; the profile's top layer is last.
 - Instructions: each layer's fragment under a `## Hat: <name>` / `## Profile: <name>` heading.
 - Rules files: every layer's, side by side, in folders numbered by wearing order
-  (`rules/agent-hats/02-<hat>/`). None replaces another.
+  (`rules/agent-hats/02-<hat>/`). None replaces another. The numbers only keep layers apart: Claude
+  Code loads the folders in no set order, so don't rely on a later rule beating an earlier one.
 - Plugins: a union; when two layers bring the same plugin name, the later layer's wins and a soft
   `plugin-shadowed` finding says so.
 - Settings: each host's own format. Objects deep merge, arrays concatenate (hooks from every hat all

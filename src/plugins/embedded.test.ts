@@ -124,12 +124,37 @@ describe('plugins embedded in a hat', () => {
   });
 });
 
+describe('content an embedded plugin would lose', () => {
+  it('is reported: node_modules, and a hooks.json its YAML replaces', async () => {
+    const yaml = 'hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: echo hi\n';
+    await put({
+      'hats/a/plugins/x/.claude-plugin/plugin.json': manifest('x'),
+      'hats/a/plugins/x/server/node_modules/dep/index.js': '1',
+      'hats/a/plugins/x/hooks/claude.yaml': yaml,
+      'hats/a/plugins/x/hooks/hooks.json': '{"hooks":{}}',
+    });
+    const first = await contribute('claude-code', [await hat('a')]);
+    expect(codes(first).sort()).toEqual(['soft embedded-plugin-node-modules-skipped', 'soft plugin-hooks-json-replaced']);
+    // A hooks.json built from the same YAML is no conflict.
+    await put({ 'hats/a/plugins/x/hooks/hooks.json': content(first, '.claude/agent-hats/plugins/agent-hats/x/hooks/hooks.json')! });
+    expect(codes(await contribute('claude-code', [await hat('a')]))).toEqual(['soft embedded-plugin-node-modules-skipped']);
+  });
+
+  it('says so when a later hat\'s plugin takes the place of a hat\'s own content', async () => {
+    await put({ 'hats/a/skills/s/SKILL.md': skill('s'), 'hats/b/plugins/a/.claude-plugin/plugin.json': manifest('a') });
+    const result = await contribute('claude-code', [await hat('a'), await hat('b')]);
+    expect(result.findings?.[0]).toMatchObject({ severity: 'soft', code: 'plugin-shadowed', message: expect.stringContaining("a's own skills") });
+  });
+});
+
 describe('subagents on Codex', () => {
   it('are reported unless the hats declare them in Codex settings', async () => {
     await put({ 'hats/a/agents/reviewer.md': skill('reviewer') });
     const report = expect.objectContaining({ severity: 'soft', code: 'codex-agents-not-loaded', path: 'a@agent-hats' });
     expect((await contribute('codex', [await hat('a')])).findings).toEqual([report]);
     expect((await contribute('claude-code', [await hat('a')])).findings).toEqual([]);
+    await put({ 'hats/b/agents/deep/file.md': skill('"other"') });
+    expect((await contribute('codex', [await hat('b')])).findings?.[0]?.message).toContain('folder: other.');
     const declared = await hat('a', { settings: { codex: { agents: { reviewer: { description: 'Reviews.' } } } } });
     expect((await contribute('codex', [declared])).findings).toEqual([]);
   });

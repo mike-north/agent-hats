@@ -163,7 +163,7 @@ export async function planPlugins(
       findings.push({
         severity: 'soft',
         code: 'plugin-shadowed',
-        message: `${next.layer} brings ${next.plugin}@${next.marketplace}, which replaces ${previous.plugin}@${previous.marketplace} from ${previous.layer} (same plugin name)`,
+        message: `${next.layer} brings ${next.plugin}@${next.marketplace}, which replaces ${previous.plugin}@${previous.marketplace} from ${previous.layer} (same plugin name)${previous.kind === 'generated' ? `, so ${previous.layer}'s own skills, agents, commands, hooks and MCP servers are not installed` : ''}`,
         layer: next.layer,
         path: next.plugin,
       });
@@ -449,7 +449,13 @@ function checkCodexAgents(tree: Tree, layers: readonly LoadedLayer[], report: (c
     }),
   );
   const missing = tree
-    .map((file) => /^agents\/([^/]+)\.md$/.exec(file.path)?.[1])
+    .map((file) => {
+      const base = /^agents\/(?:.*\/)?([^/]+)\.md$/.exec(file.path)?.[1];
+      if (base === undefined) return undefined;
+      // The frontmatter name is what Claude Code calls it, so it's the one to declare.
+      const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(new TextDecoder().decode(file.content))?.[1];
+      return /^name:[ \t]*(["']?)(.+?)\1[ \t]*$/m.exec(front ?? '')?.[2] ?? base;
+    })
     .filter((name): name is string => name !== undefined && !declared.has(name));
   if (missing.length > 0) {
     report(

@@ -218,6 +218,8 @@ export interface RuleFile {
   body: string;
   /** The `paths` patterns that scope it. Absent means it always applies. */
   scope?: readonly string[];
+  /** Relative `@file` imports that name a real file. They aren't copied, so the build reports them. */
+  imports?: readonly string[];
 }
 
 /** A layer after loading: inline fields merged with its files, plugin refs parsed, hashed. */

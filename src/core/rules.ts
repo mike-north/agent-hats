@@ -8,10 +8,10 @@
  *
  * Not to be confused with `rules.codex.rules`, which holds Codex approval rules.
  */
-import { readdir, readFile } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { access, lstat, readdir, readFile } from 'node:fs/promises';
+import { dirname, join, posix } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import type { Finding, LoadedLayer, ResolvedProfile, RuleFile } from '../types.ts';
+import type { Finding, HostId, LoadedLayer, ResolvedProfile, RuleFile } from '../types.ts';
 import { HOST_FILES, HOST_ROOT_DIR } from '../types.ts';
 import { HatsError } from './errors.ts';
 
@@ -20,29 +20,59 @@ const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n
 /** Reads every `.md` file under `<layer dir>/rules/`, sorted by path. Other files are ignored, as Claude Code does. */
 export async function loadRules(layerDir: string, where: string): Promise<RuleFile[]> {
   const rules: RuleFile[] = [];
+  // Links aren't part of the layer's hash, so a change behind one would go unnoticed.
+  const refuseLink = (path: string): never => {
+    throw new HatsError('invalid-rule', `${where}: ${path} is a link; put the rule files themselves in the folder`, layerDir);
+  };
+  const top = await lstat(join(layerDir, 'rules')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (top === undefined) return rules;
+  if (top.isSymbolicLink()) refuseLink('rules');
+  if (!top.isDirectory()) throw new HatsError('invalid-rule', `${where}: rules must be a folder of .md files`, layerDir);
   async function walk(rel: string): Promise<void> {
-    let entries;
-    try {
-      entries = await readdir(join(layerDir, rel), { withFileTypes: true });
-    } catch (error) {
-      if (rel === 'rules' && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw error;
-    }
-    for (const entry of entries) {
+    for (const entry of await readdir(join(layerDir, rel), { withFileTypes: true })) {
       const path = `${rel}/${entry.name}`;
-      if (entry.isSymbolicLink()) {
-        // Links aren't part of the layer's hash, so a change behind one would go unnoticed.
-        throw new HatsError('invalid-rule', `${where}: ${path} is a link; put the rule file itself in the folder`, layerDir);
-      }
+      if (entry.isSymbolicLink()) refuseLink(path);
       if (entry.isDirectory()) await walk(path);
       else if (entry.isFile() && entry.name.endsWith('.md')) {
         const content = await readFile(join(layerDir, path), 'utf8');
-        rules.push({ path: path.slice('rules/'.length), content, ...parseRule(content, `${where}: ${path}`) });
+        const parsed = parseRule(content, `${where}: ${path}`);
+        const imports = await relativeImports(parsed.body, dirname(join(layerDir, path)));
+        rules.push({ path: path.slice('rules/'.length), content, ...parsed, ...(imports.length > 0 ? { imports } : {}) });
       }
     }
   }
   await walk('rules');
   return rules.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** `@file` imports that name a real file beside the rule. Checking the file exists rules out @mentions and package names. */
+async function relativeImports(body: string, dir: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const [, target] of body.matchAll(/(?:^|\s)@([^\s`~/][^\s`]*)/g)) {
+    const path = target!.replace(/[.,;:)]+$/, '');
+    if (path !== '' && (await access(join(dir, path)).then(() => true, () => false))) found.push(path);
+  }
+  return [...new Set(found)];
+}
+
+/**
+ * Parses frontmatter as Claude Code does: when strict YAML fails, plain top-level values such as
+ * `paths: **\/*.ts` or `description: Style: be strict` are quoted and tried again.
+ */
+function parseFrontmatter(text: string): unknown {
+  try {
+    return parseYaml(text);
+  } catch (error) {
+    const quoted = text.replace(/^([A-Za-z0-9_-]+):[ \t]+([^\s"'[{|>].*?)[ \t]*$/gm, (_, key: string, value: string) => `${key}: ${JSON.stringify(value)}`);
+    try {
+      return parseYaml(quoted);
+    } catch {
+      throw error;
+    }
+  }
 }
 
 function parseRule(content: string, where: string): Pick<RuleFile, 'body' | 'scope'> {
@@ -51,11 +81,11 @@ function parseRule(content: string, where: string): Pick<RuleFile, 'body' | 'sco
   const body = content.slice(match[0].length).trim();
   let data: unknown;
   try {
-    data = parseYaml(match[1] ?? '');
+    data = parseFrontmatter(match[1] ?? '');
   } catch (error) {
     // Claude Code would load the rule with no scope at all; say so at build time instead.
     const reason = (error as Error).message.split('\n')[0];
-    throw new HatsError('invalid-rule', `${where}: frontmatter is not valid YAML (${reason}). Quote glob patterns that start with "*".`);
+    throw new HatsError('invalid-rule', `${where}: frontmatter is not valid YAML (${reason}). Quote list items that start with "*".`);
   }
   const paths = data !== null && typeof data === 'object' ? (data as Record<string, unknown>).paths : undefined;
   if (paths === undefined || paths === null) return { body };
@@ -69,7 +99,8 @@ function parseRule(content: string, where: string): Pick<RuleFile, 'body' | 'sco
 
 /**
  * Where a profile's rules go in the Claude root. Each layer gets a folder numbered by wearing order,
- * which keeps layers of the same name apart (a hat and a profile may share one).
+ * which keeps layers of the same name apart (a hat and a profile may share one). The numbers don't
+ * set load order: Claude Code reads the folders in whatever order the disk lists them.
  */
 export function claudeRuleFiles(profile: ResolvedProfile): { path: string; content: string }[] {
   const width = Math.max(2, String(profile.layers.length).length);
@@ -97,6 +128,22 @@ export function codexRulesText(layer: LoadedLayer): string {
       return `### Rule: ${rule.path.replace(/\.md$/, '')}\n\n${scope}${rule.body}`;
     })
     .join('\n\n');
+}
+
+/** A rule is copied alone, so a file it imports by relative path isn't there to load. */
+export function ruleImportFindings(profile: ResolvedProfile, host: HostId): Finding[] {
+  return profile.layers.flatMap((layer) =>
+    (layer.rules ?? [])
+      .filter((rule) => rule.imports !== undefined)
+      .map((rule) => ({
+        severity: 'soft' as const,
+        code: 'rule-import-not-copied',
+        message: `${layer.name}: rules/${rule.path} imports ${rule.imports!.map((p) => `@${p}`).join(', ')}, which isn't copied with it, so that text is lost. Put it in the rule itself.`,
+        host,
+        layer: layer.name,
+        path: `rules/${rule.path}`,
+      })),
+  );
 }
 
 /** Codex can't load a rule by path, so a scoped rule costs context in every session there. */

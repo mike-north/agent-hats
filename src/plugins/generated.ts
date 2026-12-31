@@ -21,6 +21,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   PAYLOAD_ADAPTER_FILENAME,
@@ -136,6 +137,11 @@ export async function projectPlugin(input: ProjectPluginInput): Promise<Generate
       fail('generated-plugin-hooks-invalid', `${label}: ${hooksYaml.path} is not a valid hooks file: ${firstLine(error)}`);
       return { name, layer, version, hosts: none, findings };
     }
+    const authored = files.get('hooks/hooks.json');
+    if (authored !== undefined && !sameJson(decode(authored.content), json)) {
+      const message = `${label}: hooks/hooks.json differs from ${hooksYaml.path} and is replaced by it; keep one of them`;
+      for (const host of hosts) findings.push({ severity: 'soft', code: 'plugin-hooks-json-replaced', message, host, layer, path: name });
+    }
     files.set('hooks/hooks.json', { path: 'hooks/hooks.json', content: encode(json) });
     const parsed = JSON.parse(json) as { hooks?: Record<string, unknown> };
     if (parsed.hooks && Object.keys(parsed.hooks).length > 0) {
@@ -237,6 +243,14 @@ async function writeTree(root: string, tree: Tree): Promise<void> {
 
 function byPath(a: TreeFile, b: TreeFile): number {
   return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+function sameJson(a: string, b: string): boolean {
+  try {
+    return isDeepStrictEqual(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
 }
 
 function encode(text: string): Uint8Array {

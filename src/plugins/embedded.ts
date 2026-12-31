@@ -44,10 +44,14 @@ export async function buildEmbeddedPlugin(layer: LoadedLayer, name: string, host
   };
 
   let tree: Tree;
+  const dependencies: string[] = [];
   try {
     // Read from the layer folder, so a plugin folder that is itself a link outside it is refused.
     const all = await readTree(layer.dir, {
       skip: (rel) => rel !== EMBEDDED_DIR && rel !== at && !rel.startsWith(`${at}/`),
+      onSkipDir: (rel) => {
+        if (rel.endsWith('/node_modules')) dependencies.push(rel);
+      },
     });
     tree = all.map((file) => ({ ...file, path: file.path.slice(at.length + 1) }));
   } catch (error) {
@@ -59,6 +63,10 @@ export async function buildEmbeddedPlugin(layer: LoadedLayer, name: string, host
   if (!manifest.ok) return failed('embedded-plugin-manifest-invalid', manifest.message);
   if (manifest.manifest.name !== name) {
     return failed('plugin-name-mismatch', `${manifest.manifest.path} names it "${manifest.manifest.name ?? ''}"; the folder and the manifest must agree`);
+  }
+  for (const path of dependencies) {
+    const message = `${layer.name}: ${path} is not installed; bundle what the plugin needs into its own files`;
+    for (const host of hosts) findings.push({ severity: 'soft', code: 'embedded-plugin-node-modules-skipped', message, host, layer: layer.name, path: name });
   }
   return projectPlugin({
     name,
