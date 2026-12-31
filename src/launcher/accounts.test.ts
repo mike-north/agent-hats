@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
-import { accountsFile, chooseAccount, readAccounts } from './accounts.ts';
+import { accountsFile, chooseAccount, OVERRIDING_AUTH_ENV, readAccounts, remoteControlBlockers } from './accounts.ts';
 import { launcherMain } from './cli.ts';
 import type { SpawnHost } from './run.ts';
 import { listSessions } from './state.ts';
@@ -39,6 +39,29 @@ describe('accounts.json', () => {
     [{ accounts: ['work'], profile: {} }, 'unknown key "profile"'],
   ])('refuses %j', async (config, message) => {
     await expect(readAccounts(accountsFile(await home(config)))).rejects.toThrow(message);
+  });
+});
+
+describe('what replaces the sign-in or turns Remote Control off', () => {
+  // From Claude's docs: authentication precedence, and Remote Control's requirements and errors.
+  it('drops every credential and provider variable that outranks /login', () => {
+    expect([...OVERRIDING_AUTH_ENV].sort()).toEqual([
+      'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_PROFILE',
+      'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', 'CLAUDE_CODE_OAUTH_SCOPES', 'CLAUDE_CODE_OAUTH_TOKEN',
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_BEDROCK',
+      'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_VERTEX',
+    ]);
+  });
+
+  it.each<[Record<string, string>, Record<string, unknown>, string[]]>([
+    [{}, {}, []],
+    [{ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_GROWTHBOOK: '1' }, {}, ['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_GROWTHBOOK']],
+    [{ CLAUDE_CODE_DISABLE_FEATURE_FLAGS: '1', ANTHROPIC_UNIX_SOCKET: '/s' }, {}, ['CLAUDE_CODE_DISABLE_FEATURE_FLAGS', 'ANTHROPIC_UNIX_SOCKET']],
+    [{ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }, {}, []],
+    [{ ANTHROPIC_BASE_URL: 'https://api.anthropic.com.evil.example' }, {}, ['ANTHROPIC_BASE_URL']],
+    [{}, { env: { ANTHROPIC_API_KEY: 'k' }, apiKeyHelper: 'x', disableRemoteControl: true }, ['ANTHROPIC_API_KEY', 'apiKeyHelper', 'disableRemoteControl']],
+  ])('finds blockers in %j and settings %j', (env, settings, expected) => {
+    expect(remoteControlBlockers(env, settings)).toEqual(expected);
   });
 });
 
@@ -87,7 +110,8 @@ describe('hats run --account', () => {
     const hats = (argv: string[], email = 'x@example.com', extra: Record<string, string> = {}) => {
       logs.length = 0;
       const dirs = argv[0] === 'run' ? ['--repo', repo, '--out', out] : [];
-      return launcherMain([...argv, ...dirs, '--catalog', FIXTURE_CATALOG], { env: { ...env, ...extra }, cwd: work, contributors: [], spawnHost: claude(email), log: (l) => logs.push(l) });
+      const split = argv.includes('--') ? argv.indexOf('--') : argv.length;
+      return launcherMain([...argv.slice(0, split), ...dirs, '--catalog', FIXTURE_CATALOG, ...argv.slice(split)], { env: { ...env, ...extra }, cwd: work, contributors: [], spawnHost: claude(email), log: (l) => logs.push(l) });
     };
     return { env, repo, out, logs, seen, hats, state: join(env.HOME as string, '.local', 'state', 'agent-hats') };
   }
@@ -104,12 +128,11 @@ describe('hats run --account', () => {
     expect(w.seen.map((s) => s.credentials)).toEqual([undefined, undefined, undefined]);
 
     await w.hats([...RUN, '--account', 'work'], 'me@work.example');
-    expect(w.logs.join('\n')).toContain('code-reviewer on account work (me@work.example)');
+    expect(w.logs.join('\n')).toContain('code-reviewer on account work (last signed in as me@work.example)');
     expect(w.seen[3]?.root).toBe(w.seen[0]?.root);
     expect(w.seen[3]?.credentials).toBe('me@work.example');
     await w.hats(RUN);
     expect(w.seen[4]?.credentials).toBe('plain@example.com');
-    expect(w.seen[4]?.env.AGENT_HATS_ACCOUNT).toBeUndefined();
   });
 
   it('leaves out shell credentials that would replace the sign-in, without printing them', async () => {
@@ -118,7 +141,7 @@ describe('hats run --account', () => {
     await w.hats([...RUN, '--account', 'work'], 'a@b.example', shell);
     expect(w.seen[0]?.env).not.toHaveProperty('ANTHROPIC_API_KEY');
     expect(w.seen[0]?.env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
-    expect(w.seen[0]?.env).toMatchObject({ ANTHROPIC_MODEL: 'm', AGENT_HATS_ACCOUNT: 'work' });
+    expect(w.seen[0]?.env).toMatchObject({ ANTHROPIC_MODEL: 'm' });
     expect(w.logs.join('\n')).toContain('left ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN out of the session');
     expect(w.logs.join('\n')).not.toMatch(/hunter/);
     await w.hats(RUN, 'a@b.example', shell);
@@ -127,7 +150,7 @@ describe('hats run --account', () => {
 
   it('says what the option costs until there is a sign-in, and what still turns Remote Control off', async () => {
     const w = await world();
-    const cost = 'takes a /login sign-in for each profile, account and machine';
+    const cost = 'takes a separate /login sign-in for each profile, account and machine';
     await w.hats(RUN, 'a@b.example', { ANTHROPIC_BASE_URL: 'https://gateway.example' });
     expect(w.logs.join('\n')).toContain('needs Remote Control (set by code-reviewer)');
     expect(w.logs.join('\n')).toContain(cost);
@@ -140,15 +163,57 @@ describe('hats run --account', () => {
 
   it('keeps one sign-in, and the shell credentials, for a profile without the option', async () => {
     const w = await world({ accounts: ['work'], default: 'work' }, false);
+    const run = () => w.hats(RUN, 'a@b.example', { ANTHROPIC_API_KEY: 'k', AGENT_HATS_ACCOUNT: 'gone' });
     expect(await w.hats([...RUN, '--account', 'work'])).toBe(1);
     expect(w.logs.join('\n')).toContain('set remoteControl: true in one of its hats');
     expect(w.seen).toHaveLength(0);
 
-    expect(await w.hats(RUN, 'a@b.example', { ANTHROPIC_API_KEY: 'k' })).toBe(0);
-    expect(w.logs.join('\n')).toContain("the default account work isn't used");
+    expect(await run()).toBe(0);
+    expect(w.logs.join('\n')).not.toMatch(/account (work|gone)|sign-in/);
     expect(w.seen[0]?.root).not.toContain('.accounts');
     expect(w.seen[0]?.env.ANTHROPIC_API_KEY).toBe('k');
     expect((await listSessions(w.state))[0]).not.toHaveProperty('account');
+    await writeFile(accountsFile(w.env), '{ broken');
+    expect(await run()).toBe(0);
+  });
+
+  it("doesn't pass the account on, so a profile launched inside a session keeps its own default", async () => {
+    const w = await world({ accounts: ['work', 'personal'], profiles: { 'code-reviewer': 'work' } });
+    await w.hats([...RUN, '--account', 'personal']);
+    await w.hats(RUN, 'x@example.com', w.seen[0]?.env);
+    expect(w.seen[1]?.root).toContain(join('.accounts', 'work'));
+  });
+
+  it.each([['--continue'], ['-c'], ['--resume=abc'], ['-r', 'abc']])('warns that %s takes an earlier conversation to the account', async (...flags) => {
+    const w = await world();
+    const warning = 'goes to account work whichever account it began on';
+    await w.hats([...RUN, '--account', 'work']);
+    expect(w.logs.join('\n')).not.toContain(warning);
+    await w.hats([...RUN, '--account', 'work', '--', ...flags]);
+    expect(w.logs.join('\n')).toContain(warning);
+    // No session id was recorded, so this resumes the newest conversation in the folder.
+    await w.hats(['resume']);
+    expect(w.logs.join('\n')).toContain(warning);
+  });
+
+  it('refuses --no-rebuild when the account has no build, or not the plain one', async () => {
+    const w = await world();
+    const asIs = [...RUN, '--account', 'work', '--no-rebuild'];
+    await w.hats(RUN);
+    expect(await w.hats(asIs)).toBe(3);
+    await w.hats([...RUN, '--account', 'work']);
+    expect(await w.hats(asIs)).toBe(0);
+    await writeFile(join(w.repo, 'hats', 'baseline', 'instructions.md'), 'A new rule.');
+    await w.hats(RUN);
+    expect(await w.hats(asIs)).toBe(3);
+    expect(w.logs.join('\n')).toContain('Launch it on work once without --no-rebuild');
+  });
+
+  it("won't move an isolated session, whose transcript isn't shared", async () => {
+    const w = await world();
+    await w.hats([...RUN, '--account', 'work', '--isolated']);
+    expect(await w.hats(['resume', '--account', 'personal'])).toBe(1);
+    expect(w.seen).toHaveLength(1);
   });
 
   it("won't resume an account's session on another sign-in after the option is turned off", async () => {

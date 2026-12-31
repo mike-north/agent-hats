@@ -28,8 +28,8 @@ Run options:
                             env AGENT_HATS_LOGIN_CLAUDE / AGENT_HATS_LOGIN_CODEX)
   --account <name>          Claude account to sign in with, listed in
                             ~/.config/agent-hats/accounts.json. Only for profiles that need
-                            Remote Control (remoteControl: true); you sign in once for each
-                            profile, account and machine (default: AGENT_HATS_ACCOUNT, then
+                            Remote Control (remoteControl: true); you sign in separately for
+                            each profile, account and machine (default: AGENT_HATS_ACCOUNT, then
                             the defaults in that file, then the profile's own login)
   --isolated                Link nothing from your real home and sync no trust
   --no-watch                Sync trust at launch and exit only, not while the session runs
@@ -94,15 +94,15 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       const [profile] = positionals;
       if (!profile) throw new Error('hats run needs a profile name.');
       const host = hostFromCli(values.host);
-      // Codex has no accounts here: a default is ignored, and runProfile refuses an explicit one.
-      const account = host === 'claude-code' ? await chooseAccount({ requested: values.account, profile, env }) : values.account;
+      // Codex has no accounts here: runProfile ignores a default and refuses an explicit one.
+      const account = values.account !== undefined && host === 'claude-code' ? await chooseAccount({ requested: values.account, profile, env }) : values.account;
       return await runProfile({
         ...seams,
         ...common,
         profile,
         host,
         account,
-        accountRequired: values.account !== undefined,
+        defaultAccount: () => chooseAccount({ profile, env }),
         repoDir: resolve(values.repo ?? '.'),
         cwd: values.cwd ? resolve(values.cwd) : seams.cwd,
       });
@@ -124,6 +124,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
     let account = record.account;
     if (values.account !== undefined && values.account !== record.account) {
+      if (record.bookkeeping === 'none') throw new Error(`Session ${record.id} ran with --isolated, so only its own root has the conversation; it can't move to another account.`);
       account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, profile: record.profile, env }) : values.account;
       log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the profile's own login"}; resuming on ${account} sends the whole conversation to that account.`);
     }
@@ -131,8 +132,6 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       ...seams,
       ...common,
       account,
-      // Never move a session to another sign-in without being asked.
-      accountRequired: account !== undefined,
       out: values.out ?? record.outDir,
       profile: record.profile,
       host: record.host,

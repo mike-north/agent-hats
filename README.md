@@ -66,8 +66,9 @@ export default defineHat({ name: 'orchestrated', remoteControl: true });
 
 It's off by default, and one layer saying `true` is enough for the profile. It states a need; you
 still start Remote Control yourself. **It costs sign-ins:** Remote Control only works with a
-`/login` sign-in, and Claude keeps one for each config folder, so you sign in once for each
-profile, account and machine. Two such profiles on two accounts and two machines are eight sign-ins.
+`/login` sign-in, and Claude keeps one for each config folder, so you sign in separately
+for each profile, account and machine. Two such profiles on two accounts and two machines are eight
+sign-ins. Each one expires, and you then make it again.
 
 In return, you can choose the account when you launch. List your names for them in
 `~/.config/agent-hats/accounts.json`, on your machine only. It holds no credentials:

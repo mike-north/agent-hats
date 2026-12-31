@@ -3,8 +3,8 @@
  *
  * Only for profiles that need Remote Control (LayerContent.remoteControl); the rest keep one
  * sign-in each. An account is only a name. Each profile and account pair gets its own config root and login
- * files, and Claude Code keeps one login per config folder, so every pair signs in once and stays
- * signed in. That is Claude's documented way to use several accounts:
+ * files, and Claude Code keeps one login per config folder, so every pair has its own sign-in to make
+ * and renew. That is Claude's documented way to use several accounts:
  * https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts
  *
  * Names and defaults live in $XDG_CONFIG_HOME/agent-hats/accounts.json on the person's machine,
@@ -105,9 +105,15 @@ export const OVERRIDING_AUTH_ENV: readonly string[] = [
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_API_KEY',
   'CLAUDE_CODE_OAUTH_TOKEN',
+  // `claude auth login` signs in with these instead of opening a browser.
+  'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
+  'CLAUDE_CODE_OAUTH_SCOPES',
   'ANTHROPIC_PROFILE',
   'ANTHROPIC_FEDERATION_RULE_ID',
 ];
@@ -119,14 +125,17 @@ export const OVERRIDING_AUTH_ENV: readonly string[] = [
  */
 export function remoteControlBlockers(childEnv: Env, settings: Record<string, unknown> | undefined): string[] {
   const env: Env = { ...childEnv, ...(isObject(settings?.env) ? (settings.env as Env) : {}) };
-  const found = [...OVERRIDING_AUTH_ENV, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS'].filter((key) => env[key]);
-  if (settings?.apiKeyHelper) found.push('apiKeyHelper');
+  const found = [...OVERRIDING_AUTH_ENV, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'CLAUDE_CODE_DISABLE_FEATURE_FLAGS', 'DISABLE_GROWTHBOOK', 'ANTHROPIC_UNIX_SOCKET'].filter((key) => env[key]);
+  for (const key of ['apiKeyHelper', 'disableRemoteControl']) if (settings?.[key]) found.push(key);
   const base = env.ANTHROPIC_BASE_URL;
   if (base && !(URL.canParse(base) && new URL(base).hostname === 'api.anthropic.com')) found.push('ANTHROPIC_BASE_URL');
   return found;
 }
 
-/** The account's email as Claude recorded it at sign-in, for the launch message. */
+/**
+ * The email Claude last recorded for this root, for messages only. Claude doesn't document the field,
+ * and it can outlive the sign-in, so nothing is decided from it.
+ */
 export function signedInEmail(claudeJson: Record<string, unknown> | undefined): string | undefined {
   const account = claudeJson?.oauthAccount;
   return isObject(account) && typeof account.emailAddress === 'string' ? account.emailAddress : undefined;

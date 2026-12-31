@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile, appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { summarize } from '../src/cli.ts';
 import { compile } from '../src/core/compile.ts';
 import { HatsError } from '../src/core/errors.ts';
 import { loadLayer, parsePluginRef, resolveProfile } from '../src/core/load.ts';
@@ -38,7 +39,9 @@ describe('resolveProfile', () => {
     const compiled = async () => (await compile({ repoDir: repo, profile: 'pm', catalog, outDir: join(repo, 'out') })).build;
     expect(await compiled()).not.toHaveProperty('remoteControl');
     await writeFile(hat, JSON.stringify({ ...JSON.parse(await readFile(hat, 'utf8')), remoteControl: true }));
-    expect((await compiled()).remoteControl).toEqual(['avoid-coding']);
+    const build = await compiled();
+    expect(build.remoteControl).toEqual(['avoid-coding']);
+    expect(summarize({ profile: 'pm', outDir: '/o', build, changes: [], failed: false })).toContain('needed by avoid-coding, so it takes a separate Claude sign-in');
   });
 
   it('turns a missing hat into a hard profile-level finding', async () => {
