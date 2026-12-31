@@ -66,8 +66,8 @@ Only plugins stored in the marketplace's own repository install. An entry that p
 (github, url, git-subdir, npm) is a hard finding. Claude Code starts one server when two plugins
 declare MCP servers with the same command and arguments.
 
-Each rule is copied on its own, so a file it pulls in with a relative `@import` is lost, and
-`node_modules` in an embedded plugin isn't installed. Both are soft findings. Links under `rules/`
+Only the `.md` files under `rules/` are copied, so anything else a rule pulls in with a relative
+`@import` is lost, and `node_modules` in an embedded plugin isn't installed. Both are soft findings. Links under `rules/`
 are refused.
 
 `rules/` holds instructions. Approval rules are separate: `permissions.claude-code.json` and

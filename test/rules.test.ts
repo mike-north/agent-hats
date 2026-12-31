@@ -63,6 +63,7 @@ describe('rules files', () => {
 
   it.each([
     ['frontmatter that is not YAML', '---\npaths:\n  - **/*.ts\n---\nx\n'],
+    ['a value Claude Code cannot parse', '---\ndescription: Use when editing:\npaths: "src/**"\n---\nx\n'],
     ['paths that are not strings', '---\npaths: [1]\n---\nx\n'],
   ])('refuses %s instead of loading the rule unscoped', async (_, content) => {
     const repo = await repoWith({ 'hats/baseline/rules/bad.md': content });
@@ -72,6 +73,7 @@ describe('rules files', () => {
 
   it.each([
     ['paths: **/*.ts', ['**/*.ts']],
+    ['paths: {src,lib}/**/*.ts', ['{src,lib}/**/*.ts']],
     ['description: Style: be strict\npaths:\n  - "src/**"', ['src/**']],
   ])('reads the loose YAML Claude Code accepts: %s', async (front, scope) => {
     const repo = await repoWith({ 'hats/baseline/rules/a.md': `---\n${front}\n---\nx\n` });
@@ -88,7 +90,7 @@ describe('rules files', () => {
   });
 
   it('reports an imported file that is left behind, but not a mention', async () => {
-    const repo = await repoWith({ 'hats/baseline/rules/a.md': 'See @../notes.txt. Ask @someone about @scope/pkg.\n', 'hats/baseline/notes.txt': 'n' });
+    const repo = await repoWith({ 'hats/baseline/rules/a.md': 'See @../notes.txt. Ask @someone about @scope/pkg. Also @b.md.\n', 'hats/baseline/rules/b.md': 'y\n', 'hats/baseline/notes.txt': 'n' });
     const result = await buildPm(repo, await tempDir());
     const found = result.build.findings.filter((f) => f.code === 'rule-import-not-copied');
     expect(found.map((f) => f.host)).toEqual(['claude-code', 'codex']);

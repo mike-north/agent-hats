@@ -9,7 +9,7 @@
  * Not to be confused with `rules.codex.rules`, which holds Codex approval rules.
  */
 import { access, lstat, readdir, readFile } from 'node:fs/promises';
-import { dirname, join, posix } from 'node:path';
+import { dirname, join, posix, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { Finding, HostId, LoadedLayer, ResolvedProfile, RuleFile } from '../types.ts';
 import { HOST_FILES, HOST_ROOT_DIR } from '../types.ts';
@@ -39,7 +39,7 @@ export async function loadRules(layerDir: string, where: string): Promise<RuleFi
       else if (entry.isFile() && entry.name.endsWith('.md')) {
         const content = await readFile(join(layerDir, path), 'utf8');
         const parsed = parseRule(content, `${where}: ${path}`);
-        const imports = await relativeImports(parsed.body, dirname(join(layerDir, path)));
+        const imports = await relativeImports(parsed.body, join(layerDir, 'rules'), dirname(join(layerDir, path)));
         rules.push({ path: path.slice('rules/'.length), content, ...parsed, ...(imports.length > 0 ? { imports } : {}) });
       }
     }
@@ -48,12 +48,17 @@ export async function loadRules(layerDir: string, where: string): Promise<RuleFi
   return rules.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-/** `@file` imports that name a real file beside the rule. Checking the file exists rules out @mentions and package names. */
-async function relativeImports(body: string, dir: string): Promise<string[]> {
+/**
+ * `@file` imports that name a real file beside the rule. Checking the file exists rules out
+ * @mentions and package names. Another rule of the same layer is copied too, so it isn't listed.
+ */
+async function relativeImports(body: string, rulesDir: string, dir: string): Promise<string[]> {
   const found: string[] = [];
   for (const [, target] of body.matchAll(/(?:^|\s)@([^\s`~/][^\s`]*)/g)) {
     const path = target!.replace(/[.,;:)]+$/, '');
-    if (path !== '' && (await access(join(dir, path)).then(() => true, () => false))) found.push(path);
+    const full = join(dir, path);
+    if (full.endsWith('.md') && full.startsWith(rulesDir + sep)) continue;
+    if (path !== '' && (await access(full).then(() => true, () => false))) found.push(path);
   }
   return [...new Set(found)];
 }
@@ -61,12 +66,16 @@ async function relativeImports(body: string, dir: string): Promise<string[]> {
 /**
  * Parses frontmatter as Claude Code does: when strict YAML fails, plain top-level values such as
  * `paths: **\/*.ts` or `description: Style: be strict` are quoted and tried again.
+ * Which values count was matched to Claude Code 2.1.358 by running it: anything it would load unscoped
+ * must still fail here.
  */
 function parseFrontmatter(text: string): unknown {
   try {
     return parseYaml(text);
   } catch (error) {
-    const quoted = text.replace(/^([A-Za-z0-9_-]+):[ \t]+([^\s"'[{|>].*?)[ \t]*$/gm, (_, key: string, value: string) => `${key}: ${JSON.stringify(value)}`);
+    const quoted = text.replace(/^([A-Za-z_-]+):[ \t]+(.+?)[ \t]*$/gm, (line, key: string, value: string) =>
+      /^(".*"|'.*')$/.test(value) || !/[{}[\]*&#!|>%@`]|: /.test(value) ? line : `${key}: ${JSON.stringify(value)}`,
+    );
     try {
       return parseYaml(quoted);
     } catch {
@@ -130,7 +139,7 @@ export function codexRulesText(layer: LoadedLayer): string {
     .join('\n\n');
 }
 
-/** A rule is copied alone, so a file it imports by relative path isn't there to load. */
+/** Only rules files are copied, so any other file a rule imports by relative path isn't there to load. */
 export function ruleImportFindings(profile: ResolvedProfile, host: HostId): Finding[] {
   return profile.layers.flatMap((layer) =>
     (layer.rules ?? [])
