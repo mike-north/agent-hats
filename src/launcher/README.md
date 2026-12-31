@@ -24,14 +24,20 @@ also works.
 4. **Trust in**, from your own config, then from the session home's. Claude: an allowlist from
    `.claude.json` into the profile's. Codex: `[projects."<path>"] trust_level` entries into the
    compiled `config.toml`.
-5. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
+5. **The hats' MCP servers** (Claude). Written into the profile's `.claude.json`, where Claude keeps a
+   user's own, so a project's server of the same name still wins. `hat-mcp-servers.json` beside that
+   file records which ones came from hats. One the hats drop is removed unless it was changed since.
+   A server you saved there under the same name is kept in that record and put back when the hats drop
+   theirs, with a note each time. Claude started on the
+   root without `hats run` doesn't get later changes to them.
+6. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
    string every time: Claude keys its Keychain entry to it). Ambient `CLAUDE_CONFIG_DIR`,
    `CODEX_HOME`, `CODEX_SQLITE_HOME` are scrubbed. Also set: `AGENT_HATS_PROFILE`, `_HOST`,
    `_SESSION`, `_REAL_CLAUDE_DIR`, `_REAL_CODEX_HOME` (so a nested `hats run` finds the real homes).
    Claude gets `--plugin-dir` per `launch.pluginDirs`, then `launch.args`, then `--session-id <uuid>`
    unless your args pick a session or run a subcommand. Codex gets `launch.args`, then
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
-6. **On exit.** Restore links, write trust granted in this session back to the session home (trust key only, false -> true only), find
+7. **On exit.** Restore links, write trust granted in this session back to the session home (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
    `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
    written by then costs a note; `hats run` still returns the host's exit code. For Claude, print what else changed in the
@@ -179,7 +185,7 @@ status line.
 - Copied in: `hasCompletedOnboarding`, `lastOnboardingVersion`, `theme`, and per project
   `hasTrustDialogAccepted`, `hasCompletedProjectOnboarding`, `projectOnboardingSeenCount`,
   `hasClaudeMdExternalIncludesApproved`. Booleans only grant, counters only grow.
-- Never copied: `mcpServers` (top level and per project), `enabledMcpjsonServers`,
+- Never copied from your real file: `mcpServers` (top level and per project), `enabledMcpjsonServers`,
   `disabledMcpjsonServers`, `enableAllProjectMcpServers`, `allowedTools`, `oauthAccount`, `userID`,
   `customApiKeyResponses`, `bypassPermissionsModeAccepted`, and anything else not listed above.
 - Writes go through symlinks (a dotfiles-managed `~/.claude.json` stays a link) and keep the

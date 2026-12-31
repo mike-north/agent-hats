@@ -20,7 +20,8 @@
 | Path | What it is |
 | --- | --- |
 | src/types.ts, src/core/, src/cli.ts, src/index.ts | the compiler (load, merge, write) and CLI |
-| src/plugins/ | plugin install from aipm marketplaces |
+| src/content/ | a hat's own skills, subagents, commands, hooks and MCP servers, placed as user-level content |
+| src/plugins/ | plugins: from aipm marketplaces and embedded in a hat |
 | src/launcher/, src/sync/ | `hats run` / `hats resume` and state sync with the real home |
 | src/hooks/subagent-guard/ | per-subagent tool limits as a generated PreToolUse hook |
 | src/watch/ | trust watcher: carries host trust decisions back to the real home |
@@ -33,13 +34,13 @@ Sibling modules plug into a build as a `BuildContributor` (see `src/types.ts`); 
 ## Layer folder conventions
 
 Core reads `instructions.md`, `instructions.<host>.md`, `system-prompt.md`, `system-prompt.<host>.md`,
-`settings.claude-code.json`, `settings.codex.toml`, `permissions.claude-code.json`, `rules.codex.rules`
-and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/plugins/ reads
-`skills/`, `agents/`, `commands/`, `hooks/claude.yaml` and `.mcp.json`. Every file in the folder counts
+`settings.claude-code.json`, `settings.codex.toml`, `permissions.claude-code.json`, `rules.codex.rules`,
+`rules/**/*.md` and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/content/ reads
+`skills/`, `agents/`, `commands/`, `hooks/`, `scripts/` and `.mcp.json`; src/plugins/ reads `plugins/<name>/`. Every file in the folder counts
 toward the layer's hash.
 
 ## Contributors
 
 `src/contributors.ts` lists the sibling entry files the CLI loads. Each exports a factory
-(`createPluginsContributor`, `createSubagentGuardContributor`) or a ready contributor
+(`createPluginsContributor`, `createSubagentGuardContributor`, `createContentContributor`) or a ready contributor
 (`pluginsContributor`, `subagentGuardContributor`).

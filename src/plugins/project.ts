@@ -1,56 +1,31 @@
 /**
- * Generated plugins: a hat's or profile's own plugin-shaped content, wrapped so it installs like a
- * marketplace plugin.
- *
- * A layer folder may hold `skills/`, `agents/`, `commands/`, `hooks/` (authored as
- * `hooks/claude.yaml`, as in aipm), `scripts/` and `.mcp.json`. When any of `skills/`, `agents/`,
- * `commands/`, `.mcp.json` or a hooks YAML is present, the layer gets one generated plugin:
- *
- * - name: the hat's name, or `<profile>-profile` for a profile's top layer;
- * - marketplace: `agent-hats`, so on Codex it is `<name>@agent-hats`;
- * - manifests: `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` from the normalizer's
- *   scaffolds, with version `0.0.0-h<first 12 hex of the layer hash>`, so a changed hat lands in a
- *   new Codex version folder. No root `plugin.json`, so Codex reads it in the legacy format, where
- *   `hooks/hooks.json` is found without a manifest entry;
- * - hooks: `hooks/claude.yaml` becomes `hooks/hooks.json` through the normalizer (both hosts read
- *   that file), plus the normalizer's payload adapter, as aipm's build does;
- * - skills: projected per host with the normalizer's `projectPluginForHosts` (audience and other
- *   frontmatter keys), and each host's result is checked with the normalizer's validator.
+ * Turning an authored plugin folder into each host's form, with the normalizer: hooks YAML to JSON
+ * (plus the payload adapter), skills projected per host (audience and other frontmatter keys), and
+ * the result validated. Used for plugins embedded in a hat (embedded.ts). src/content/ uses the same
+ * steps, without the plugin validation, for the hat's own skills and hooks.
  */
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   PAYLOAD_ADAPTER_FILENAME,
   PAYLOAD_ADAPTER_SOURCE,
   convertClaudeHooksYamlToJson,
   projectPluginForHosts,
-  scaffoldClaudeFiles,
-  scaffoldCodexFiles,
   validateClaudePlugin,
   validateCodexPlugin,
 } from '@ai-plugin-marketplace/normalizer';
 import type { Finding as NormalizerFinding, HostFileChange, HostTarget } from '@ai-plugin-marketplace/normalizer';
 
-import type { Finding, HostId, LoadedLayer } from '../types.ts';
-import { readTree, TreeError, type Tree, type TreeFile } from './tree.ts';
-
-export const GENERATED_MARKETPLACE = 'agent-hats';
-
-/** Top-level entries of a layer folder that belong to its generated plugin. */
-export const GENERATED_CONTENT: readonly string[] = ['skills', 'agents', 'commands', 'hooks', 'scripts', '.mcp.json'];
-/** Entries whose presence makes a layer get a generated plugin. */
-const TRIGGERS: readonly string[] = ['skills/', 'agents/', 'commands/', '.mcp.json', 'hooks/claude.yaml', 'hooks/claude.yml'];
+import type { Finding, HostId } from '../types.ts';
+import type { Tree, TreeFile } from './tree.ts';
 
 const TARGET_FOR: Readonly<Record<HostId, HostTarget>> = { 'claude-code': 'claude', codex: 'codex' };
 
-export function generatedPluginName(layer: Pick<LoadedLayer, 'kind' | 'name'>): string {
-  return layer.kind === 'profile' ? `${layer.name}-profile` : layer.name;
-}
-
-export interface GeneratedPlugin {
+export interface ProjectedPlugin {
   name: string;
   layer: string;
   version: string;
@@ -59,47 +34,30 @@ export interface GeneratedPlugin {
   findings: readonly Finding[];
 }
 
-/** Reads a layer's plugin-shaped content. Undefined when the layer has none. */
-export async function readLayerContent(layer: LoadedLayer): Promise<Tree | undefined> {
-  const tree = await readTree(layer.dir, {
-    skip: (rel) => !GENERATED_CONTENT.some((top) => rel === top || rel.startsWith(`${top}/`)),
-  });
-  const triggered = tree.some((file) => TRIGGERS.some((t) => (t.endsWith('/') ? file.path.startsWith(t) : file.path === t)));
-  return triggered ? tree : undefined;
+export interface ProjectPluginInput {
+  name: string;
+  version: string;
+  layer: string;
+  /** The plugin's files by path, manifests included. */
+  files: Map<string, TreeFile>;
+  hosts: readonly HostId[];
+  /** Findings so far; more are added to it. */
+  findings: Finding[];
+  /** Check the result against each host's plugin rules. Off for content that won't be a plugin. */
+  validate?: boolean;
 }
 
 /**
- * Builds a layer's generated plugin for every host. Returns undefined when the layer has no
- * plugin-shaped content. Never throws for problems in the content: they come back as findings.
+ * Never throws for problems in the content: they come back as findings, and a host with a hard one
+ * gets no tree.
  */
-export async function buildGeneratedPlugin(layer: LoadedLayer, hosts: readonly HostId[]): Promise<GeneratedPlugin | undefined> {
-  const name = generatedPluginName(layer);
-  const version = `0.0.0-h${layer.hash.slice(0, 12)}`;
-  const findings: Finding[] = [];
+export async function projectPlugin(input: ProjectPluginInput): Promise<ProjectedPlugin> {
+  const { name, version, layer, files, hosts, findings } = input;
+  const label = input.validate === false ? layer : `${layer}: plugin ${name}`;
   const none = { 'claude-code': undefined, codex: undefined } as Record<HostId, Tree | undefined>;
   const fail = (code: string, message: string, host?: HostId): void => {
-    for (const h of host ? [host] : hosts) findings.push({ severity: 'hard', code, message, host: h, layer: layer.name, path: name });
+    for (const h of host ? [host] : hosts) findings.push({ severity: 'hard', code, message, host: h, layer, path: name });
   };
-
-  let content: Tree | undefined;
-  try {
-    content = await readLayerContent(layer);
-  } catch (error) {
-    if (!(error instanceof TreeError)) throw error;
-    fail('generated-plugin-unreadable', `${layer.name}: ${error.message}`);
-    return { name, layer: layer.name, version, hosts: none, findings };
-  }
-  if (content === undefined) return undefined;
-
-  // Authored source -> common form: manifests and hooks.
-  const files = new Map<string, TreeFile>();
-  for (const file of content) files.set(file.path, file);
-  const description = `Generated by agent-hats from the ${layer.kind} "${layer.name}".`;
-  for (const scaffold of [...scaffoldClaudeFiles(name, { description }), ...scaffoldCodexFiles(name, { description })]) {
-    const manifest = JSON.parse(scaffold.content) as Record<string, unknown>;
-    manifest['version'] = version;
-    files.set(scaffold.path, { path: scaffold.path, content: encode(`${JSON.stringify(manifest, null, 2)}\n`) });
-  }
   const hooksYaml = files.get('hooks/claude.yaml') ?? files.get('hooks/claude.yml');
   if (hooksYaml !== undefined) {
     files.delete('hooks/claude.yaml');
@@ -108,8 +66,13 @@ export async function buildGeneratedPlugin(layer: LoadedLayer, hosts: readonly H
     try {
       json = convertClaudeHooksYamlToJson(decode(hooksYaml.content));
     } catch (error) {
-      fail('generated-plugin-hooks-invalid', `${layer.name}: ${hooksYaml.path} is not a valid hooks file: ${firstLine(error)}`);
-      return { name, layer: layer.name, version, hosts: none, findings };
+      fail('plugin-hooks-invalid', `${label}: ${hooksYaml.path} is not a valid hooks file: ${firstLine(error)}`);
+      return { name, layer, version, hosts: none, findings };
+    }
+    const authored = files.get('hooks/hooks.json');
+    if (authored !== undefined && !sameJson(decode(authored.content), json)) {
+      const message = `${label}: hooks/hooks.json differs from ${hooksYaml.path} and is replaced by it; keep one of them`;
+      for (const host of hosts) findings.push({ severity: 'soft', code: 'plugin-hooks-json-replaced', message, host, layer, path: name });
     }
     files.set('hooks/hooks.json', { path: 'hooks/hooks.json', content: encode(json) });
     const parsed = JSON.parse(json) as { hooks?: Record<string, unknown> };
@@ -126,31 +89,35 @@ export async function buildGeneratedPlugin(layer: LoadedLayer, hosts: readonly H
     const stage = join(scratch, 'source', name);
     await writeTree(stage, common);
     const projection = projectPluginForHosts({ pluginDir: stage, targets: hosts.map((h) => TARGET_FOR[h]), plugin: name });
-    for (const finding of projection.findings) findings.push(...mapFinding(finding, layer.name, name, hosts));
+    for (const finding of projection.findings) findings.push(...mapFinding(finding, layer, name, hosts));
     const sourceBroken = projection.findings.some((f) => f.severity === 'hard');
 
     const result = { ...none };
     for (const projected of projection.hosts) {
       const host = hosts.find((h) => TARGET_FOR[h] === projected.target);
       if (host === undefined) continue;
-      findings.push(...projected.findings.flatMap((f) => mapFinding(f, layer.name, name, [host])));
+      findings.push(...projected.findings.flatMap((f) => mapFinding(f, layer, name, [host])));
       if (sourceBroken || projected.findings.some((f) => f.severity === 'hard')) continue;
       let tree: Tree;
       try {
         tree = applyChanges(common, projected.changes);
       } catch (error) {
-        fail('generated-plugin-projection-failed', `${layer.name}: ${firstLine(error)}`, host);
+        fail('plugin-projection-failed', `${label}: ${firstLine(error)}`, host);
+        continue;
+      }
+      if (input.validate === false) {
+        result[host] = tree;
         continue;
       }
       const check = join(scratch, host, name);
       await writeTree(check, tree);
       const validation = host === 'claude-code' ? validateClaudePlugin(check) : validateCodexPlugin(check);
-      const mapped = validation.flatMap((f) => mapFinding(f, layer.name, name, [host]));
+      const mapped = validation.flatMap((f) => mapFinding(f, layer, name, [host]));
       findings.push(...mapped);
       if (mapped.some((f) => f.severity === 'hard')) continue;
       result[host] = tree;
     }
-    return { name, layer: layer.name, version, hosts: result, findings };
+    return { name, layer, version, hosts: result, findings };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -212,6 +179,14 @@ async function writeTree(root: string, tree: Tree): Promise<void> {
 
 function byPath(a: TreeFile, b: TreeFile): number {
   return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+function sameJson(a: string, b: string): boolean {
+  try {
+    return isDeepStrictEqual(JSON.parse(a), JSON.parse(b));
+  } catch {
+    return false;
+  }
 }
 
 function encode(text: string): Uint8Array {

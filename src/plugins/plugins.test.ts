@@ -120,14 +120,13 @@ describe('plugins contributor with a local aipm-style marketplace', () => {
     };
   };
 
-  it('installs marketplace and generated plugins for Claude Code as --plugin-dir folders', async () => {
+  it('installs marketplace plugins for Claude Code as --plugin-dir folders', async () => {
     const { claude } = await build();
     expect(claude.findings?.filter((f) => f.severity === 'hard')).toEqual([]);
     expect(claude.launch?.pluginDirs).toEqual([
       '.claude/agent-hats/plugins/demo-market/code-review',
       '.claude/agent-hats/plugins/demo-market/claude-only',
       '.claude/agent-hats/plugins/demo-market/legacy-tool',
-      '.claude/agent-hats/plugins/agent-hats/reviewer',
     ]);
     expect(claude.settings).toBeUndefined();
     const files = writes(claude);
@@ -136,15 +135,6 @@ describe('plugins contributor with a local aipm-style marketplace', () => {
       'name: review',
     );
     expect(files.get('.claude/agent-hats/plugins/demo-market/code-review/hooks/check.sh')?.mode).toBe(0o755);
-    // Generated plugin: manifest, converted hooks, payload adapter, Claude keeps disable-model-invocation.
-    const gen = '.claude/agent-hats/plugins/agent-hats/reviewer';
-    expect(JSON.parse(text(files.get(`${gen}/.claude-plugin/plugin.json`)))).toMatchObject({ name: 'reviewer' });
-    expect(JSON.parse(text(files.get(`${gen}/hooks/hooks.json`)))).toMatchObject({
-      hooks: { PostToolUse: [{ matcher: 'Write' }] },
-    });
-    expect(files.get(`${gen}/hooks/payload-adapter`)?.mode).toBe(0o755);
-    expect(files.has(`${gen}/hooks/claude.yaml`)).toBe(false);
-    expect(text(files.get(`${gen}/skills/notes/SKILL.md`))).toContain('disable-model-invocation: true');
     // The whole plugin folder is replaced on every build, and a lock records sources.
     expect(claude.changes?.[0]).toEqual({ type: 'remove', path: '.claude/agent-hats/plugins' });
     const lock = JSON.parse(text(files.get('.claude/agent-hats/plugins.lock.json')));
@@ -152,7 +142,6 @@ describe('plugins contributor with a local aipm-style marketplace', () => {
       'code-review',
       'claude-only',
       'legacy-tool',
-      'reviewer',
     ]);
     expect(lock.plugins[0].source).toEqual({
       marketplace: { kind: 'local', path: '../demo-market' },
@@ -175,17 +164,10 @@ describe('plugins contributor with a local aipm-style marketplace', () => {
     expect(files.has('.codex/plugins/cache/demo-market/code-review/0.2.0/skills/review/SKILL.md')).toBe(true);
     // Legacy manifest without a version installs as `local`.
     expect(files.has('.codex/plugins/cache/demo-market/legacy-tool/local/skills/lint/SKILL.md')).toBe(true);
-    // Generated plugin: version from the layer hash; disable-model-invocation relocated for Codex.
-    const genBase = [...files.keys()].find((p) => p.startsWith('.codex/plugins/cache/agent-hats/reviewer/'));
-    expect(genBase).toMatch(/^\.codex\/plugins\/cache\/agent-hats\/reviewer\/0\.0\.0-h[0-9a-z]{12}\//);
-    const genRoot = genBase!.split('/').slice(0, 6).join('/');
-    expect(text(files.get(`${genRoot}/skills/notes/SKILL.md`))).not.toContain('disable-model-invocation');
-    expect(text(files.get(`${genRoot}/skills/notes/agents/openai.yaml`))).toContain('allow_implicit_invocation: false');
     expect(codex.settings).toEqual({
       plugins: {
         'code-review@demo-market': { enabled: true },
         'legacy-tool@demo-market': { enabled: true },
-        'reviewer@agent-hats': { enabled: true },
       },
     });
     expect(codex.changes).toContainEqual({ type: 'remove', path: '.codex/plugins/cache/demo-market/code-review' });

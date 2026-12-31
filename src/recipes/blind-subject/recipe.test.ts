@@ -5,6 +5,7 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createContentContributor } from '../../content/index.ts';
 import { parse } from 'smol-toml';
 import { describe, expect, it } from 'vitest';
 import { copyFixtureRepo, FIXTURE_CATALOG } from '../../../test/helpers.ts';
@@ -236,9 +237,12 @@ describe('hats blind --host claude', () => {
 describe('hats blind --host codex', () => {
   it('turns Codex memories off, keeps SQLite state in the fresh root and links nothing', async () => {
     const w = await world();
+    await mkdir(join(w.repo, 'profiles', 'security-reviewer', 'scripts'), { recursive: true });
+    await writeFile(join(w.repo, 'profiles', 'security-reviewer', 'scripts', 's.mjs'), '');
+    await writeFile(join(w.repo, 'profiles', 'security-reviewer', '.mcp.json'), '{"mcpServers":{"m":{"command":"node","args":["${HAT_ROOT}/scripts/s.mjs"]}}}');
     let seen: { env: Record<string, string>; config: any; text: string; rootFiles: string[] } | undefined;
     const result = await runBlindSubject({
-      ...options(w),
+      ...options(w, { contributors: [createContentContributor()] }),
       profile: 'security-reviewer',
       host: 'codex',
       trustCwd: true,
@@ -256,6 +260,8 @@ describe('hats blind --host codex', () => {
     expect(seen.config.memories).toEqual({ generate_memories: false, use_memories: false });
     expect(readTrust(seen.text).get(w.work)).toBe('trusted');
     expect(readTrust(seen.text).has('/x')).toBe(false); // no trust from the real config
+    expect(seen.text).not.toContain(w.out); // a hat's server runs from the seat's copy
+    expect(seen.rootFiles.some((f) => seen!.config.mcp_servers.m.args[0] === join(seen!.env.CODEX_HOME as string, f))).toBe(true);
     expect(seen.env.CODEX_SQLITE_HOME).toBeUndefined();
     expect(seen.rootFiles).toContain('AGENTS.md');
     expect(seen.rootFiles.some((f) => f.startsWith('sessions'))).toBe(false);
