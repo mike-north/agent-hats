@@ -147,7 +147,7 @@ describe('startTrustWatcher (Claude)', () => {
     await writeFile(realFile, '{}');
     await writeFile(profileFile, '{}');
     const watcher = startTrustWatcher({ host: 'claude-code', realFile, profileFile, ...FAST });
-    await hostWrite(profileFile, '{"projects": ');
+    await hostWrite(profileFile, '{"primaryApiKey": hunter2');
     await until(async () => {
       await watcher.reconcileNow();
       return true;
@@ -156,6 +156,7 @@ describe('startTrustWatcher (Claude)', () => {
     await until(async () => (await readJson(realFile)).projects?.['/q']?.hasTrustDialogAccepted === true);
     const report = await watcher.stop();
     expect(report.errors.some((e) => /JSON/i.test(e))).toBe(true);
+    expect(report.errors.join()).not.toContain('hunter2');
     expect(report.trustWrittenBack).toEqual(['/q']);
   });
 

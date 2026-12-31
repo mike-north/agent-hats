@@ -79,6 +79,18 @@ const CLAUDE_SUBCOMMANDS = new Set([
   'upgrade', 'remote-control',
 ]);
 
+/**
+ * True when the args run a Claude subcommand instead of starting a conversation. With -p, Claude
+ * takes the same words as a prompt (tested with `stop -p` and `agents -p`). A -p after `--` belongs
+ * to something else, as in `mcp add web -- npx -p pkg bin`.
+ */
+export function claudeArgsRunSubcommand(args: readonly string[]): boolean {
+  if (args[0] === undefined || !CLAUDE_SUBCOMMANDS.has(args[0])) return false;
+  const end = args.indexOf('--');
+  const options = end === -1 ? args : args.slice(0, end);
+  return !options.some((a) => a === '--print' || /^-[A-Za-z]*p[A-Za-z]*$/.test(a)); // -p, or in a cluster such as -pd
+}
+
 /** True when the person's own args already choose a Claude session, or start none. */
 export function claudeArgsChooseSession(args: readonly string[]): boolean {
   if (args[0] !== undefined && CLAUDE_SUBCOMMANDS.has(args[0])) return true;

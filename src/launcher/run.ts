@@ -2,9 +2,10 @@
  * `hats run <profile> --host claude|codex` and `hats resume`.
  *
  * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
- * missing host build) -> links for login and bookkeeping -> trust sync in -> start the host with
- * its root env var -> on exit: restore links a host replaced, write trust grants back, record the
- * session for resume.
+ * missing host build) -> links for login and bookkeeping -> check that Claude won't delete shared
+ * history -> trust sync in -> start the host with its root env var -> on exit: restore links a host
+ * replaced, write trust grants back, record the session for resume, report what else changed in the
+ * profile's .claude.json.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,7 +16,8 @@ import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { build } from '../core/build.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
-import { claudeGlobalConfigPath, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { claudeGlobalConfigPath, readClaudeJson, syncClaudeJsonIn, writeBackClaudeTrust } from '../sync/claude-json.ts';
+import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-changes.ts';
 import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
@@ -24,6 +26,7 @@ import {
   bookkeepingLinks,
   CODEX_BYPASS_HOOK_TRUST_FLAG,
   claudeArgsChooseSession,
+  claudeArgsRunSubcommand,
   HOST_LABEL,
   hostBinary,
   SCRUBBED_ENV,
@@ -42,6 +45,7 @@ import {
   SESSION_ENV,
   stateDir as defaultStateDir,
 } from './paths.ts';
+import { historyPreflight } from './retention.ts';
 import { saveSession, type SessionRecord } from './state.ts';
 import { startLaunchTrustWatcher } from '../watch/index.ts';
 
@@ -76,12 +80,16 @@ export interface RunOptions {
   syncTrust?: boolean;
   /** Watch trust while the session runs (default true when trust syncs; src/watch/). */
   watchTrust?: boolean;
+  /** Claude only: after the session, report what changed in the profile's .claude.json (default true). */
+  reportChanges?: boolean;
   /** 'auto' rebuilds a stale profile; 'never' uses build.json as it is. */
   rebuild?: 'auto' | 'never';
   /** Freshness check without marketplace lookups (they count as unverified, not stale). */
   offline?: boolean;
   /** Codex only, opt-in: pass --dangerously-bypass-hook-trust. */
   codexBypassHookTrust?: boolean;
+  /** Claude only, opt-in: let this session clean up shared history as the real home would. */
+  allowHistoryCleanup?: boolean;
   /** Set by `hats resume`. */
   resume?: { hostSessionId: string | undefined; from: SessionRecord };
   /** Contributors for a rebuild (default: the CLI's defaultContributors()). */
@@ -146,7 +154,7 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   return result.build;
 }
 
-function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string) {
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, historyArgs: readonly string[]) {
   const user = [...(options.args ?? [])];
   const launchArgs = [...(status.launch.args ?? [])];
   let hostSessionId: string | undefined;
@@ -154,7 +162,7 @@ function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status
   const args: string[] = [];
   if (options.host === 'claude-code') {
     for (const dir of status.launch.pluginDirs ?? []) args.push('--plugin-dir', resolve(profileOut, dir));
-    args.push(...launchArgs);
+    args.push(...launchArgs, ...historyArgs);
     if (options.resume) {
       hostSessionId = options.resume.hostSessionId;
       if (hostSessionId) args.push('--resume', hostSessionId);
@@ -208,6 +216,20 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const links = [...login.links, ...(policy === 'link' ? bookkeepingLinks(options.host, real) : [])];
   const linkOutcomes = await ensureLinks(root, links, 'launch');
   const notes = [...login.notes, ...describeLinkOutcomes(linkOutcomes)];
+  const cwd = resolve(options.cwd ?? process.cwd());
+  let historyArgs: string[] = [];
+  if (options.host === 'claude-code') {
+    const history = await historyPreflight({
+      root,
+      cwd,
+      args: options.args ?? [],
+      startsSession: options.resume !== undefined || !claudeArgsRunSubcommand(options.args ?? []),
+      allowCleanup: options.allowHistoryCleanup ?? false,
+      now: now(),
+    });
+    historyArgs = history.args;
+    notes.push(...history.notes);
+  }
 
   if (syncTrust) {
     if (options.host === 'claude-code') {
@@ -220,7 +242,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   const id = randomUUID();
-  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id);
+  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, historyArgs);
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
   Object.assign(childEnv, status.launch.env ?? {}, bookkeepingEnv(options.host, real, policy));
@@ -231,7 +253,6 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   childEnv[REAL_CLAUDE_DIR_ENV] = real.claudeDir;
   childEnv[REAL_CODEX_HOME_ENV] = real.codexHome;
 
-  const cwd = resolve(options.cwd ?? process.cwd());
   const record: SessionRecord = {
     schema: 1,
     id,
@@ -266,13 +287,19 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
 
   let trustWrittenBack: string[] = [];
   if (prepared.syncTrust) {
-    if (prepared.record.host === 'claude-code') {
-      const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
-      trustWrittenBack = await writeBackClaudeTrust({ realFile, profileFile: join(prepared.root, '.claude.json') });
-    } else {
-      const result = await writeBackCodexTrust({ realConfig: join(prepared.real.codexHome, 'config.toml'), profileConfig: join(prepared.root, 'config.toml') });
-      trustWrittenBack = result.changed;
-      for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
+    try {
+      if (prepared.record.host === 'claude-code') {
+        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
+        trustWrittenBack = await writeBackClaudeTrust({ realFile, profileFile: join(prepared.root, '.claude.json') });
+      } else {
+        const result = await writeBackCodexTrust({ realConfig: join(prepared.real.codexHome, 'config.toml'), profileConfig: join(prepared.root, 'config.toml') });
+        trustWrittenBack = result.changed;
+        for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
+      }
+    } catch (error) {
+      // The session is over: a config file that can't be parsed, read or written costs a note, not
+      // the host's exit code or the session record.
+      notes.push(`couldn't write trust granted in the session back to your own ${HOST_LABEL[prepared.record.host]} config: ${(error as Error).message}`);
     }
   }
 
@@ -329,6 +356,34 @@ function signalNumber(signal: NodeJS.Signals): number | undefined {
   return table[signal];
 }
 
+/**
+ * Reads the profile's .claude.json before the host starts and returns a function that reads it
+ * again after the exit steps and describes the difference. Nothing is written, and a file that
+ * can't be read or compared costs a note, never the launch or the host's exit code. Error text is
+ * left out of the note, because a parse error can quote the file.
+ */
+async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<string[]>> {
+  const profileFile = join(prepared.root, '.claude.json');
+  const failed = [`couldn't tell what the session changed in ${profileFile}.`];
+  const before = await readClaudeJson(profileFile).then((json) => json ?? {}, () => undefined);
+  return async () => {
+    if (!before) return failed;
+    try {
+      const after = (await readClaudeJson(profileFile)) ?? {};
+      let real: Record<string, unknown> | undefined;
+      if (prepared.syncTrust) {
+        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
+        real = await readClaudeJson(realFile).catch(() => undefined);
+      }
+      const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
+      if (!lines.length) return [];
+      return [`changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):`, ...lines.map((l) => `  ${l}`)];
+    } catch {
+      return failed;
+    }
+  };
+}
+
 /** The whole launch. Returns the host's exit code. */
 export async function runProfile(options: RunOptions): Promise<number> {
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
@@ -336,6 +391,7 @@ export async function runProfile(options: RunOptions): Promise<number> {
   for (const note of prepared.notes) log(`hats: ${note}`);
   let code: number | null = null;
   let failure: unknown;
+  const changes = prepared.record.host === 'claude-code' && options.reportChanges !== false ? await watchClaudeJson(prepared) : undefined;
   // Trust granted on either side while the session runs (src/watch/); quiet until the host exits.
   const watcher = options.watchTrust === false ? undefined : await startLaunchTrustWatcher(prepared);
   try {
@@ -349,6 +405,7 @@ export async function runProfile(options: RunOptions): Promise<number> {
   for (const problem of watched?.errors ?? []) log(`hats: trust watcher: ${problem}`);
   const writtenBack = [...new Set([...(watched?.trustWrittenBack ?? []), ...finished.trustWrittenBack])].sort();
   if (writtenBack.length) log(`hats: trusted in your own ${HOST_LABEL[options.host]} config too: ${writtenBack.join(', ')}`);
+  for (const line of (await changes?.()) ?? []) log(`hats: ${line}`);
   if (failure) throw failure;
   return code ?? 1;
 }

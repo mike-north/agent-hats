@@ -2,7 +2,7 @@
 
 ```
 hats run <profile> --host claude|codex [--login per-root|link-real|shared-store] [--isolated]
-         [--no-rebuild] [--offline] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
+         [--no-rebuild] [--offline] [--allow-history-cleanup] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
 hats resume [session] [-- host args]      hats resume --list
 ```
 
@@ -32,7 +32,9 @@ also works.
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
 6. **On exit.** Restore links, write trust grants back (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
-   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`.
+   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
+   written by then costs a note; `hats run` still returns the host's exit code. For Claude, print what else changed in the
+   profile's `.claude.json` (below).
 
 `hats resume` reruns the same profile and host in the recorded folder with `--resume <id>`
 (Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
@@ -47,6 +49,24 @@ also works.
 Sharing `projects/` shares Claude's auto memory across profiles, and sharing the SQLite home
 shares Codex memories (`memories_1.sqlite`). That follows the "link bookkeeping" decision; a
 profile that shouldn't see them can turn auto memory off in its settings, or launch `--isolated`.
+
+### Check before Claude starts
+
+Claude deletes transcripts, checkpoints and pastes older than `cleanupPeriodDays` (default 30) soon
+after a session starts, in every project. Those folders are shared, so a profile session deletes
+none of them:
+
+- The launcher sets the period to 36,500 days in the root's `settings.json` and passes it with
+  `--settings`, which also beats the settings of the project you run in.
+- With your own `--settings`, Claude would ignore the launcher's. The launch stops with exit code 4
+  unless yours sets `cleanupPeriodDays` to at least 36500 (with `--allow-history-cleanup`, to at
+  least your normal home's period).
+- If the normal `settings.json` can't be read, `--allow-history-cleanup` stops the launch too.
+- It says how many transcripts your normal Claude is due to delete, so you can raise the period first.
+- `--allow-history-cleanup` lets the session clean up with your normal home's period instead.
+
+Not covered: managed settings, which outrank everything here, and sessions you start with a Claude
+subcommand such as `claude agents` in a project whose own settings shorten the period.
 
 ## Login strategies
 
@@ -101,5 +121,26 @@ status line.
 - Trust syncs at launch and exit, and while the session runs: the trust watcher
   (`src/watch/README.md`) writes a grant made in the session back right away and brings a grant
   made in your normal setup in. `--no-watch` turns the watcher off for one launch.
+- **Changes a session makes to `.claude.json`** (`src/sync/claude-json-changes.ts`). Claude keeps
+  configuration, approvals, account details and its own state in this one file. The launcher reads
+  the profile's copy before the host starts and again after it exits, and prints the net difference
+  by kind, for example:
+
+  ```
+  hats: changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):
+  hats:   configuration: MCP server "github" added for all folders
+  hats:   configuration: leftArrowOpensAgents set to false
+  hats:   approval: allowedTools: 2 entries added in /work/app
+  ```
+
+  It is a report only: the file stays as Claude left it, and nothing is written to your hats or
+  your own config beyond the trust grants above. State (counters, tips, caches, last-session
+  numbers) is not printed, so an ordinary session prints nothing. A key it doesn't know is named as
+  not recognized. Values are never printed, apart from true/false for the documented global config
+  keys: a changed MCP server shows which fields differ (`env`, `headers`, ...), and lists whose
+  entries could hold a secret show a count. Allowlisted keys that match your own file are left out.
+  A `theme` that differs from your own is marked, because the next launch copies yours back in.
+  Two sessions of one profile share the file, so each can report the other's changes. This runs
+  with `--no-watch` and `--isolated` too, and not for `hats blind`.
 - `hats blind` (`src/recipes/blind-subject/README.md`) is the stronger `--isolated`: a fresh root
   per launch in a seat, an empty HOME, memory off, a small env, transcripts archived per run.
