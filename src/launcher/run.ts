@@ -2,9 +2,9 @@
  * `hats run <profile> --host claude|codex` and `hats resume`.
  *
  * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
- * missing host build) -> links for login and bookkeeping -> trust sync in -> start the host with
- * its root env var -> on exit: restore links a host replaced, write trust grants back, record the
- * session for resume.
+ * missing host build) -> links for login and bookkeeping -> keep the real home's transcript
+ * retention -> trust sync in -> start the host with its root env var -> on exit: restore links a
+ * host replaced, write trust grants back, record the session for resume.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -42,6 +42,7 @@ import {
   SESSION_ENV,
   stateDir as defaultStateDir,
 } from './paths.ts';
+import { protectSharedHistory } from './retention.ts';
 import { saveSession, type SessionRecord } from './state.ts';
 import { startLaunchTrustWatcher } from '../watch/index.ts';
 
@@ -208,6 +209,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const links = [...login.links, ...(policy === 'link' ? bookkeepingLinks(options.host, real) : [])];
   const linkOutcomes = await ensureLinks(root, links, 'launch');
   const notes = [...login.notes, ...describeLinkOutcomes(linkOutcomes)];
+  if (options.host === 'claude-code') notes.push(...(await protectSharedHistory(root, real.claudeDir)).notes);
 
   if (syncTrust) {
     if (options.host === 'claude-code') {

@@ -48,6 +48,12 @@ Sharing `projects/` shares Claude's auto memory across profiles, and sharing the
 shares Codex memories (`memories_1.sqlite`). That follows the "link bookkeeping" decision; a
 profile that shouldn't see them can turn auto memory off in its settings, or launch `--isolated`.
 
+Claude deletes transcripts, checkpoints and pastes older than `cleanupPeriodDays` (default 30) soon
+after a session starts. Because those folders are shared, each launch raises the value in the root's
+`settings.json` to the real home's when that is longer, so a profile never deletes history your
+normal setup keeps. If the real `settings.json` can't be read, the profile cleans up nothing. A
+raised value stays until the next rebuild.
+
 ## Login strategies
 
 Login is per host and swappable (`--login`, or `AGENT_HATS_LOGIN_CLAUDE` / `AGENT_HATS_LOGIN_CODEX`).
