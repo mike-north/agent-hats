@@ -144,6 +144,69 @@ describe('hats run --host claude', () => {
     expect(credentials).toBe('signed-in');
   });
 
+  it("reports what the session changed in the profile's .claude.json, without values, and copies none of it back", async () => {
+    const w = await world();
+    const realText = JSON.stringify({ projects: { [w.work]: { hasTrustDialogAccepted: true } } });
+    await writeFile(join(w.home, '.claude.json'), realText);
+    const play: SpawnHost = async (_c, _a, { env }) => {
+      const file = join(env.CLAUDE_CONFIG_DIR as string, '.claude.json');
+      const config = JSON.parse(await readFile(file, 'utf8'));
+      config.numStartups = 1;
+      config.mcpServers = { gh: { command: 'npx', env: { TOKEN: 'hunter2' } } };
+      await writeFile(file, JSON.stringify(config));
+      return 0;
+    };
+    const run = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const, spawnHost: play };
+    await runProfile(run);
+    const at = w.logs.findIndex((l) => l.includes("changed in this profile's .claude.json"));
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(w.logs.slice(at + 1)).toEqual(['hats:   configuration: MCP server "gh" added for all folders']);
+    expect(w.logs.join('\n')).not.toContain('hunter2');
+    expect(await readFile(join(w.home, '.claude.json'), 'utf8')).toBe(realText);
+
+    // The next session leaves the same server in place: nothing to report.
+    w.logs.length = 0;
+    await runProfile(run);
+    expect(w.logs.filter((l) => l.includes('.claude.json'))).toEqual([]);
+
+    // Works without the trust sync, and can be turned off.
+    const remove: SpawnHost = async (_c, _a, { env }) => {
+      await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), '{}');
+      return 0;
+    };
+    await runProfile({ ...run, spawnHost: play, reportChanges: false });
+    w.logs.length = 0;
+    await runProfile({ ...run, spawnHost: remove, bookkeeping: 'none', syncTrust: false });
+    expect(w.logs.some((l) => l.includes('MCP server "gh" removed'))).toBe(true);
+  });
+
+  it("keeps the host's exit code and error when the .claude.json report can't be made", async () => {
+    const w = await world();
+    const note = (l: string) => l.includes("couldn't tell what the session changed");
+    const write = (text: string, then: () => number): SpawnHost => async (_c, _a, { env }) => {
+      await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), text);
+      return then();
+    };
+    const run = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const, bookkeeping: 'none' as const, syncTrust: false };
+    const deep = `{"x":${'['.repeat(20000)}${']'.repeat(20000)}}`; // parses, but overflows the comparison
+    const fail = () => {
+      throw new Error('host failure');
+    };
+    expect(await runProfile({ ...run, spawnHost: write(deep, () => 7) })).toBe(7);
+    expect(w.logs.filter(note)).toHaveLength(1);
+    await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code', '.claude.json'), '{}');
+    await expect(runProfile({ ...run, spawnHost: write(deep, fail) })).rejects.toThrow('host failure');
+
+    await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code', '.claude.json'), '{}');
+    w.logs.length = 0;
+    expect(await runProfile({ ...run, spawnHost: write('{"primaryApiKey": hunter2}', () => 5) })).toBe(5);
+    expect(w.logs.filter(note)).toHaveLength(1);
+    // The next launch starts from the broken file: a note again, and still no content.
+    expect(await runProfile({ ...run, spawnHost: async () => 0 })).toBe(0);
+    expect(w.logs.filter(note)).toHaveLength(2);
+    expect(w.logs.join('\n')).not.toContain('hunter2');
+  });
+
   it("doesn't add --session-id when the person's args already pick a session", async () => {
     const w = await world();
     const prepared = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['--continue'] });
@@ -177,6 +240,18 @@ describe('hats run --host claude', () => {
     await launch();
     expect(w.logs.filter((l) => l.includes('rebuilding'))).toHaveLength(2);
     expect(seen).toEqual([3650, 3650]);
+  });
+
+  it('an --isolated launch keeps the history of whichever home the root is still linked to', async () => {
+    const w = await world();
+    const other = join(w.home, '.claude-work');
+    await mkdir(other);
+    await writeFile(join(other, 'settings.json'), '{"cleanupPeriodDays":3650}');
+    const base = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const };
+    await prepareLaunch({ ...base, env: { ...w.env, CLAUDE_CONFIG_DIR: other } });
+    await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n'); // rebuilds settings.json
+    const { root } = await prepareLaunch({ ...base, bookkeeping: 'none', syncTrust: false });
+    expect(JSON.parse(await readFile(join(root, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(3650);
   });
 
   it('with --isolated links nothing from the real home and syncs no trust', async () => {

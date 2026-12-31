@@ -327,6 +327,7 @@ export async function runBlindSubject(options: BlindOptions): Promise<BlindResul
       bookkeeping: 'none',
       syncTrust: false,
       watchTrust: false,
+      reportChanges: false, // the seat's .claude.json is cut back before the next launch anyway
       rebuild: 'never',
       stateDir: seat.state,
       spawnHost: options.spawnHost,

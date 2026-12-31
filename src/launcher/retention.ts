@@ -6,8 +6,8 @@
  * settings.json, so without this every launch would apply the profile's period to all of the
  * person's history. While the folders are shared, the longer of the two periods applies.
  */
-import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readlink } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../sync/fsutil.ts';
 
 /** Claude's own default when no settings file says otherwise. */
@@ -26,24 +26,38 @@ type Period = { days: number } | { problem: string };
 
 function periodOf(text: string | undefined): Period {
   if (text === undefined || text.trim() === '') return { days: CLAUDE_DEFAULT_CLEANUP_DAYS };
-  let value: unknown;
+  let settings: unknown;
   try {
-    value = (JSON.parse(text) as { cleanupPeriodDays?: unknown } | null)?.cleanupPeriodDays;
+    settings = JSON.parse(text.replace(/^\uFEFF/, '')); // Claude accepts a byte order mark
   } catch {
     return { problem: "isn't valid JSON" };
   }
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return { problem: "isn't a JSON object" };
+  const value = (settings as { cleanupPeriodDays?: unknown }).cleanupPeriodDays;
   if (value === undefined) return { days: CLAUDE_DEFAULT_CLEANUP_DAYS };
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return { problem: `has cleanupPeriodDays ${JSON.stringify(value)}, which Claude doesn't accept` };
   return { days: value };
 }
 
-/** True when the root's projects/ is a link, whatever this launch asked for: an earlier launch may have made it. */
-async function sharesTranscripts(root: string): Promise<boolean> {
+/**
+ * The Claude home whose transcripts the root shares, or undefined when it keeps its own. Read from
+ * the link itself, because an earlier launch may have made it, with another home in the environment.
+ */
+async function sharedHome(root: string): Promise<string | undefined> {
   try {
-    return (await lstat(join(root, 'projects'))).isSymbolicLink();
+    return dirname(resolve(root, await readlink(join(root, 'projects'))));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'EINVAL') return undefined; // missing, or a real folder
     throw error;
+  }
+}
+
+async function periodIn(file: string): Promise<Period> {
+  try {
+    return periodOf(await readTextIfExists(file));
+  } catch (error) {
+    return { problem: `can't be read (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})` };
   }
 }
 
@@ -52,10 +66,11 @@ async function sharesTranscripts(root: string): Promise<boolean> {
  * longer. Never lowers it: a raised value stays until the next rebuild, which errs towards keeping
  * history. Run after the links are in place and before the host starts.
  */
-export async function protectSharedHistory(root: string, realClaudeDir: string): Promise<RetentionResult> {
-  if (!(await sharesTranscripts(root))) return { notes: [] };
-  const realFile = join(realClaudeDir, 'settings.json');
-  const real = periodOf(await readTextIfExists(realFile));
+export async function protectSharedHistory(root: string): Promise<RetentionResult> {
+  const home = await sharedHome(root);
+  if (home === undefined) return { notes: [] };
+  const realFile = join(home, 'settings.json');
+  const real = await periodIn(realFile);
   const notes: string[] = [];
   let wanted: number;
   if ('problem' in real) {

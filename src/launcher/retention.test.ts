@@ -29,29 +29,41 @@ describe('protectSharedHistory', () => {
     ['neither sets one', '{}', undefined, undefined],
   ])('keeps the longer period when %s', async (_name, own, real, expected) => {
     const w = await setup(own, real);
-    expect((await protectSharedHistory(w.root, w.home)).notes).toEqual([]);
+    expect((await protectSharedHistory(w.root)).notes).toEqual([]);
     expect((await w.settings()).cleanupPeriodDays).toBe(expected);
   });
 
   it('changes nothing else in the settings', async () => {
     const w = await setup('{"model":"m","cleanupPeriodDays":30,"permissions":{"deny":["Bash(x)"]}}', '{"cleanupPeriodDays":90}');
-    await protectSharedHistory(w.root, w.home);
+    await protectSharedHistory(w.root);
     expect(await w.settings()).toEqual({ model: 'm', cleanupPeriodDays: 90, permissions: { deny: ['Bash(x)'] } });
   });
 
-  it.each([['broken JSON', '{"cleanupPeriodDays":'], ['a value Claude rejects', '{"cleanupPeriodDays":0}']])(
+  it.each([['broken JSON', '{"cleanupPeriodDays":'], ['a value Claude rejects', '{"cleanupPeriodDays":0}'], ['no object', '[]'], ['null', 'null']])(
     'keeps everything, and says so, when the real settings have %s',
     async (_name, real) => {
       const w = await setup('{"cleanupPeriodDays":30}', real);
-      const result = await protectSharedHistory(w.root, w.home);
+      const result = await protectSharedHistory(w.root);
       expect((await w.settings()).cleanupPeriodDays).toBe(KEEP_ALL_DAYS);
       expect(result.notes.join()).toContain(join(w.home, 'settings.json'));
     },
   );
 
+  it('keeps everything when the real settings.json exists but cannot be read', async () => {
+    const w = await setup('{"cleanupPeriodDays":30}', undefined);
+    await mkdir(join(w.home, 'settings.json'));
+    expect((await protectSharedHistory(w.root)).notes.join()).toContain("can't be read (EISDIR)");
+    expect((await w.settings()).cleanupPeriodDays).toBe(KEEP_ALL_DAYS);
+  });
+
+  it('reads settings that start with a byte order mark', async () => {
+    const w = await setup('{}', '\uFEFF{"cleanupPeriodDays":90}');
+    expect(await protectSharedHistory(w.root)).toEqual({ raisedTo: 90, notes: [] });
+  });
+
   it("leaves a root alone when it keeps its own transcripts", async () => {
     const w = await setup('{"cleanupPeriodDays":7}', '{"cleanupPeriodDays":3650}', false);
-    await protectSharedHistory(w.root, w.home);
+    await protectSharedHistory(w.root);
     expect((await w.settings()).cleanupPeriodDays).toBe(7);
   });
 });
