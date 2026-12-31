@@ -32,8 +32,8 @@ also works.
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
 6. **On exit.** Restore links, write trust grants back (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
-   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that doesn't parse by then costs a
-   note; `hats run` still returns the host's exit code. For Claude, print what else changed in the
+   `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
+   written by then costs a note; `hats run` still returns the host's exit code. For Claude, print what else changed in the
    profile's `.claude.json` (below).
 
 `hats resume` reruns the same profile and host in the recorded folder with `--resume <id>`

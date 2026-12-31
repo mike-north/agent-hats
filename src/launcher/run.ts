@@ -279,9 +279,9 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
         for (const r of result.refused) notes.push(`couldn't write trust for ${r.path} back to your Codex config: ${r.reason}`);
       }
     } catch (error) {
-      // The session is over: a config file that doesn't parse costs a note, not the host's exit code
-      // or the session record.
-      notes.push(`couldn't write trust granted in the session back to your own config: ${(error as Error).message}`);
+      // The session is over: a config file that can't be parsed, read or written costs a note, not
+      // the host's exit code or the session record.
+      notes.push(`couldn't write trust granted in the session back to your own ${HOST_LABEL[prepared.record.host]} config: ${(error as Error).message}`);
     }
   }
 

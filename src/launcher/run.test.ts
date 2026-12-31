@@ -207,6 +207,19 @@ describe('hats run --host claude', () => {
     expect(w.logs.join('\n')).not.toContain('hunter2');
   });
 
+  it('keeps the exit code when your own config is the corrupted one, and leaves that file alone', async () => {
+    const w = await world();
+    const real = join(w.home, '.claude.json');
+    const play: SpawnHost = async (_c, _a, { env }) => {
+      await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), JSON.stringify({ projects: { '/x': { hasTrustDialogAccepted: true } } }));
+      await writeFile(real, '{"primaryApiKey": hunter2}');
+      return 5;
+    };
+    expect(await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost: play })).toBe(5);
+    expect(await readFile(real, 'utf8')).toBe('{"primaryApiKey": hunter2}');
+    expect(w.logs.join('\n')).not.toContain('hunter2');
+  });
+
   it.each([
     { host: 'claude-code' as const, rootVar: 'CLAUDE_CONFIG_DIR', name: '.claude.json', broken: '{"primaryApiKey": hunter2}' },
     { host: 'codex' as const, rootVar: 'CODEX_HOME', name: 'config.toml', broken: 'token = hunter2\n' },

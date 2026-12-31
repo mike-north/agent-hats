@@ -21,6 +21,10 @@ command = "db-mcp"
 `;
 
 describe('setTrustInText', () => {
+  it('never quotes a file it cannot parse', () => {
+    expect(() => setTrustInText('token = hunter2\n', '/x', 'trusted')).toThrow(/^config\.toml is not valid TOML$/);
+  });
+
   it('appends a new table and keeps every other line, comments included', () => {
     const next = setTrustInText(REAL, '/work/c', 'trusted');
     expect(next.startsWith(REAL)).toBe(true);
