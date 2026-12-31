@@ -116,10 +116,25 @@ describe('the same name in two layers', () => {
     expect(Object.keys(files)).toEqual(['.claude/commands/go.md']);
   });
 
-  it('keeps items apart that share a file name but not a name', async () => {
-    const { files, codes } = await place('claude-code', await layer('one', { 'skills/x/SKILL.md': md('first'), 'agents/x.md': md('ana') }), await layer('two', { 'skills/x/SKILL.md': md('second'), 'agents/x.md': md('bo/b') }));
+  it("is settled by the profile's folder even when two hats clash first", async () => {
+    const { codes } = await place('claude-code', await layer('one', kit('1')), await layer('two', kit('2')), await layer('p', kit('3'), { hats: [], modelBand: [] }, 'profile'));
     expect(codes).toEqual([]);
-    expect(Object.keys(files).sort()).toEqual(['.claude/agents/ana.md', '.claude/agents/bo%2Fb.md', '.claude/skills/first/SKILL.md', '.claude/skills/second/SKILL.md']);
+  });
+
+  it('means what each host means by a name: a skill is its folder in Claude Code and its frontmatter name in Codex', async () => {
+    const layers = [await layer('one', { 'skills/x/SKILL.md': md('first'), 'agents/x.md': md('ana') }), await layer('two', { 'skills/x/SKILL.md': md('second'), 'agents/x.md': md('bo/b') })];
+    const claude = await place('claude-code', ...layers);
+    expect(claude.codes).toEqual(['soft hat-content-replaced']);
+    expect(Object.keys(claude.files).sort()).toEqual(['.claude/agents/ana.md', '.claude/agents/bo%2Fb.md', '.claude/skills/x/SKILL.md']);
+    const codex = await place('codex', ...layers);
+    expect(codex.codes).toEqual([]);
+    expect(Object.keys(codex.files).sort()).toEqual(['.codex/agents/ana.toml', '.codex/agents/bo%2Fb.toml', '.codex/skills/first/SKILL.md', '.codex/skills/second/SKILL.md']);
+  });
+
+  it('reports two Claude Code skills that answer to one name from different folders', async () => {
+    const { files, codes } = await place('claude-code', await layer('one', { 'skills/a/SKILL.md': md('Go') }), await layer('two', { 'skills/go/SKILL.md': md('go') }));
+    expect(Object.keys(files)).toHaveLength(2);
+    expect(codes).toEqual(['soft skill-name-shared']);
   });
 });
 
@@ -131,10 +146,57 @@ describe('what a host cannot take', () => {
     expect(findings).toEqual([expect.objectContaining({ code: 'codex-agent-fields-dropped', message: expect.stringContaining('tools, permissionMode') })]);
   });
 
-  it('leaves a table written for Codex in place of its own', async () => {
-    const hat = await layer('kit', { 'agents/a.md': md('a'), '.mcp.json': '{"mcpServers":{"m":{"command":"shared"}}}' }, { settings: { codex: { agents: { a: { description: 'x' } }, mcp_servers: { m: { command: 'own' } } } } });
+  it('leaves a whole table written for Codex in place of its own, and says so when a later hat had the item', async () => {
+    const content = { 'agents/a.md': md('a'), '.mcp.json': '{"mcpServers":{"m":{"command":"shared"}}}' };
+    const settings = { settings: { codex: { agents: { a: { config_file: 'x' } }, mcp_servers: { m: { command: 'own' } } } } };
+    const same = await place('codex', await layer('kit', content, settings));
+    expect({ files: same.files, settings: same.settings, codes: same.codes }).toEqual({ files: {}, settings: {}, codes: [] });
+    const later = await place('codex', await layer('one', {}, settings), await layer('two', content));
+    expect(later).toMatchObject({ files: {}, settings: {}, codes: ['soft codex-table-used', 'soft codex-table-used'] });
+  });
+
+  it('adds to a partial Codex table without overriding it', async () => {
+    const hat = await layer('kit', { 'agents/a.md': md('a'), '.mcp.json': '{"mcpServers":{"m":{"command":"c","args":["x"],"env":{"A":"1","B":"2"}}}}' }, { settings: { codex: { agents: { a: { description: 'x' } }, mcp_servers: { m: { startup_timeout_sec: 20, args: ['y'], env: { A: '3' } } } } } });
     const { files, settings } = await place('codex', hat);
-    expect({ files, settings }).toEqual({ files: {}, settings: {} });
+    expect(files['.codex/agents/a.toml']).toContain('description = "x"');
+    expect(settings).toEqual({ agents: { a: { config_file: 'agents/a.toml' } }, mcp_servers: { m: { command: 'c', env: { B: '2' } } } });
+  });
+
+  it('keeps fields of the other transport out of a Codex server, which would stop Codex from starting', async () => {
+    const mcpServers = { web: { url: 'https://x', env: { A: '1' }, args: ['a'] }, local: { command: 'c', headers: { A: '1' } } };
+    const { settings, codes } = await place('codex', await layer('kit', { '.mcp.json': JSON.stringify({ mcpServers }) }));
+    expect(settings).toEqual({ mcp_servers: { web: { url: 'https://x' }, local: { command: 'c' } } });
+    expect(codes).toEqual(['soft codex-mcp-fields-dropped', 'soft codex-mcp-fields-dropped']);
+  });
+
+  it('rounds a hook timeout up for Codex and reports fields it ignores', async () => {
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'y', timeout: 1.5, if: 'Bash(x)' }] }] };
+    const { settings, codes } = await place('codex', await layer('kit', { 'hooks/hooks.json': JSON.stringify({ hooks }) }));
+    expect(settings).toMatchObject({ hooks: { Stop: [{ hooks: [{ timeout: 2 }] }] } });
+    expect(codes).toEqual(['soft codex-hook-fields-ignored']);
+  });
+
+  it('reports skills Codex would skip, and files no host loads', async () => {
+    const hat = await layer('kit', {
+      'skills/plain/SKILL.md': 'No frontmatter.\n',
+      'skills/long/SKILL.md': md('n'.repeat(65)),
+      'skills/empty/x.txt': 'x',
+      'skills/loose.md': 'x',
+      'commands/helper.sh': 'x',
+      'agents/notes.md': 'x',
+      'agents/README.md': 'x',
+      'scripts/node_modules/z/index.js': 'x',
+    });
+    const shared = ['hat-dependencies-not-installed', 'hat-content-ignored', 'hat-content-ignored', 'hat-content-ignored', 'hat-skill-incomplete'];
+    const sorted = (codes: string[]) => codes.map((c) => c.replace('soft ', '')).sort();
+    expect(sorted((await place('claude-code', hat)).codes)).toEqual([...shared].sort());
+    expect(sorted((await place('codex', hat)).codes)).toEqual([...shared, 'codex-skill-not-loaded', 'codex-skill-not-loaded'].sort());
+  });
+
+  it('says that HAT_ROOT stays as it is in settings', async () => {
+    const hat = await layer('kit', { 'scripts/s.sh': 'x' }, { settings: { 'claude-code': { statusLine: { type: 'command', command: '${HAT_ROOT}/scripts/s.sh' } } } });
+    const { findings } = await place('claude-code', hat);
+    expect(findings).toEqual([expect.objectContaining({ code: 'hat-root-in-settings', message: expect.stringContaining('${CLAUDE_CONFIG_DIR}/agent-hats/content/hat-kit') })]);
   });
 
   it('translates HTTP servers for Codex and reports what has no equivalent', async () => {
@@ -161,6 +223,9 @@ describe('what a host cannot take', () => {
   it.each([
     ['a subagent without a description', { 'agents/a.md': '---\nname: a\n---\nx\n' }, 'hat-agent-invalid'],
     ['a broken .mcp.json', { '.mcp.json': '{"mcpServers": SECRET' }, 'hat-mcp-invalid'],
+    ['a number where a server needs text', { '.mcp.json': '{"mcpServers":{"m":{"command":"x","env":{"PORT":3000}}}}' }, 'hat-mcp-invalid'],
+    ['a hook without its command', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command"}]}]}}' }, 'hat-hooks-invalid'],
+    ['a name too long for a file', { 'agents/a.md': md('n'.repeat(300)) }, 'hat-content-name-too-long'],
     ['CLAUDE_PLUGIN_ROOT in a hook', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"$CLAUDE_PLUGIN_ROOT/x"}]}]}}' }, 'plugin-root-in-hat'],
   ])('refuses %s', async (_, files, code) => {
     const { findings } = await place('claude-code', await layer('kit', files));

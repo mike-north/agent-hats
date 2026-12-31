@@ -4,8 +4,9 @@
  * yours. (`--mcp-config` would beat the project instead.)
  *
  * Claude rewrites this file and a session may add servers to it, so we touch only servers a hat
- * brought. A record beside the file says which those are, by name and hash. A server the hats no longer
- * bring is removed unless it was changed since; everything else stays.
+ * brought. A record beside the file says which those are, by name and hash, and keeps the server of the
+ * session's own that one replaced. When the hats no longer bring it, theirs goes and the session's own
+ * comes back, unless it was changed since. Everything else stays.
  */
 import { dirname, join } from 'node:path';
 import { canonicalJson, sha256 } from '../core/hash.ts';
@@ -16,41 +17,68 @@ export const HAT_MCP_RECORD = 'hat-mcp-servers.json';
 
 type Json = Record<string, unknown>;
 
+interface Applied {
+  /** What we wrote. Two while a write is under way, so a crash can't make either look like the session's own. */
+  hashes: string[];
+  /** The session's own server of that name, from before. */
+  displaced?: unknown;
+}
+
 const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
 const digest = (value: unknown): string => sha256(canonicalJson(value));
 
-/** Returns one line per server of the session's own that a hat's replaced. */
+/** Returns one line per server of the session's own that was replaced or put back. */
 export async function syncHatMcpServers(options: { serversFile: string; profileFile: string }): Promise<string[]> {
   const wanted = (await readClaudeJson(options.serversFile))?.['mcpServers'];
   const servers = isObject(wanted) ? wanted : {};
   const recordFile = join(dirname(await resolveWriteTarget(options.profileFile)), HAT_MCP_RECORD);
-  // A record that can't be read costs only the clean-up of old servers.
-  const applied = (await readClaudeJson(recordFile).catch(() => undefined)) ?? {};
-  if (Object.keys(servers).length === 0 && Object.keys(applied).length === 0) return [];
+  const applied = readRecord(await readClaudeJson(recordFile));
+  if (Object.keys(servers).length === 0 && applied.size === 0) return [];
 
   const profile = (await readClaudeJson(options.profileFile)) ?? {};
-  const before = isObject(profile['mcpServers']) ? profile['mcpServers'] : {};
-  const next: Json = { ...before };
+  const before = new Map(Object.entries(isObject(profile['mcpServers']) ? profile['mcpServers'] : {}));
+  const next = new Map(before);
   const notes: string[] = [];
-  for (const [name, hash] of Object.entries(applied)) {
-    if (!Object.hasOwn(servers, name) && Object.hasOwn(next, name) && digest(next[name]) === hash) delete next[name];
+  const underWay = new Map(applied);
+  const record = new Map<string, Applied>();
+  for (const [name, entry] of applied) {
+    if (Object.hasOwn(servers, name) || !next.has(name) || !entry.hashes.includes(digest(next.get(name)))) continue;
+    if ('displaced' in entry) {
+      next.set(name, entry.displaced);
+      notes.push(`put back this profile's own MCP server "${name}", which no hat replaces any more`);
+    } else next.delete(name);
   }
   for (const [name, server] of Object.entries(servers)) {
-    if (Object.hasOwn(next, name)) {
-      const now = digest(next[name]);
-      if (now !== digest(server) && now !== applied[name]) {
-        notes.push(`the hats' MCP server "${name}" replaced a different one saved in this profile's .claude.json`);
+    const hash = digest(server);
+    const old = applied.get(name);
+    let displaced: Pick<Applied, 'displaced'> = old !== undefined && 'displaced' in old ? { displaced: old.displaced } : {};
+    if (next.has(name) && !old?.hashes.includes(digest(next.get(name)))) {
+      displaced = { displaced: next.get(name) };
+      if (digest(next.get(name)) !== hash) {
+        notes.push(`the hats' MCP server "${name}" is used instead of the one saved in this profile's .claude.json, which comes back when no hat brings "${name}"`);
       }
     }
-    next[name] = server;
+    record.set(name, { hashes: [hash], ...displaced });
+    underWay.set(name, { hashes: [...(old?.hashes ?? []), hash], ...displaced });
+    next.set(name, server);
   }
-  const record = Object.fromEntries(Object.entries(servers).map(([name, server]) => [name, digest(server)]));
-  // The record goes first: a crash between the two writes must not leave a hat's server looking like the session's own.
-  await atomicWriteFollowingLinks(recordFile, `${JSON.stringify({ ...applied, ...record }, null, 2)}\n`);
-  if (canonicalJson(next) !== canonicalJson(before)) {
-    const result: Json = { ...profile, mcpServers: next };
-    await atomicWriteFollowingLinks(options.profileFile, `${JSON.stringify(result, null, 2)}\n`);
+  await atomicWriteFollowingLinks(recordFile, toJson(underWay));
+  const mcpServers = Object.fromEntries(next);
+  if (canonicalJson(mcpServers) !== canonicalJson(Object.fromEntries(before))) {
+    await atomicWriteFollowingLinks(options.profileFile, `${JSON.stringify({ ...profile, mcpServers }, null, 2)}\n`);
   }
-  await atomicWriteFollowingLinks(recordFile, `${JSON.stringify(record, null, 2)}\n`);
+  await atomicWriteFollowingLinks(recordFile, toJson(record));
   return notes;
+}
+
+function readRecord(json: Json | undefined): Map<string, Applied> {
+  const record = new Map<string, Applied>();
+  for (const [name, entry] of Object.entries(json ?? {})) {
+    if (isObject(entry) && Array.isArray(entry['hashes'])) record.set(name, entry as unknown as Applied);
+  }
+  return record;
+}
+
+function toJson(record: Map<string, Applied>): string {
+  return `${JSON.stringify(Object.fromEntries(record), null, 2)}\n`;
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
 const SKIP = new Set(['node_modules', '.git', '.DS_Store']);
@@ -40,12 +40,13 @@ export async function listFiles(dir: string): Promise<string[]> {
   return found.sort();
 }
 
-/** sha256 over a folder: for each file in sorted order, its path, a NUL, its length, a NUL, its bytes. */
+/** sha256 over a folder: for each file in sorted order, its path, a NUL, its length, a NUL, its bytes, and a mark when it is executable. */
 export async function hashDir(dir: string): Promise<string> {
   const hash = createHash('sha256');
   for (const file of await listFiles(dir)) {
     const bytes = await readFile(join(dir, file));
     hash.update(file).update('\0').update(String(bytes.length)).update('\0').update(bytes);
+    if (((await stat(join(dir, file))).mode & 0o111) !== 0) hash.update('\0x');
   }
   return hash.digest('hex');
 }

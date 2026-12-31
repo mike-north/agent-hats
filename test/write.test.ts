@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, symlink, writeFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { createContentContributor } from '../src/content/index.ts';
 import { build } from '../src/core/build.ts';
 import { copyFixtureRepo, readTree, tempDir, testCatalog } from './helpers.ts';
 
@@ -53,6 +54,38 @@ describe('writeBuild', () => {
     expect(await exists(join(out, 'pm', '.codex'))).toBe(false);
     expect(await readFile(join(realHome, 'auth.json'), 'utf8')).toBe('secret');
     expect(await exists(join(out, 'pm', '.claude', 'settings.json'))).toBe(true);
+  });
+
+  it("moves a file of yours out of the way instead of overwriting it, and never writes through a link", async () => {
+    const repo = await copyFixtureRepo();
+    const out = await tempDir();
+    const catalog = await testCatalog();
+    const options = { repoDir: repo, outDir: out, profile: 'pm', catalog, contributors: [createContentContributor()] };
+    await build(options);
+    const claude = join(out, 'pm', '.claude');
+    const mine = await tempDir('mine-');
+    await mkdir(join(claude, 'agents'));
+    await writeFile(join(claude, 'agents', 'planner.md'), 'mine');
+    await writeFile(join(claude, 'agents', 'other.md'), 'mine too');
+    await rm(join(claude, 'commands'), { recursive: true, force: true });
+    await symlink(mine, join(claude, 'commands'));
+
+    const hat = join(repo, 'hats', 'baseline');
+    await mkdir(join(hat, 'agents'));
+    await mkdir(join(hat, 'commands'));
+    await writeFile(join(hat, 'agents', 'planner.md'), '---\nname: planner\ndescription: d\n---\nhat\n');
+    await writeFile(join(hat, 'commands', 'go.md'), 'hat');
+    const second = await build(options);
+    const moved = second.build.findings.filter((f) => f.code === 'your-file-replaced');
+    expect(moved.map((f) => f.path).sort()).toEqual(['.claude/agents/planner.md', '.claude/commands']);
+    expect(await readFile(join(claude, 'agents', 'planner.md'), 'utf8')).toContain('hat');
+    expect(await readFile(join(out, 'pm', 'replaced', '.claude', 'agents', 'planner.md'), 'utf8')).toBe('mine');
+    expect(await readFile(join(claude, 'agents', 'other.md'), 'utf8')).toBe('mine too');
+    expect(await exists(join(mine, 'go.md'))).toBe(false);
+
+    // What the build wrote itself is just updated.
+    await writeFile(join(hat, 'agents', 'planner.md'), '---\nname: planner\ndescription: d\n---\nhat 2\n');
+    expect((await build(options)).build.findings.filter((f) => f.code === 'your-file-replaced')).toEqual([]);
   });
 
   it('writes nothing on a dry run', async () => {

@@ -25,8 +25,9 @@ also works.
    `[projects."<path>"] trust_level` entries into the compiled `config.toml`.
 5. **The hats' MCP servers** (Claude). Written into the profile's `.claude.json`, where Claude keeps a
    user's own, so a project's server of the same name still wins. `hat-mcp-servers.json` beside that
-   file records which ones came from hats. One the hats drop is removed unless it was changed since,
-   and a note says when a hat's server replaces a different one saved there. Claude started on the
+   file records which ones came from hats. One the hats drop is removed unless it was changed since.
+   A server you saved there under the same name is kept in that record and put back when the hats drop
+   theirs, with a note each time. Claude started on the
    root without `hats run` doesn't get later changes to them.
 6. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
    string every time: Claude keys its Keychain entry to it). Ambient `CLAUDE_CONFIG_DIR`,

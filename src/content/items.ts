@@ -13,8 +13,10 @@ import { HOST_ROOT_ENV } from '../types.ts';
 export const CONTENT_ENTRIES: readonly string[] = ['skills', 'agents', 'commands', 'hooks', 'scripts', '.mcp.json'];
 
 export interface NamedItem {
-  /** The name the host knows it by. */
+  /** The name the host knows it by. Two items of one name can't both load. */
   name: string;
+  /** A second name the host answers to (Claude Code: a skill's frontmatter name, when its folder has another). */
+  alias?: string;
   /** Files, with paths relative to the item's own folder (skills) or its kind's folder (the rest). */
   files: Tree;
 }
@@ -55,9 +57,16 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     for (const host of only) findings.push({ severity: 'hard', code, message: `${layer.name}: ${message}`, host, layer: layer.name, path });
   };
 
+  const soft = (code: string, message: string, path: string, only: readonly HostId[] = BOTH_HOSTS): void => {
+    for (const host of only) findings.push({ severity: 'soft', code, message: `${layer.name}: ${message}`, host, layer: layer.name, path });
+  };
+
   let tree: Tree;
   try {
     tree = await readTree(layer.dir, {
+      onSkipDir: (rel) => {
+        if (rel.endsWith('/node_modules')) soft('hat-dependencies-not-installed', `${rel} is not installed; bundle what needs it into one file`, rel);
+      },
       skip: (rel) => !CONTENT_ENTRIES.some((top) => rel === top || rel.startsWith(`${top}/`)),
     });
   } catch (error) {
@@ -65,7 +74,8 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     hard('hat-content-unreadable', error.message, error.path);
     return { hosts, findings };
   }
-  if (tree.length === 0) return undefined;
+  if (tree.length === 0) return findings.length > 0 ? { hosts, findings } : undefined;
+  for (const path of ignoredFiles(tree)) soft('hat-content-ignored', `${path} is not something either host loads from there, so it is left out`, path);
 
   const projected = await projectPlugin({
     name: layer.name,
@@ -87,11 +97,15 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
       const runs = file.path === 'hooks/hooks.json' || file.path === '.mcp.json';
       const message = `${file.path} uses CLAUDE_PLUGIN_ROOT, which isn't set for a hat's own content; use \${HAT_ROOT}, the folder that holds this hat's hooks/ and scripts/`;
       if (runs) problem('plugin-root-in-hat', message, file.path);
-      else findings.push({ severity: 'soft', code: 'plugin-root-in-hat', message: `${layer.name}: ${message}`, host, layer: layer.name, path: file.path });
+      else soft('plugin-root-in-hat', message, file.path, [host]);
+    }
+    if (JSON.stringify(layer.settings[host]).search(HAT_ROOT_REF) >= 0) {
+      const instead = host === 'claude-code' ? `\${CLAUDE_CONFIG_DIR}/${contentDir(layer)}` : `\${CODEX_HOME}/${contentDir(layer)}`;
+      soft('hat-root-in-settings', `HAT_ROOT isn't replaced in settings; in a command, write ${instead}`, 'settings', [host]);
     }
     hosts[host] = {
       layer,
-      skills: skillItems(placed),
+      skills: skillItems(placed, host, (code, message, path) => soft(code, message, path, [host])),
       commands: under(placed, 'commands')
         .filter((file) => file.path.endsWith('.md'))
         .map((file) => ({ name: file.path.slice(0, -'.md'.length).replaceAll('/', ':'), files: [file] })),
@@ -127,7 +141,24 @@ function frontmatterOf(text: string): { data: Record<string, unknown>; body: str
   return { data: isRecord(data) ? data : {}, body };
 }
 
-function skillItems(tree: Tree): NamedItem[] {
+/** Files of a content folder that no host loads. Notes and dotfiles are expected there, so they aren't listed. */
+function ignoredFiles(tree: Tree): string[] {
+  return tree
+    .filter(({ path, content }) => {
+      const base = path.slice(path.lastIndexOf('/') + 1);
+      if (base.startsWith('.') || /^readme(\.\w+)?$/i.test(base)) return false;
+      if (path.startsWith('skills/')) return !path.slice('skills/'.length).includes('/');
+      if (path.startsWith('commands/')) return !path.endsWith('.md');
+      if (path.startsWith('agents/')) return !path.endsWith('.md') || splitFrontmatter(decode(content)).front === undefined;
+      return false;
+    })
+    .map((file) => file.path);
+}
+
+/** Codex skips a skill whose name is longer. */
+const CODEX_SKILL_NAME_LIMIT = 64;
+
+function skillItems(tree: Tree, host: HostId, soft: (code: string, message: string, path: string) => void): NamedItem[] {
   const folders = new Map<string, TreeFile[]>();
   for (const file of under(tree, 'skills')) {
     const slash = file.path.indexOf('/');
@@ -138,15 +169,25 @@ function skillItems(tree: Tree): NamedItem[] {
     folders.set(folder, files);
   }
   return [...folders].map(([folder, files]) => {
-    // Both hosts call a skill by its frontmatter name, and by its folder when it has none.
-    let name = folder;
+    const text = treeText(files, 'SKILL.md');
+    const path = `skills/${folder}`;
+    if (text === undefined) soft('hat-skill-incomplete', `${path} has no SKILL.md, so it isn't a skill`, path);
+    let data: Record<string, unknown> = {};
     try {
-      const declared = frontmatterOf(treeText(files, 'SKILL.md') ?? '')?.data['name'];
-      if (typeof declared === 'string' && declared.trim() !== '') name = declared.trim();
+      data = frontmatterOf(text ?? '')?.data ?? {};
     } catch {
       // The projection has already reported frontmatter it can't read.
     }
-    return { name, files };
+    const declared = typeof data['name'] === 'string' && data['name'].trim() !== '' ? data['name'].trim() : folder;
+    // Claude Code calls a user's skill by its folder, and by its frontmatter name too when that differs.
+    if (host === 'claude-code') return declared === folder ? { name: folder, files } : { name: folder, alias: declared, files };
+    // Codex knows only the frontmatter name.
+    if (text !== undefined && (typeof data['description'] !== 'string' || data['description'].trim() === '')) {
+      soft('codex-skill-not-loaded', `Codex won't load ${path}, because its SKILL.md has no description in its frontmatter`, path);
+    } else if ([...declared].length > CODEX_SKILL_NAME_LIMIT) {
+      soft('codex-skill-not-loaded', `Codex won't load ${path}, because its name is longer than ${CODEX_SKILL_NAME_LIMIT} characters`, path);
+    }
+    return { name: declared, files };
   });
 }
 
@@ -182,7 +223,58 @@ function hookGroups(tree: Tree, problem: (code: string, message: string, path: s
     problem('hat-hooks-invalid', `${path}: "hooks" must map each event to a list`, path);
     return {};
   }
+  for (const [event, groups] of Object.entries(hooks as Record<string, unknown[]>)) {
+    const wrong = groups.map(hookGroupProblem).find((message) => message !== undefined);
+    if (wrong !== undefined) {
+      problem('hat-hooks-invalid', `${path}: a ${event} entry ${wrong}`, path);
+      return {};
+    }
+  }
   return hooks as Record<string, readonly unknown[]>;
+}
+
+/** The shapes both hosts insist on. One wrong hook can stop a host from reading the whole settings file. */
+function hookGroupProblem(group: unknown): string | undefined {
+  if (!isRecord(group) || !Array.isArray(group['hooks'])) return 'needs a "hooks" list';
+  if (group['matcher'] !== undefined && typeof group['matcher'] !== 'string') return 'has a matcher that is not text';
+  for (const handler of group['hooks']) {
+    if (!isRecord(handler) || typeof handler['type'] !== 'string') return 'has a hook without a type';
+    for (const key of REQUIRED_BY_HOOK_TYPE[handler['type']] ?? []) {
+      if (typeof handler[key] !== 'string') return `has a ${handler['type']} hook without a ${key}`;
+    }
+    const { timeout, statusMessage, async: background } = handler;
+    if (timeout !== undefined && (typeof timeout !== 'number' || timeout < 0)) return 'has a timeout that is not a number of seconds';
+    if (statusMessage !== undefined && typeof statusMessage !== 'string') return 'has a statusMessage that is not text';
+    if (background !== undefined && typeof background !== 'boolean') return 'has an async that is not true or false';
+  }
+  return undefined;
+}
+
+const REQUIRED_BY_HOOK_TYPE: Readonly<Record<string, readonly string[] | undefined>> = {
+  command: ['command'],
+  http: ['url'],
+  prompt: ['prompt'],
+  agent: ['prompt'],
+  mcp_tool: ['server', 'tool'],
+};
+
+/** What keeps a server from starting in either host. Codex would refuse its whole config over it. */
+function serverProblem(name: string, server: Record<string, unknown>): string | undefined {
+  if (name === '__proto__') return 'has a name that can\'t be used';
+  const { command, url, type } = server;
+  if (type !== undefined && typeof type !== 'string') return 'has a type that is not text';
+  if (typeof command !== 'string' && typeof url !== 'string') return 'needs a command or a url';
+  if (command !== undefined && url !== undefined) return 'has both a command and a url';
+  if (server['args'] !== undefined && !(Array.isArray(server['args']) && server['args'].every((arg) => typeof arg === 'string'))) return 'has args that are not a list of text values';
+  if (server['cwd'] !== undefined && typeof server['cwd'] !== 'string') return 'has a cwd that is not text';
+  for (const key of ['env', 'headers']) {
+    const value = server[key];
+    if (value === undefined) continue;
+    if (!isRecord(value)) return `has ${key} that is not an object`;
+    const wrong = Object.keys(value).find((inner) => typeof value[inner] !== 'string');
+    if (wrong !== undefined) return `has a value for ${wrong} in ${key} that is not text; put it in quotes`;
+  }
+  return undefined;
 }
 
 function mcpServers(tree: Tree, problem: (code: string, message: string, path: string) => void): LayerItems['mcpServers'] {
@@ -193,6 +285,13 @@ function mcpServers(tree: Tree, problem: (code: string, message: string, path: s
   if (!isRecord(servers) || Object.values(servers).some((server) => !isRecord(server))) {
     problem('hat-mcp-invalid', `${path} must hold {"mcpServers": {"<name>": {...}}}`, path);
     return {};
+  }
+  for (const [name, server] of Object.entries(servers as Record<string, Record<string, unknown>>)) {
+    const wrong = serverProblem(name, server);
+    if (wrong !== undefined) {
+      problem('hat-mcp-invalid', `${path}: server ${name} ${wrong}`, path);
+      return {};
+    }
   }
   return servers as Record<string, Record<string, unknown>>;
 }

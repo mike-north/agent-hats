@@ -34,6 +34,10 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
         'repo/hats/kit/hat.json': '{"name":"kit"}',
         'repo/hats/kit/skills/review/SKILL.md': skill('review', 'HAT'),
         'repo/hats/kit/skills/hatonly/SKILL.md': skill('hatonly', 'HAT'),
+        // Claude Code calls a user's skill by its folder.
+        'repo/hats/kit/skills/cr/SKILL.md': skill('Code Review', 'HAT'),
+        // Partial tables for Codex add to the hat's own subagent and server.
+        'repo/hats/kit/settings.codex.toml': '[agents.hathelper]\ndescription = "TABLE description"\n\n[mcp_servers.hatserver]\nstartup_timeout_sec = 20\n',
         'repo/hats/kit/agents/helper.md': skill('helper', 'HAT'),
         'repo/hats/kit/agents/hathelper.md': skill('hathelper', 'HAT'),
         'repo/hats/kit/commands/ship-it.md': 'HAT command body\n',
@@ -64,7 +68,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       const log = JSON.stringify(await readLog(world));
       expect(log).toContain('hatonly');
       expect(log).not.toContain('kit:hatonly');
-      expect(log).toContain('HAT hathelper description');
+      expect(log).toContain(host === 'claude' ? 'HAT hathelper description' : 'TABLE description');
       expect(log).toContain('HAT hathelper body'); // The subagent ran with its own instructions.
       expect(log).toContain(host === 'claude' ? 'mcp__hatserver__hat_only' : 'mcp__hatserver');
       expect(await readFile(join(world.markers, 'own-hook.log'), 'utf8')).toContain('ran');
@@ -72,7 +76,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
 
     it.runIf(host === 'claude')('has a user\'s precedence against the project: its skill wins, the project\'s subagent and server win', async () => {
       const before = (await readLog(world)).length;
-      for (const prompt of ['/review', '/ship-it']) {
+      for (const prompt of ['/review', '/ship-it', '/cr']) {
         const res = run(world, host, 'p', prompt, [], repo);
         expect(res.code, res.output).toBe(0);
       }
@@ -80,6 +84,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       expect(log).toContain('HAT review body');
       expect(log).not.toContain('PROJECT review body');
       expect(log).toContain('HAT command body');
+      expect(log).toContain('HAT Code Review body');
       expect(log).toContain('PROJECT helper description');
       expect(log).not.toContain('HAT helper description');
       expect(log).toContain('mcp__shared__project_shared');

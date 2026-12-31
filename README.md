@@ -40,7 +40,7 @@ export default defineProfile({
 
 A hat looks like a user-level configuration folder: its skills, rules, subagents, commands, hooks,
 MCP servers and settings sit in its root, and a session treats them as it treats the ones in
-`~/.claude` or `~/.codex`. A skill called `review` is `/review`. It can bring whole plugins as well.
+`~/.claude` or `~/.codex`. A skill in `skills/review/` is `/review`. It can bring whole plugins as well.
 
 | Ingredient | Where | Claude Code | Codex |
 | --- | --- | --- | --- |
@@ -48,7 +48,7 @@ MCP servers and settings sit in its root, and a session treats them as it treats
 | Rules files | `rules/**/*.md` | yes; a rule with `paths` loads when a matching file is used | as text in AGENTS.md, always loaded, with any scope in words |
 | Subagents | `agents/*.md` | yes | yes, with name, description and instructions; other fields such as `tools` and `model` are dropped with a soft finding |
 | Commands | `commands/` | yes | no; Codex has none (soft finding) |
-| Hooks | `hooks/claude.yaml` or `hooks/hooks.json` | yes | yes, once trusted; a hook type Codex doesn't have is dropped with a soft finding |
+| Hooks | `hooks/claude.yaml` or `hooks/hooks.json` | yes | yes, once trusted; what Codex doesn't have is dropped with a soft finding |
 | MCP servers | `.mcp.json` | yes, with `hats run` | yes; `${VAR}` works only as a whole `env` value of the same name or a whole header |
 | Settings | `settings.claude-code.json`, `settings.codex.toml` | yes | yes |
 | Embedded plugins | `plugins/<plugin>/` | yes | yes |
@@ -62,8 +62,9 @@ hat's.
 
 Hooks, MCP servers, skills, subagents and commands can point at the hat's own `hooks/` and `scripts/`
 with `${HAT_ROOT}`, for example `sh "${HAT_ROOT}/scripts/check.sh"`. `${CLAUDE_PLUGIN_ROOT}` works
-only inside a plugin. A table for the same subagent or server in `settings.codex.toml`
-(`[agents.<name>]`, `[mcp_servers.<name>]`) replaces the translated one on Codex.
+only inside a plugin. It isn't replaced in settings files. For Codex, `settings.codex.toml` can
+add to a translated subagent or server (`[agents.<name>]`, `[mcp_servers.<name>]`), or replace it with
+a table of its own that has a `config_file`, `command` or `url`.
 
 An embedded plugin needs a manifest
 (`.claude-plugin/plugin.json` or `.codex-plugin/plugin.json`) whose `name` is its folder's name.
@@ -170,5 +171,6 @@ A compiled root is Claude's user scope and Codex's user layer, so:
 - Codex: a trusted project's `.codex/` layer can override root values the same way. Replacing
   Codex's built-in instructions (`model_instructions_file`) is possible but not used.
 - Managed (enterprise) settings win over everything, by design.
-- Rebuilds only touch files the compiler wrote (listed in `build.json`); anything else in a root,
+- Rebuilds only touch files the compiler wrote (listed in `build.json`). A file of yours at a path a
+  hat needs is moved to `out/<profile>/replaced/`, with a soft finding; anything else in a root,
   like the launcher's bookkeeping links, stays. A host that is no longer built loses its folder.

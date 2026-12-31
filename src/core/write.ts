@@ -1,6 +1,6 @@
-import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import type { BuildJson, BuildResult, FileChange, HostId } from '../types.ts';
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, sep } from 'node:path';
+import type { BuildJson, BuildResult, FileChange, Finding, HostId } from '../types.ts';
 import { BUILD_JSON, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 
 async function readPreviousBuild(profileOutDir: string): Promise<BuildJson | undefined> {
@@ -16,6 +16,37 @@ async function atomicWrite(file: string, content: string | Uint8Array, mode?: nu
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   await writeFile(tmp, content, mode === undefined ? undefined : { mode });
   await rename(tmp, file);
+}
+
+/** Where writeBuild puts files of yours that were in the way of a build, under out/<profile>/. */
+export const REPLACED_DIR = 'replaced';
+
+/**
+ * What stands where `abs` has to be written, if anything: `abs` itself, or a parent below `rootAbs` that
+ * isn't a plain folder. A linked parent counts, because writing through it would change files elsewhere.
+ */
+async function inTheWay(rootAbs: string, abs: string): Promise<string | undefined> {
+  let at = rootAbs;
+  for (const part of relative(rootAbs, abs).split(sep)) {
+    at = join(at, part);
+    const info = await lstat(at).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (info === undefined) return undefined;
+    if (at === abs || !info.isDirectory()) return at;
+  }
+  return undefined;
+}
+
+/** Moves `abs` to out/<profile>/replaced/, never over an earlier one. Returns the new path, relative to `out`. */
+async function setAside(out: string, abs: string): Promise<string> {
+  const base = join(REPLACED_DIR, relative(out, abs));
+  let to = base;
+  for (let n = 2; (await lstat(join(out, to)).catch(() => undefined)) !== undefined; n++) to = `${base}.${n}`;
+  await mkdir(dirname(join(out, to)), { recursive: true });
+  await rename(abs, join(out, to));
+  return to.split(sep).join('/');
 }
 
 /** Removes now-empty parent folders of a removed file, up to (not including) stopAt. */
@@ -42,6 +73,8 @@ async function pruneEmptyDirs(start: string, stopAt: string): Promise<void> {
  *   harness". Symlinks inside are unlinked, never followed.
  * - Changes apply in order. A `remove` deletes a file or a whole folder (an absent path is a no-op),
  *   so a contributor can clear a folder it owns before writing into it.
+ * - Something of yours at a path the build needs is moved to out/<profile>/replaced/, with a soft
+ *   `your-file-replaced` finding. Only what the last build wrote is overwritten in place.
  * - build.json is written last, so a reader never sees a record newer than the files.
  *
  * Returns the result with `changes` set to everything applied, removals included.
@@ -51,6 +84,7 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
   await mkdir(out, { recursive: true });
   const previous = await readPreviousBuild(out);
   const applied: FileChange[] = [];
+  const findings: Finding[] = [];
 
   for (const host of HOST_IDS) {
     const status = result.build.hosts[host];
@@ -63,6 +97,8 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
     for (const old of previousFiles(previous, host)) {
       if (now.has(old) || !old.startsWith(`${HOST_ROOT_DIR[host]}/`)) continue;
       const abs = join(out, ...old.split('/'));
+      const found = await inTheWay(rootAbs, abs);
+      if (found !== undefined && found !== abs) continue; // A parent became a link, so this isn't ours any more.
       await rm(abs, { force: true });
       await pruneEmptyDirs(dirname(abs), rootAbs);
       applied.push({ type: 'remove', path: old });
@@ -70,16 +106,28 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
     await mkdir(rootAbs, { recursive: true });
   }
 
+  const ours = new Set(HOST_IDS.flatMap((host) => previousFiles(previous, host)));
   for (const change of result.changes) {
     const abs = join(out, ...change.path.split('/'));
+    const host = HOST_IDS.find((id) => change.path.startsWith(`${HOST_ROOT_DIR[id]}/`));
+    if (change.type === 'write' && host !== undefined) {
+      const found = await inTheWay(join(out, HOST_ROOT_DIR[host]), abs);
+      if (found !== undefined && !(found === abs && ours.has(change.path))) {
+        const from = relative(out, found).split(sep).join('/');
+        const to = await setAside(out, found);
+        findings.push({ severity: 'soft', code: 'your-file-replaced', message: `${from} wasn't written by a build and was in the way of one, so it was moved to ${to}`, host, path: from });
+      }
+      ours.add(change.path);
+    }
     if (change.type === 'write') await atomicWrite(abs, change.content, change.mode);
     else await rm(abs, { recursive: true, force: true }); // folders too; absent is a no-op; links are unlinked, not followed
     applied.push(change);
   }
 
-  await atomicWrite(join(out, BUILD_JSON), renderBuildJson(result.build));
-  applied.push({ type: 'write', path: BUILD_JSON, content: renderBuildJson(result.build) });
-  return { ...result, changes: applied };
+  const build = findings.length === 0 ? result.build : { ...result.build, findings: [...result.build.findings, ...findings] };
+  await atomicWrite(join(out, BUILD_JSON), renderBuildJson(build));
+  applied.push({ type: 'write', path: BUILD_JSON, content: renderBuildJson(build) });
+  return { ...result, build, changes: applied };
 }
 
 function previousFiles(previous: BuildJson | undefined, host: HostId): readonly string[] {

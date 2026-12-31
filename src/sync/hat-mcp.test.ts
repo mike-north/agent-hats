@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -35,10 +35,21 @@ it('adds, updates and removes the hats\' servers and leaves everything else', as
   expect(await read()).toEqual({ theme: 'dark', mcpServers: { mine: { command: 'mine' } } });
 });
 
-it('keeps a server that was changed in a session after the hats drop it, and says when a hat replaces one', async () => {
+it("puts the session's own server back when no hat replaces it any more", async () => {
+  const own = { command: 'x', env: { TOKEN: 'mine' } };
+  await write({ mcpServers: { a: own, same: { command: 's' } } });
+  const notes = await sync({ a: { command: '1' }, same: { command: 's' } });
+  expect(notes).toEqual([expect.stringContaining('"a" is used instead of the one saved')]);
+  expect(notes.join()).not.toContain('mine');
+  expect((await stat(join(dir, 'login', 'hat-mcp-servers.json'))).mode & 0o777).toBe(0o600);
+  await sync({ a: { command: '2' }, same: { command: 's' } });
+  expect((await read()).mcpServers).toEqual({ a: { command: '2' }, same: { command: 's' } });
+  await sync({});
+  expect((await read()).mcpServers).toEqual({ a: own, same: { command: 's' } });
+});
+
+it('keeps a hat\'s server that was changed in a session', async () => {
   await sync({ a: { command: '1' } });
-  await write({ mcpServers: { a: { command: 'edited' } } });
-  expect(await sync({ a: { command: '1' } })).toEqual([expect.stringContaining('"a" replaced a different one')]);
   await write({ mcpServers: { a: { command: 'edited' } } });
   await sync({});
   expect((await read()).mcpServers).toEqual({ a: { command: 'edited' } });

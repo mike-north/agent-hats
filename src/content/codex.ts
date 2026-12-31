@@ -19,17 +19,24 @@ export function codexAgentToml(agent: AgentItem, report: Report): string {
 /** Handler types Codex 0.180 parses. Any other makes it refuse the whole config.toml. */
 const CODEX_HOOK_TYPES = new Set(['command', 'mcp_tool', 'prompt', 'agent']);
 
-/** Drops hook handlers that would stop Codex from starting. */
+/** Fields that change when or how a hook runs in Claude Code. Codex ignores fields it doesn't know. */
+const CLAUDE_ONLY_HOOK_FIELDS = ['if', 'once', 'args', 'shell'];
+
+/** Drops hook handlers that would stop Codex from starting. items.ts has checked the shapes. */
 export function codexHooks(hooks: Readonly<Record<string, readonly unknown[]>>, report: Report): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {};
   for (const [event, groups] of Object.entries(hooks)) {
     const kept = groups.flatMap((group) => {
       if (!isRecord(group) || !Array.isArray(group['hooks'])) return [];
-      const handlers = group['hooks'].filter((handler) => {
-        const type = isRecord(handler) ? handler['type'] : undefined;
-        if (typeof type === 'string' && CODEX_HOOK_TYPES.has(type)) return true;
-        report('codex-hook-dropped', `a ${event} hook of type ${String(type)} is left out, because Codex doesn't have that type`);
-        return false;
+      const handlers = group['hooks'].flatMap((handler: unknown) => {
+        if (!isRecord(handler) || !CODEX_HOOK_TYPES.has(String(handler['type']))) {
+          report('codex-hook-dropped', `a ${event} hook of type ${isRecord(handler) ? String(handler['type']) : 'unknown'} is left out, because Codex doesn't have that type`);
+          return [];
+        }
+        const ignored = CLAUDE_ONLY_HOOK_FIELDS.filter((key) => handler[key] !== undefined);
+        if (ignored.length > 0) report('codex-hook-fields-ignored', `a ${event} hook sets ${ignored.join(', ')}, which Codex ignores, so it runs without ${ignored.length === 1 ? 'it' : 'them'} there`);
+        // Codex takes whole seconds only.
+        return [typeof handler['timeout'] === 'number' ? { ...handler, timeout: Math.ceil(handler['timeout']) } : handler];
       });
       return handlers.length > 0 ? [{ ...group, hooks: handlers }] : [];
     });
@@ -61,13 +68,12 @@ export function codexMcpServer(name: string, server: Readonly<Record<string, unk
     report('codex-mcp-unsupported', `MCP server ${name} is left out, because Codex has no "${String(type)}" servers`);
     return undefined;
   }
-  if (typeof server['command'] !== 'string' && typeof server['url'] !== 'string') {
-    report('codex-mcp-unsupported', `MCP server ${name} is left out: it has no command or url`);
-    return undefined;
-  }
+  // Codex refuses its whole config over a field the other kind of server has.
+  const fields = typeof server['url'] === 'string' ? ['url', 'headers'] : ['command', 'args', 'env', 'cwd'];
   for (const [key, value] of Object.entries(server)) {
     if (key === 'type') continue;
-    if (key === 'command' || key === 'url' || key === 'cwd') out[key] = plain(key, value);
+    if (!fields.includes(key)) dropped.push(key);
+    else if (key === 'command' || key === 'url' || key === 'cwd') out[key] = plain(key, value);
     else if (key === 'args' && Array.isArray(value)) out[key] = value.map((arg) => plain(key, arg));
     else if (key === 'env' && isRecord(value)) {
       const env: Record<string, unknown> = {};
@@ -91,7 +97,7 @@ export function codexMcpServer(name: string, server: Readonly<Record<string, unk
       }
       if (Object.keys(headers).length > 0) out['http_headers'] = headers;
       if (Object.keys(fromEnv).length > 0) out['env_http_headers'] = fromEnv;
-    } else dropped.push(key);
+    }
   }
   if (unexpanded.length > 0) {
     report('codex-mcp-variable', `MCP server ${name}: Codex doesn't expand the variable in ${unexpanded.join(', ')}. Set the server under [mcp_servers.${name}] in settings.codex.toml instead`);

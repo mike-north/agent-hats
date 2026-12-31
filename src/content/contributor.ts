@@ -54,23 +54,24 @@ interface Worn<T> {
 /** Items by name, the later layer winning. Names that differ only in case share a file on some disks, so they clash too. */
 class Wardrobe<T extends { name: string }> {
   readonly #items = new Map<string, Worn<T>>();
-  readonly #clash: (winner: Worn<T>, loser: Worn<T>) => void;
-
-  constructor(clash: (winner: Worn<T>, loser: Worn<T>) => void) {
-    this.#clash = clash;
-  }
+  readonly #clashes: { key: string; winner: Worn<T>; loser: Worn<T> }[] = [];
 
   add(what: string, item: T, layer: LoadedLayer): void {
     const key = item.name.toLowerCase();
     const next = { item, layer, what };
     const previous = this.#items.get(key);
-    if (previous !== undefined) this.#clash(next, previous);
+    if (previous !== undefined) this.#clashes.push({ key, winner: next, loser: previous });
     this.#items.delete(key);
     this.#items.set(key, next);
   }
 
   get worn(): Worn<T>[] {
     return [...this.#items.values()];
+  }
+
+  /** Clashes to report: between layers, only those the profile's own folder didn't settle in the end. */
+  get clashes(): { winner: Worn<T>; loser: Worn<T> }[] {
+    return this.#clashes.filter(({ key, winner, loser }) => winner.layer === loser.layer || this.#items.get(key)!.layer.kind !== 'profile');
   }
 }
 
@@ -84,7 +85,7 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
   const clash = (winner: Worn<{ name: string }>, loser: Worn<{ name: string }>): void => {
     if (winner.layer === loser.layer) {
       soft(winner.layer, winner.item.name)('hat-content-duplicate', `has ${loser.what} ${loser.item.name} and ${winner.what} ${winner.item.name}; only one can load, and the second is used`);
-    } else if (winner.layer.kind !== 'profile') {
+    } else {
       soft(winner.layer, winner.item.name)('hat-content-replaced', `its ${winner.what} ${winner.item.name} replaces the ${loser.what} ${loser.item.name} from ${loser.layer.name}, which was put on earlier`);
     }
   };
@@ -92,9 +93,9 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
     changes.push({ type: 'write', path: `${rootDir}/${path}`, content, ...(mode === undefined ? {} : { mode }) });
   };
 
-  const skills = new Wardrobe<NamedItem>(clash);
-  const agents = new Wardrobe<AgentItem>(clash);
-  const servers = new Wardrobe<{ name: string; server: Readonly<Record<string, unknown>> }>(clash);
+  const skills = new Wardrobe<NamedItem>();
+  const agents = new Wardrobe<AgentItem>();
+  const servers = new Wardrobe<{ name: string; server: Readonly<Record<string, unknown>> }>();
   const hooks: Record<string, unknown[]> = {};
   for (const items of layers) {
     const { layer } = items;
@@ -116,8 +117,26 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
     for (const file of items.support) write(`${contentDir(layer)}/${file.path}`, file.content, file.mode);
   }
 
-  for (const { item, what } of skills.worn) {
-    const base = what === 'command' ? 'commands' : `skills/${segment(item.name)}`;
+  for (const wardrobe of [skills, agents, servers]) for (const { winner, loser } of wardrobe.clashes) clash(winner, loser);
+
+  const answersTo = new Map<string, Worn<NamedItem>>();
+  for (const worn of skills.worn) {
+    for (const name of new Set([worn.item.name.toLowerCase(), (worn.item.alias ?? worn.item.name).toLowerCase()])) {
+      const other = answersTo.get(name);
+      if (other !== undefined) soft(worn.layer, worn.item.name)('skill-name-shared', `/${name} means both its ${worn.what} ${worn.item.name} and the ${other.what} ${other.item.name} from ${other.layer.name}; Claude Code picks one`);
+      answersTo.set(name, worn);
+    }
+  }
+  const tooLong = (kind: string, name: string, layer: LoadedLayer): boolean => {
+    if (segment(name).length <= 200) return false;
+    findings.push({ severity: 'hard', code: 'hat-content-name-too-long', message: `${layer.name}: ${kind} name ${name.slice(0, 40)}... is too long for a file name`, host, layer: layer.name, path: kind });
+    return true;
+  };
+
+  for (const { item, what, layer } of skills.worn) {
+    // Claude Code calls a skill by its folder, so there the name is the folder as authored.
+    if (what === 'skill' && host === 'codex' && tooLong('skill', item.name, layer)) continue;
+    const base = what === 'command' ? 'commands' : `skills/${host === 'claude-code' ? item.name : segment(item.name)}`;
     for (const file of item.files) write(`${base}/${file.path}`, file.content, file.mode);
   }
 
@@ -125,27 +144,48 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
   if (Object.keys(hooks).length > 0) settings['hooks'] = hooks;
 
   if (host === 'claude-code') {
-    for (const { item } of agents.worn) write(`agents/${segment(item.name)}.md`, item.files[0]!.content);
+    for (const { item, layer } of agents.worn) if (!tooLong('subagent', item.name, layer)) write(`agents/${segment(item.name)}.md`, item.files[0]!.content);
     if (servers.worn.length > 0) {
       const mcpServers = Object.fromEntries(servers.worn.map(({ item }) => [item.name, item.server]));
       write(CLAUDE_MCP_FILE, `${JSON.stringify({ mcpServers }, null, 2)}\n`);
     }
   } else {
-    // A table in settings.codex.toml is written for Codex, so it stands and ours stays out of its way.
-    const declared = (table: string, name: string): boolean =>
-      ctx.profile.layers.some((layer) => {
-        const value = layer.settings.codex[table];
-        return isRecord(value) && Object.hasOwn(value, name);
-      });
+    // A table in settings.codex.toml is written for Codex. One that says where to find the subagent or
+    // server (`decides`) stands in for ours; any other only adds to ours, and its values win.
+    const declared = (table: string, name: string, decides: readonly string[], own: LoadedLayer): { stands: boolean; adds: Record<string, unknown>[] } => {
+      const adds: Record<string, unknown>[] = [];
+      let stands = false;
+      for (const layer of ctx.profile.layers) {
+        const tables = layer.settings.codex[table];
+        const value = isRecord(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
+        if (!isRecord(value)) continue;
+        adds.push(value);
+        if (!decides.some((key) => value[key] !== undefined)) continue;
+        stands = true;
+        if (ctx.profile.layers.indexOf(layer) < ctx.profile.layers.indexOf(own)) {
+          soft(own, name)('codex-table-used', `Codex gets [${table}.${name}] from ${layer.name}'s settings.codex.toml instead of this hat's ${name}, though this hat was put on later`);
+        }
+      }
+      return { stands, adds };
+    };
+    const agentTables: Record<string, unknown> = {};
     for (const { item, layer } of agents.worn) {
-      if (declared('agents', item.name)) continue;
-      write(`agents/${segment(item.name)}.toml`, codexAgentToml(item, soft(layer, `agents/${item.files[0]!.path}`)));
+      const { stands, adds } = declared('agents', item.name, ['config_file'], layer);
+      if (stands || tooLong('subagent', item.name, layer)) continue;
+      // With a table of its own, Codex no longer looks for the file by itself and would run without instructions.
+      if (adds.length > 0) agentTables[item.name] = { config_file: `agents/${segment(item.name)}.toml` };
+      // The file's description would beat the table's, so the table's goes in the file.
+      const described = adds.findLast((table) => typeof table['description'] === 'string');
+      const agent = described === undefined ? item : { ...item, frontmatter: { ...item.frontmatter, description: described['description'] } };
+      write(`agents/${segment(item.name)}.toml`, codexAgentToml(agent, soft(layer, `agents/${item.files[0]!.path}`)));
     }
+    if (Object.keys(agentTables).length > 0) settings['agents'] = agentTables;
     const table: Record<string, unknown> = {};
     for (const { item, layer } of servers.worn) {
-      if (declared('mcp_servers', item.name)) continue;
+      const { stands, adds } = declared('mcp_servers', item.name, ['command', 'url'], layer);
+      if (stands) continue;
       const server = codexMcpServer(item.name, item.server, join(ctx.profileOutDir, rootDir), soft(layer, '.mcp.json'));
-      if (server !== undefined) table[item.name] = server;
+      if (server !== undefined) table[item.name] = adds.reduce(without, server);
     }
     if (Object.keys(table).length > 0) settings['mcp_servers'] = table;
   }
@@ -153,3 +193,13 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
   return { changes, findings, ...(Object.keys(settings).length > 0 ? { settings } : {}) };
 }
 
+
+/** `ours` minus what `theirs` sets, so merging the two never overrides or doubles a value of theirs. */
+function without(ours: Record<string, unknown>, theirs: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(ours)) {
+    if (!Object.hasOwn(theirs, key)) out[key] = value;
+    else if (isRecord(value) && isRecord(theirs[key])) out[key] = without(value, theirs[key]);
+  }
+  return out;
+}
