@@ -80,8 +80,10 @@ wrong `--home` is still found the next time.
   that granted it; other profiles ask again.
 - **Your own Codex skills.** Codex reads `~/.agents/skills` in every root. Unless the home is `shared`, the
   launcher turns each skill there off for the session, with Codex's `skills.config` setting passed as
-  `-c`; your folder isn't changed. A skill the project offers too stays on. One you add during the
-  session shows up in it, and a `-c skills.config=…` of your own replaces the launcher's.
+  `-c`; your folder isn't changed. A skill that is also the project's or the profile's (a link to the
+  same file) stays on. Skills in your home folder count as yours even when it is a git repository. One
+  you add during the session shows up in it, a `-c skills.config=…` of your own replaces the launcher's,
+  and if you have more skills than fit in one argument (about 1,000), a note says they are shown.
 - `--login link-real` is the exception to "never written": it exists to use, and renew, your own login.
 
 ### Check before Claude starts

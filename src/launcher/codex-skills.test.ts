@@ -19,8 +19,9 @@ async function world(...skills: string[]) {
     await writeFile(join(base, path), '---\nname: x\ndescription: x\n---\n');
   };
   for (const skill of skills) await write(join('home/.agents/skills', skill, 'SKILL.md'));
-  const off = async (platform: NodeJS.Platform = 'linux') => {
-    const { args, notes } = await ownSkillsOff({ userHome: home, cwd, platform });
+  const root = join(base, 'root');
+  const off = async (options: { platform?: NodeJS.Platform; cwd?: string; args?: string[] } = {}) => {
+    const { args, notes } = await ownSkillsOff({ userHome: home, root, cwd, args: [], platform: 'linux', ...options });
     const config = args.length ? (parse(args[1] as string) as { skills: { config: { path: string; enabled: boolean }[] } }).skills.config : [];
     expect(config.every((c) => !c.enabled)).toBe(true);
     return { paths: config.map((c) => c.path), notes, flag: args[0] };
@@ -30,14 +31,14 @@ async function world(...skills: string[]) {
 
 describe('ownSkillsOff', () => {
   it('names every skill file, nested and linked ones too, and survives a loop', async () => {
-    const w = await world('plain', 'group/nested', 'say "hi"');
+    const w = await world('plain', 'group/nested', 'say "hi"', 'del\x7f');
     await w.write('elsewhere/linked/SKILL.md');
     await symlink(join(w.base, 'elsewhere/linked'), join(w.home, '.agents/skills/linked'));
     await symlink(join(w.home, '.agents/skills'), join(w.home, '.agents/skills/loop'));
     const { paths, flag } = await w.off();
     expect(flag).toBe('-c');
     expect(paths.sort()).toEqual(
-      [join(w.base, 'elsewhere/linked'), ...['plain', 'group/nested', 'say "hi"'].map((s) => join(w.home, '.agents/skills', s))].map((d) => join(d, 'SKILL.md')).sort(),
+      [join(w.base, 'elsewhere/linked'), ...['plain', 'group/nested', 'say "hi"', 'del\x7f'].map((s) => join(w.home, '.agents/skills', s))].map((d) => join(d, 'SKILL.md')).sort(),
     );
   });
 
@@ -45,19 +46,46 @@ describe('ownSkillsOff', () => {
     expect(await (await world()).off()).toEqual({ paths: [], notes: [], flag: undefined });
   });
 
-  it("leaves a skill on that the project offers as well, from the folder up to the repository root", async () => {
+  /** Links `target` from the person's own skills, next to one of their own, and returns what is turned off. */
+  async function linked(target: string, options?: (w: Awaited<ReturnType<typeof world>>) => Promise<{ cwd?: string; args?: string[] }>) {
     const w = await world('mine');
-    for (const [dir, name] of [['repo/app', 'here'], ['repo', 'above']]) {
-      await w.write(`${dir}/.agents/skills/${name}/SKILL.md`);
-      await symlink(join(w.base, `${dir}/.agents/skills/${name}`), join(w.home, '.agents/skills', name as string));
+    await w.write(`${target}/SKILL.md`);
+    await symlink(join(w.base, target), join(w.home, '.agents/skills/linked'));
+    return (await w.off(await options?.(w))).paths.map((p) => p.slice(w.base.length + 1));
+  }
+  const MINE = 'home/.agents/skills/mine/SKILL.md';
+
+  it.each(['repo/app/.agents/skills/x', 'repo/.agents/skills/x', 'repo/.codex/skills/x', 'root/skills/x', 'root/agent-hats/plugins/p/skills/x'])(
+    'leaves a skill on that is also the project\'s or the profile\'s: %s',
+    async (target) => expect(await linked(target)).toEqual([MINE]),
+  );
+
+  it('knows the project by the real folder, and by the one given to Codex', async () => {
+    const elsewhere = async (w: Awaited<ReturnType<typeof world>>) => {
+      const link = join(w.base, 'link');
+      await symlink(w.cwd, link);
+      return link;
+    };
+    const target = 'repo/.agents/skills/x';
+    expect(await linked(target, async (w) => ({ cwd: await elsewhere(w) }))).toEqual([MINE]);
+    for (const flag of [['-C', 'repo/app'], ['--cd', 'repo/app'], ['--cd=repo/app'], ['-Crepo/app']]) {
+      expect(await linked(target, async (w) => ({ cwd: w.base, args: ['exec', ...flag] })), flag.join(' ')).toEqual([MINE]);
     }
-    expect((await w.off()).paths).toEqual([join(w.home, '.agents/skills/mine/SKILL.md')]);
+    expect(await linked(target, async (w) => ({ cwd: w.home }))).toHaveLength(2); // another project
+  });
+
+  it('turns them off in your home folder too, linked into ~/.codex/skills or not', async () => {
+    const w = await world('mine');
+    await mkdir(join(w.home, '.git'));
+    await mkdir(join(w.home, '.codex'));
+    await symlink(join(w.home, '.agents/skills'), join(w.home, '.codex/skills'));
+    expect((await w.off({ cwd: w.home })).paths).toHaveLength(1);
   });
 
   it('says so when the list is too long for the system', async () => {
     const w = await world(...Array.from({ length: 300 }, (_, i) => `a-skill-with-quite-a-long-name-for-this-test-${i}`));
     expect((await w.off()).paths).toHaveLength(300);
-    const windows = await w.off('win32');
+    const windows = await w.off({ platform: 'win32' });
     expect(windows.paths).toEqual([]);
     expect(windows.notes.join()).toContain('(300)');
   });

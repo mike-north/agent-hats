@@ -364,7 +364,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     hostOnlyArgs = history.args;
     notes.push(...history.notes);
   } else if (!home?.shared) {
-    const skills = await ownSkillsOff({ userHome: real.home, cwd, platform: options.platform ?? process.platform });
+    const skills = await ownSkillsOff({ userHome: real.home, root, cwd, args: options.args ?? [], platform: options.platform ?? process.platform });
     hostOnlyArgs = skills.args;
     notes.push(...skills.notes);
   }
