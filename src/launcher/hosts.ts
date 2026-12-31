@@ -93,7 +93,7 @@ export function claudeArgsRunSubcommand(args: readonly string[]): boolean {
 
 /** True when the person's own args already choose a Claude session, or start none. */
 export function claudeArgsChooseSession(args: readonly string[]): boolean {
-  if (claudeArgsRunSubcommand(args)) return true;
+  if (args[0] !== undefined && CLAUDE_SUBCOMMANDS.has(args[0])) return true;
   return args.some((a) => CLAUDE_SESSION_FLAGS.has(a.split('=')[0] ?? a));
 }
 

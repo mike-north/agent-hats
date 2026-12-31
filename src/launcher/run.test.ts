@@ -280,6 +280,9 @@ describe('hats run --host claude', () => {
     // On resume Claude takes a subcommand's name as the next prompt.
     expect(await period(['resume', '--catalog', FIXTURE_CATALOG, '--', 'doctor'])).toBe(KEEP_ALL_DAYS);
     expect(await period([...run, '--', 'mcp', 'list'])).toBeUndefined();
+    // This -p is npx's. The extra period does no harm, but a session id would name a session that never starts.
+    await period([...run, '--', 'mcp', 'add', 'web', 'npx', '-p', 'pkg']);
+    expect(args).not.toContain('--session-id');
   });
 
   it('an --isolated launch keeps the history of whichever home the root is still linked to', async () => {
