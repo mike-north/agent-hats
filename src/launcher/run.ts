@@ -335,29 +335,28 @@ function signalNumber(signal: NodeJS.Signals): number | undefined {
 /**
  * Reads the profile's .claude.json before the host starts and returns a function that reads it
  * again after the exit steps and describes the difference. Nothing is written, and a file that
- * can't be read costs a note, never the launch. The parse error itself is left out of the note,
- * because it can quote the file.
+ * can't be read or compared costs a note, never the launch or the host's exit code. Error text is
+ * left out of the note, because a parse error can quote the file.
  */
 async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<string[]>> {
   const profileFile = join(prepared.root, '.claude.json');
-  const failed = (file: string) => [`couldn't tell what the session changed in ${profileFile}: ${file} isn't readable JSON.`];
+  const failed = [`couldn't tell what the session changed in ${profileFile}.`];
   const before = await readClaudeJson(profileFile).then((json) => json ?? {}, () => undefined);
   return async () => {
-    if (!before) return failed('its copy from before the session');
-    let after: Record<string, unknown>;
+    if (!before) return failed;
     try {
-      after = (await readClaudeJson(profileFile)) ?? {};
+      const after = (await readClaudeJson(profileFile)) ?? {};
+      let real: Record<string, unknown> | undefined;
+      if (prepared.syncTrust) {
+        const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
+        real = await readClaudeJson(realFile).catch(() => undefined);
+      }
+      const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
+      if (!lines.length) return [];
+      return [`changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):`, ...lines.map((l) => `  ${l}`)];
     } catch {
-      return failed('it');
+      return failed;
     }
-    let real: Record<string, unknown> | undefined;
-    if (prepared.syncTrust) {
-      const realFile = await claudeGlobalConfigPath(prepared.real.claudeDirIsDefault ? undefined : prepared.real.claudeDir, prepared.real.home);
-      real = await readClaudeJson(realFile).catch(() => undefined);
-    }
-    const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
-    if (!lines.length) return [];
-    return [`changed in this profile's .claude.json while the session ran (kept for this profile; not copied to your hats or your own config):`, ...lines.map((l) => `  ${l}`)];
   };
 }
 

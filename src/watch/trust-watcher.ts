@@ -23,7 +23,7 @@ import { type FSWatcher, watch } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import type { HostId } from '../types.ts';
-import { applyTrustGrants, extractAllowlisted, mergeAllowlisted, trustGrants } from '../sync/claude-json.ts';
+import { applyTrustGrants, extractAllowlisted, mergeAllowlisted, parseClaudeJson, trustGrants } from '../sync/claude-json.ts';
 import { carryCodexTrustIn, writeBackCodexTrust } from '../sync/codex-trust.ts';
 import { atomicWriteFollowingLinks, readTextIfExists, resolveWriteTarget } from '../sync/fsutil.ts';
 
@@ -65,13 +65,6 @@ function isObject(value: unknown): value is Json {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-function parseClaude(text: string | undefined, file: string): Json | undefined {
-  if (text === undefined || text.trim() === '') return undefined;
-  const parsed: unknown = JSON.parse(text);
-  if (!isObject(parsed)) throw new Error(`${file} is not a JSON object`);
-  return parsed;
-}
-
 function render(json: Json): string {
   return `${JSON.stringify(json, null, 2)}\n`;
 }
@@ -104,21 +97,21 @@ function trustedFolders(json: Json | undefined): Set<string> {
 export async function reconcileClaude(realFile: string, profileFile: string): Promise<{ back: string[]; in: string[] }> {
   const back: string[] = [];
   const brought: string[] = [];
-  const profile = parseClaude(await readTextIfExists(profileFile), profileFile);
+  const profile = parseClaudeJson(await readTextIfExists(profileFile), profileFile);
   if (profile) {
     await casUpdate(realFile, (text) => {
-      const real = parseClaude(text, realFile) ?? {};
+      const real = parseClaudeJson(text, realFile) ?? {};
       const grants = trustGrants(profile, real);
       back.length = 0;
       back.push(...grants);
       return grants.length ? render(applyTrustGrants(real, grants)) : undefined;
     });
   }
-  const real = parseClaude(await readTextIfExists(realFile), realFile);
+  const real = parseClaudeJson(await readTextIfExists(realFile), realFile);
   if (real) {
     const slice = extractAllowlisted(real);
     await casUpdate(profileFile, (text) => {
-      const current = parseClaude(text, profileFile) ?? {};
+      const current = parseClaudeJson(text, profileFile) ?? {};
       const { result, changed } = mergeAllowlisted(current, slice);
       const before = trustedFolders(current);
       brought.length = 0;

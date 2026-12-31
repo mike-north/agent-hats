@@ -108,7 +108,7 @@ status line.
   by kind, for example:
 
   ```
-  hats: changed in this profile's .claude.json while the session ran (kept for this profile; not copied to your hats or your own config):
+  hats: changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):
   hats:   configuration: MCP server "github" added for all folders
   hats:   configuration: leftArrowOpensAgents set to false
   hats:   approval: allowedTools: 2 entries added in /work/app
@@ -120,6 +120,7 @@ status line.
   not recognized. Values are never printed, apart from true/false for the documented global config
   keys: a changed MCP server shows which fields differ (`env`, `headers`, ...), and lists whose
   entries could hold a secret show a count. Allowlisted keys that match your own file are left out.
+  A `theme` that differs from your own is marked, because the next launch copies yours back in.
   Two sessions of one profile share the file, so each can report the other's changes. This runs
   with `--no-watch` and `--isolated` too, and not for `hats blind`.
 - `hats blind` (`src/recipes/blind-subject/README.md`) is the stronger `--isolated`: a fresh root

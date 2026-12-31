@@ -35,6 +35,8 @@ export interface ClaudeJsonChange {
   count?: number;
   /** New value of a boolean config key. */
   value?: boolean;
+  /** Your own config has this key too, and the next launch copies its value over this one. */
+  replacedAtLaunch?: true;
 }
 
 /** Keys the settings reference scopes to "Global config", i.e. this file, plus the older `theme`. */
@@ -56,18 +58,18 @@ export const CLAUDE_GLOBAL_CONFIG_KEYS: readonly string[] = [
 ];
 
 /** Lists of MCP server names, per project. */
-const SERVER_LISTS: Readonly<Record<string, ClaudeJsonChangeKind>> = {
-  enabledMcpServers: 'configuration',
-  disabledMcpServers: 'configuration',
-  enabledMcpjsonServers: 'approval',
-  disabledMcpjsonServers: 'approval',
-};
+const SERVER_LISTS: ReadonlyMap<string, ClaudeJsonChangeKind> = new Map([
+  ['enabledMcpServers', 'configuration'],
+  ['disabledMcpServers', 'configuration'],
+  ['enabledMcpjsonServers', 'approval'],
+  ['disabledMcpjsonServers', 'approval'],
+]);
 
 /** Lists reported as a count, because an entry's text could hold a secret. */
-const COUNTED_LISTS: Readonly<Record<string, ClaudeJsonChangeKind>> = {
-  allowedTools: 'approval',
-  mcpContextUris: 'configuration',
-};
+const COUNTED_LISTS: ReadonlyMap<string, ClaudeJsonChangeKind> = new Map([
+  ['allowedTools', 'approval'],
+  ['mcpContextUris', 'configuration'],
+]);
 
 /** Yes/no approvals; missing means no. */
 const APPROVAL_FLAGS: readonly string[] = [
@@ -84,16 +86,27 @@ const ACCOUNT_IDENTITY: readonly string[] = ['accountUuid', 'organizationUuid', 
 
 const STATE_KEYS: ReadonlySet<string> = new Set([
   'autoDefaultNoticeOnAccount',
+  'autoUpdatesProtectedForNative',
+  'changelogLastFetched',
+  'claudeCodeFirstTokenDate',
+  'exampleFilesGeneratedAt',
   'firstStartTime',
   'firstStartVersion',
+  'githubRepoPaths',
   'hasClaudeMdExternalIncludesWarningShown',
   'hasCompletedOnboarding',
   'hasCompletedProjectOnboarding',
+  'hasVisitedPasses',
+  'installMethod',
+  'keyExchangesTriedAt',
   'lowerAutoWindowAskedOf',
   'machineID',
   'migrationVersion',
   'numStartups',
+  'otherHostRepoPaths',
   'seenNotifications',
+  'shiftEnterKeyBindingInstalled',
+  'startupPrefetchedAt',
   'userID',
 ]);
 
@@ -106,6 +119,11 @@ function isObject(value: unknown): value is Json {
 
 function object(value: unknown): Json {
   return isObject(value) ? value : {};
+}
+
+/** An own property only: a server can be called "constructor". */
+function get(from: Json, key: string): unknown {
+  return Object.hasOwn(from, key) ? from[key] : undefined;
 }
 
 /** JSON text with sorted keys, so a rewrite in another key order is not a change. */
@@ -126,18 +144,25 @@ function keysOf(a: Json, b: Json): string[] {
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
 }
 
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string');
+}
+
+/** True when both readings are missing or have the shape this module knows how to compare. */
+function shaped(a: unknown, b: unknown, is: (value: unknown) => boolean): boolean {
+  return [a, b].every((v) => v === undefined || is(v));
 }
 
 function diffServers(before: Json, after: Json, where: { project?: string }): ClaudeJsonChange[] {
   const out: ClaudeJsonChange[] = [];
   for (const name of keysOf(before, after)) {
-    if (same(before[name], after[name])) continue;
-    const change = direction(before[name], after[name]);
-    const a = object(before[name]);
-    const b = object(after[name]);
-    const fields = change === 'changed' ? keysOf(a, b).filter((f) => !same(a[f], b[f])) : [];
+    const was = get(before, name);
+    const is = get(after, name);
+    if (same(was, is)) continue;
+    const change = direction(was, is);
+    const a = object(was);
+    const b = object(is);
+    const fields = change === 'changed' ? keysOf(a, b).filter((f) => !same(get(a, f), get(b, f))) : [];
     out.push({ kind: 'configuration', change, key: 'mcpServers', ...where, name, ...(fields.length ? { fields } : {}) });
   }
   return out;
@@ -145,13 +170,19 @@ function diffServers(before: Json, after: Json, where: { project?: string }): Cl
 
 function diffKey(key: string, before: unknown, after: unknown, where: { project?: string }): ClaudeJsonChange[] {
   if (same(before, after)) return [];
-  if (key === 'mcpServers') return diffServers(object(before), object(after), where);
+  const change = direction(before, after);
+  // A known key in a shape this module doesn't know is still a change: name it, without details.
+  if (key === 'mcpServers') {
+    if (!shaped(before, after, isObject)) return [{ kind: 'configuration', change, key, ...where }];
+    return diffServers(object(before), object(after), where);
+  }
 
-  const serverList = SERVER_LISTS[key];
-  const countedList = COUNTED_LISTS[key];
+  const serverList = SERVER_LISTS.get(key);
+  const countedList = COUNTED_LISTS.get(key);
   if (serverList || countedList) {
-    const a = strings(before);
-    const b = strings(after);
+    if (!shaped(before, after, isStrings)) return [{ kind: (serverList ?? countedList) as ClaudeJsonChangeKind, change, key, ...where }];
+    const a = (before ?? []) as string[];
+    const b = (after ?? []) as string[];
     const added = b.filter((v) => !a.includes(v));
     const removed = a.filter((v) => !b.includes(v));
     if (serverList) {
@@ -168,6 +199,7 @@ function diffKey(key: string, before: unknown, after: unknown, where: { project?
   }
 
   if (APPROVAL_FLAGS.includes(key)) {
+    if (!shaped(before, after, (v) => typeof v === 'boolean')) return [{ kind: 'unrecognized', change, key, ...where }];
     if ((before === true) === (after === true)) return [];
     return [{ kind: 'approval', change: after === true ? 'added' : 'removed', key, ...where }];
   }
@@ -175,10 +207,9 @@ function diffKey(key: string, before: unknown, after: unknown, where: { project?
     const a = object(before);
     const b = object(after);
     const moved = ACCOUNT_IDENTITY.some((k) => !same(a[k], b[k]));
-    return [{ kind: moved ? 'account' : 'state', change: direction(before, after), key, ...where }];
+    return [{ kind: moved ? 'account' : 'state', change, key, ...where }];
   }
 
-  const change = direction(before, after);
   if (API_KEYS.includes(key)) return [{ kind: 'account', change, key, ...where }];
   if (CLAUDE_GLOBAL_CONFIG_KEYS.includes(key) && !where.project) {
     return [{ kind: 'configuration', change, key, ...(typeof after === 'boolean' ? { value: after } : {}) }];
@@ -187,28 +218,45 @@ function diffKey(key: string, before: unknown, after: unknown, where: { project?
 }
 
 /**
+ * True when an allowlisted key is in step with the real file because the sync carried it. The sync
+ * only grants, so matching on false or missing is no sign of it: that would hide a withdrawal.
+ */
+function inStep(value: unknown, real: unknown): boolean {
+  return value !== undefined && value !== false && same(value, real);
+}
+
+/**
  * Every difference between two readings of a profile's .claude.json, classified. Pure.
  *
  * `real` is your own .claude.json when trust syncs. An allowlisted key that now has the same value
- * there is in step already (the sync carried it one way or the other), so it is left out.
+ * there is in step already (the sync carried it one way or the other), so it is left out. One
+ * with another value there is marked: the next launch replaces it.
  */
 export function diffClaudeJson(before: Json, after: Json, real?: Json): ClaudeJsonChange[] {
   const out: ClaudeJsonChange[] = [];
   for (const key of keysOf(before, after)) {
     if (key === 'projects') continue;
-    if (real && CLAUDE_TOP_LEVEL_ALLOW.includes(key) && same(after[key], real[key])) continue;
-    out.push(...diffKey(key, before[key], after[key], {}));
+    const allowed = real !== undefined && CLAUDE_TOP_LEVEL_ALLOW.includes(key);
+    if (allowed && inStep(get(after, key), get(real, key))) continue;
+    const changes = diffKey(key, get(before, key), get(after, key), {});
+    out.push(...(allowed && get(real, key) !== undefined ? changes.map((c) => ({ ...c, replacedAtLaunch: true as const })) : changes));
+  }
+  if (!shaped(before.projects, after.projects, isObject) && !same(before.projects, after.projects)) {
+    out.push({ kind: 'unrecognized', change: direction(before.projects, after.projects), key: 'projects' });
   }
   const a = object(before.projects);
   const b = object(after.projects);
   const realProjects = object(real?.projects);
   for (const project of keysOf(a, b)) {
-    const from = object(a[project]);
-    const to = object(b[project]);
-    const mine = object(realProjects[project]);
+    const was = get(a, project);
+    const is = get(b, project);
+    if (!shaped(was, is, isObject) && !same(was, is)) out.push({ kind: 'unrecognized', change: direction(was, is), key: 'projects', project });
+    const from = object(was);
+    const to = object(is);
+    const mine = object(get(realProjects, project));
     for (const key of keysOf(from, to)) {
-      if (real && CLAUDE_PROJECT_ALLOW.includes(key) && same(to[key], mine[key])) continue;
-      out.push(...diffKey(key, from[key], to[key], { project }));
+      if (real && CLAUDE_PROJECT_ALLOW.includes(key) && inStep(get(to, key), get(mine, key))) continue;
+      out.push(...diffKey(key, get(from, key), get(to, key), { project }));
     }
   }
   return out;
@@ -238,17 +286,17 @@ const LIST_TEXT: Readonly<Record<string, string>> = {
 
 function describeOne(c: ClaudeJsonChange): string {
   const where = c.project ? ` in ${show(c.project)}` : '';
-  if (c.key === 'mcpServers') {
+  if (c.key === 'mcpServers' && c.name !== undefined) {
     const fields = c.fields ? ` (${c.fields.map(show).join(', ')})` : '';
-    return `MCP server "${show(c.name ?? '')}" ${c.change}${fields}${where || ' for all folders'}`;
+    return `MCP server "${show(c.name)}" ${c.change}${fields}${where || ' for all folders'}`;
   }
   if (c.name !== undefined) return `"${show(c.name)}" ${c.change === 'added' ? 'added to' : 'removed from'} ${LIST_TEXT[c.key] ?? c.key}${where}`;
   if (c.count !== undefined) return `${c.key}: ${c.count} ${c.count === 1 ? 'entry' : 'entries'} ${c.change}${where}`;
-  if (c.kind === 'approval') return `${APPROVAL_TEXT[c.key] ?? c.key} ${c.change === 'added' ? 'granted' : 'withdrawn'}${where}`;
-  if (c.key === 'oauthAccount') return c.change === 'added' ? 'signed in' : c.change === 'removed' ? 'signed out' : 'signed in to a different account';
+  if (c.kind === 'approval' && c.key in APPROVAL_TEXT) return `${APPROVAL_TEXT[c.key] ?? c.key} ${c.change === 'added' ? 'granted' : 'withdrawn'}${where}`;
+  if (c.key === 'oauthAccount') return c.change === 'added' ? 'signed in' : c.change === 'removed' ? 'signed out' : 'account details changed';
   if (c.kind === 'account') return `API key details ${c.change} (${c.key})`;
   if (c.value !== undefined) return `${c.key} set to ${c.value}`;
-  return `${c.key} ${c.change}${where}`;
+  return `${c.key} ${c.change}${where}${c.replacedAtLaunch ? " (the next launch puts your own config's value back)" : ''}`;
 }
 
 /**

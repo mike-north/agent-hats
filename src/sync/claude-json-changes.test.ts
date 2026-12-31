@@ -105,7 +105,7 @@ describe('diffClaudeJson', () => {
   it('treats a background refresh of the account record as state', () => {
     const account = { accountUuid: 'a', organizationUuid: 'o', emailAddress: 'e' };
     expect(lines({ oauthAccount: { ...account, profileFetchedAt: 1 } }, { oauthAccount: { ...account, profileFetchedAt: 2 } })).toEqual([]);
-    expect(lines({ oauthAccount: account }, { oauthAccount: { ...account, accountUuid: 'b' } })).toEqual(['account: signed in to a different account']);
+    expect(lines({ oauthAccount: account }, { oauthAccount: { ...account, accountUuid: 'b' } })).toEqual(['account: account details changed']);
   });
 
   it('leaves out allowlisted keys that match the real file, and only those', () => {
@@ -114,6 +114,39 @@ describe('diffClaudeJson', () => {
     expect(lines({}, trusted)).toEqual(['approval: folder trust granted in /w']);
     const server = { mcpServers: { gh: { command: 'x' } } };
     expect(diffClaudeJson({}, server, server)).toHaveLength(1);
+  });
+
+  it('reports a withdrawal even when the real file never had the grant', () => {
+    const granted = { projects: { '/w': { hasClaudeMdExternalIncludesApproved: true } } };
+    const line = ['approval: CLAUDE.md imports from outside the folder withdrawn in /w'];
+    expect(lines(granted, { projects: { '/w': { hasClaudeMdExternalIncludesApproved: false } } }, { projects: { '/w': { hasClaudeMdExternalIncludesApproved: false } } })).toEqual(line);
+    expect(lines(granted, {}, {})).toEqual(line);
+  });
+
+  it("marks a theme the next launch replaces with the real file's", () => {
+    expect(lines({ theme: 'dark' }, { theme: 'light' }, { theme: 'dark' })).toEqual(["configuration: theme changed (the next launch puts your own config's value back)"]);
+    expect(lines({ theme: 'dark' }, { theme: 'light' }, {})).toEqual(['configuration: theme changed']);
+    expect(lines({ theme: 'dark' }, { theme: 'light' }, { theme: 'light' })).toEqual([]);
+  });
+
+  it('handles names that are also Object.prototype properties', () => {
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      const servers = JSON.parse(`{"mcpServers":{"${name}":{}}}`);
+      expect(lines({ mcpServers: {} }, servers)).toEqual([`configuration: MCP server "${name}" added for all folders`]);
+      expect(lines(servers, {})).toEqual([`configuration: MCP server "${name}" removed for all folders`]);
+      expect(lines({}, JSON.parse(`{"${name}":1}`))).toEqual([expect.stringContaining(`: ${name}`)]);
+    }
+  });
+
+  it('names a known key whose value has an unexpected shape, without the value', () => {
+    const odd = { mcpServers: ['hunter2'], projects: { '/w': { allowedTools: [{ rule: 'hunter2' }], enabledMcpjsonServers: 'hunter2', hasTrustDialogAccepted: 'hunter2' } } };
+    expect(lines({}, odd)).toEqual([
+      'configuration: mcpServers added',
+      'approval: allowedTools added in /w',
+      'approval: enabledMcpjsonServers added in /w',
+      "not recognized, may be configuration or Claude's own state: hasTrustDialogAccepted",
+    ]);
+    expect(lines({}, { projects: [1] })).toEqual([expect.stringContaining(': projects')]);
   });
 
   it('escapes control characters in names it prints', () => {

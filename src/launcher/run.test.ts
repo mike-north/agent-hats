@@ -180,6 +180,33 @@ describe('hats run --host claude', () => {
     expect(w.logs.some((l) => l.includes('MCP server "gh" removed'))).toBe(true);
   });
 
+  it("keeps the host's exit code and error when the .claude.json report can't be made", async () => {
+    const w = await world();
+    const note = (l: string) => l.includes("couldn't tell what the session changed");
+    const write = (text: string, then: () => number): SpawnHost => async (_c, _a, { env }) => {
+      await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), text);
+      return then();
+    };
+    const run = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const, bookkeeping: 'none' as const, syncTrust: false };
+    const deep = `{"x":${'['.repeat(20000)}${']'.repeat(20000)}}`; // parses, but overflows the comparison
+    const fail = () => {
+      throw new Error('host failure');
+    };
+    expect(await runProfile({ ...run, spawnHost: write(deep, () => 7) })).toBe(7);
+    expect(w.logs.filter(note)).toHaveLength(1);
+    await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code', '.claude.json'), '{}');
+    await expect(runProfile({ ...run, spawnHost: write(deep, fail) })).rejects.toThrow('host failure');
+
+    await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code', '.claude.json'), '{}');
+    w.logs.length = 0;
+    expect(await runProfile({ ...run, spawnHost: write('{"primaryApiKey": hunter2}', () => 5) })).toBe(5);
+    expect(w.logs.filter(note)).toHaveLength(1);
+    // The next launch starts from the broken file: a note again, and still no content.
+    expect(await runProfile({ ...run, spawnHost: async () => 0 })).toBe(0);
+    expect(w.logs.filter(note)).toHaveLength(2);
+    expect(w.logs.join('\n')).not.toContain('hunter2');
+  });
+
   it("doesn't add --session-id when the person's args already pick a session", async () => {
     const w = await world();
     const prepared = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['--continue'] });
