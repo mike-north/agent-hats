@@ -44,8 +44,15 @@ it("puts the session's own server back when no hat replaces it any more", async 
   expect((await stat(join(dir, 'login', 'hat-mcp-servers.json'))).mode & 0o777).toBe(0o600);
   await sync({ a: { command: '2' }, same: { command: 's' } });
   expect((await read()).mcpServers).toEqual({ a: { command: '2' }, same: { command: 's' } });
+  // Even when the hat's was removed in a session.
+  await write({ mcpServers: { same: { command: 's' } } });
   await sync({});
   expect((await read()).mcpServers).toEqual({ a: own, same: { command: 's' } });
+});
+
+it('says what to do about a record it cannot read', async () => {
+  await writeFile(join(dir, 'login', 'hat-mcp-servers.json'), '{');
+  await expect(sync({})).rejects.toThrow(/hat-mcp-servers.json is not valid JSON.*repair it, or delete it/);
 });
 
 it('keeps a hat\'s server that was changed in a session', async () => {

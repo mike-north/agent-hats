@@ -202,4 +202,5 @@ A compiled root is Claude's user scope and Codex's user layer, so:
 - Managed (enterprise) settings win over everything, by design.
 - Rebuilds only touch files the compiler wrote (listed in `build.json`). A file of yours at a path a
   hat needs is moved to `out/<profile>/replaced/`, with a soft finding; anything else in a root,
-  like the launcher's bookkeeping links, stays. A host that is no longer built loses its folder.
+  like the launcher's bookkeeping links, stays. A host that is no longer built loses its folder; what no build wrote in
+  it is moved there too.

@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BuildJson, BuildResult, FileChange, Finding, HostId } from '../types.ts';
 import { BUILD_JSON, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
@@ -69,8 +69,9 @@ async function pruneEmptyDirs(start: string, stopAt: string): Promise<void> {
  * - A built host: files the compiler wrote last time and no longer produces are removed; new files
  *   are written atomically. Anything else in the root (the launcher's bookkeeping links, the synced
  *   .claude.json, state the host writes) is left alone.
- * - A skipped host: its root folder is removed, because a missing folder means "no build for that
- *   harness". Symlinks inside are unlinked, never followed.
+ * - A skipped host: its root folder goes, because a missing folder means "no build for that harness".
+ *   What the compiler wrote is removed and links at the top are unlinked, never followed. Anything
+ *   left, such as files of yours, moves to out/<profile>/replaced/ with a soft `root-set-aside` finding.
  * - Changes apply in order. A `remove` deletes a file or a whole folder (an absent path is a no-op),
  *   so a contributor can clear a folder it owns before writing into it.
  * - Something of yours at a path the build needs is moved to out/<profile>/replaced/, with a soft
@@ -89,11 +90,8 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
   for (const host of HOST_IDS) {
     const status = result.build.hosts[host];
     const rootAbs = join(out, HOST_ROOT_DIR[host]);
-    if (status.status === 'skipped') {
-      await rm(rootAbs, { recursive: true, force: true });
-      continue;
-    }
-    const now = new Set(status.files);
+    const built = status.status === 'built';
+    const now = new Set(built ? status.files : []);
     for (const old of previousFiles(previous, host)) {
       if (now.has(old) || !old.startsWith(`${HOST_ROOT_DIR[host]}/`)) continue;
       const abs = join(out, ...old.split('/'));
@@ -103,7 +101,16 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
       await pruneEmptyDirs(dirname(abs), rootAbs);
       applied.push({ type: 'remove', path: old });
     }
-    await mkdir(rootAbs, { recursive: true });
+    if (built) {
+      await mkdir(rootAbs, { recursive: true });
+      continue;
+    }
+    const left = await readdir(rootAbs, { withFileTypes: true }).catch(() => []);
+    for (const entry of left) if (entry.isSymbolicLink()) await unlink(join(rootAbs, entry.name));
+    if (left.some((entry) => !entry.isSymbolicLink())) {
+      const to = await setAside(out, rootAbs);
+      findings.push({ severity: 'soft', code: 'root-set-aside', message: `${HOST_ROOT_DIR[host]} is no longer built; the files in it that no build wrote were moved to ${to}`, host, path: HOST_ROOT_DIR[host] });
+    } else await rm(rootAbs, { recursive: true, force: true });
   }
 
   const ours = new Set(HOST_IDS.flatMap((host) => previousFiles(previous, host)));

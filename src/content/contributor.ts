@@ -186,6 +186,10 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
       if (stands) continue;
       const server = codexMcpServer(item.name, item.server, join(ctx.profileOutDir, rootDir), soft(layer, '.mcp.json'));
       if (server !== undefined) table[item.name] = adds.reduce(without, server);
+      else if (adds.length > 0) {
+        const message = `${layer.name}: [mcp_servers.${item.name}] in settings.codex.toml has no command or url, and Codex can't take ${item.name} from .mcp.json, so Codex would refuse to start. Remove that table or complete it`;
+        findings.push({ severity: 'hard', code: 'codex-mcp-incomplete', message, host, layer: layer.name, path: item.name });
+      }
     }
     if (Object.keys(table).length > 0) settings['mcp_servers'] = table;
   }

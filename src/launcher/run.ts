@@ -161,6 +161,7 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   const contributors = options.contributors ?? (await (await import('../contributors.ts')).defaultContributors());
   const result = await build({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, contributors });
   for (const f of result.build.findings) {
+    if (f.code === 'your-file-replaced' || f.code === 'root-set-aside') log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;

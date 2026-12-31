@@ -93,7 +93,7 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     const problem = (code: string, message: string, path: string): void => hard(code, message, path, [host]);
     const placed = files.map((file) => resolveHatRoot(file, layer, host));
     for (const file of placed) {
-      if (!isText(file.path) || !PLUGIN_ROOT_REF.test(decode(file.content))) continue;
+      if (!isTextFile(file.path) || !PLUGIN_ROOT_REF.test(decode(file.content))) continue;
       const runs = file.path === 'hooks/hooks.json' || file.path === '.mcp.json';
       const message = `${file.path} uses CLAUDE_PLUGIN_ROOT, which isn't set for a hat's own content; use \${HAT_ROOT}, the folder that holds this hat's hooks/ and scripts/`;
       if (runs) problem('plugin-root-in-hat', message, file.path);
@@ -120,13 +120,13 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
 
 /** `${HAT_ROOT}` becomes the folder that holds the layer's hooks/ and scripts/ in the compiled root. */
 function resolveHatRoot(file: TreeFile, layer: LoadedLayer, host: HostId): TreeFile {
-  if (!isText(file.path)) return file;
+  if (!isTextFile(file.path)) return file;
   const text = decode(file.content);
   const next = text.replace(HAT_ROOT_REF, () => `\${${HOST_ROOT_ENV[host]}}/${contentDir(layer)}`);
   return next === text ? file : { ...file, content: new TextEncoder().encode(next) };
 }
 
-function isText(path: string): boolean {
+function isTextFile(path: string): boolean {
   return path === '.mcp.json' || path === 'hooks/hooks.json' || (path.endsWith('.md') && /^(skills|agents|commands)\//.test(path));
 }
 
@@ -239,18 +239,39 @@ function hookGroupProblem(group: unknown): string | undefined {
   if (group['matcher'] !== undefined && typeof group['matcher'] !== 'string') return 'has a matcher that is not text';
   for (const handler of group['hooks']) {
     if (!isRecord(handler) || typeof handler['type'] !== 'string') return 'has a hook without a type';
-    for (const key of REQUIRED_BY_HOOK_TYPE[handler['type']] ?? []) {
-      if (typeof handler[key] !== 'string') return `has a ${handler['type']} hook without a ${key}`;
+    const type = handler['type'];
+    const required = Object.hasOwn(REQUIRED_BY_HOOK_TYPE, type) ? REQUIRED_BY_HOOK_TYPE[type]! : undefined;
+    if (required === undefined) return `has a hook of type ${type}, which is not one of ${Object.keys(REQUIRED_BY_HOOK_TYPE).join(', ')}`;
+    for (const key of required) if (typeof handler[key] !== 'string') return `has a ${type} hook without a ${key}`;
+    for (const [key, [fits, what]] of Object.entries(HOOK_FIELDS)) {
+      if (handler[key] !== undefined && !fits(handler[key])) return `has a hook with a ${key} that is not ${what}`;
     }
-    const { timeout, statusMessage, async: background } = handler;
-    if (timeout !== undefined && (typeof timeout !== 'number' || timeout < 0)) return 'has a timeout that is not a number of seconds';
-    if (statusMessage !== undefined && typeof statusMessage !== 'string') return 'has a statusMessage that is not text';
-    if (background !== undefined && typeof background !== 'boolean') return 'has an async that is not true or false';
   }
   return undefined;
 }
 
-const REQUIRED_BY_HOOK_TYPE: Readonly<Record<string, readonly string[] | undefined>> = {
+const isText = (value: unknown): boolean => typeof value === 'string';
+const isFlag = (value: unknown): boolean => typeof value === 'boolean';
+const isTextList = (value: unknown): boolean => Array.isArray(value) && value.every(isText);
+const isTextMap = (value: unknown): boolean => isRecord(value) && Object.values(value).every(isText);
+
+/** Claude Code 2.1.358 skips a hook that breaks one of these, or the whole settings file. */
+const HOOK_FIELDS: Readonly<Record<string, readonly [(value: unknown) => boolean, string]>> = {
+  timeout: [(value) => typeof value === 'number' && value > 0, 'a number of seconds above 0'],
+  shell: [(value) => value === 'bash' || value === 'powershell', 'bash or powershell'],
+  if: [isText, 'text'],
+  statusMessage: [isText, 'text'],
+  model: [isText, 'text'],
+  async: [isFlag, 'true or false'],
+  asyncRewake: [isFlag, 'true or false'],
+  once: [isFlag, 'true or false'],
+  args: [isTextList, 'a list of text values'],
+  allowedEnvVars: [isTextList, 'a list of text values'],
+  headers: [isTextMap, 'an object of text values'],
+  input: [isRecord, 'an object'],
+};
+
+const REQUIRED_BY_HOOK_TYPE: Readonly<Record<string, readonly string[]>> = {
   command: ['command'],
   http: ['url'],
   prompt: ['prompt'],

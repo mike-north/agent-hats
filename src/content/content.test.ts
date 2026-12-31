@@ -162,6 +162,11 @@ describe('what a host cannot take', () => {
     expect(settings).toEqual({ agents: { a: { config_file: 'agents/a.toml' } }, mcp_servers: { m: { command: 'c', env: { B: '2' } } } });
   });
 
+  it('refuses a partial Codex table for a server Codex cannot have, which would stop it from starting', async () => {
+    const hat = await layer('kit', { '.mcp.json': '{"mcpServers":{"old":{"type":"sse","url":"https://y"}}}' }, { settings: { codex: { mcp_servers: { old: { enabled: false } } } } });
+    expect((await place('codex', hat)).codes).toEqual(['soft codex-mcp-unsupported', 'hard codex-mcp-incomplete']);
+  });
+
   it('keeps fields of the other transport out of a Codex server, which would stop Codex from starting', async () => {
     const mcpServers = { web: { url: 'https://x', env: { A: '1' }, args: ['a'] }, local: { command: 'c', headers: { A: '1' } } };
     const { settings, codes } = await place('codex', await layer('kit', { '.mcp.json': JSON.stringify({ mcpServers }) }));
@@ -225,6 +230,8 @@ describe('what a host cannot take', () => {
     ['a broken .mcp.json', { '.mcp.json': '{"mcpServers": SECRET' }, 'hat-mcp-invalid'],
     ['a number where a server needs text', { '.mcp.json': '{"mcpServers":{"m":{"command":"x","env":{"PORT":3000}}}}' }, 'hat-mcp-invalid'],
     ['a hook without its command', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command"}]}]}}' }, 'hat-hooks-invalid'],
+    ['a hook type Claude Code lacks', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"Command","command":"x"}]}]}}' }, 'hat-hooks-invalid'],
+    ['a hook timeout of 0', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","timeout":0}]}]}}' }, 'hat-hooks-invalid'],
     ['a name too long for a file', { 'agents/a.md': md('n'.repeat(300)) }, 'hat-content-name-too-long'],
     ['CLAUDE_PLUGIN_ROOT in a hook', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"$CLAUDE_PLUGIN_ROOT/x"}]}]}}' }, 'plugin-root-in-hat'],
   ])('refuses %s', async (_, files, code) => {

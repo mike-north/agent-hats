@@ -32,7 +32,10 @@ export async function syncHatMcpServers(options: { serversFile: string; profileF
   const wanted = (await readClaudeJson(options.serversFile))?.['mcpServers'];
   const servers = isObject(wanted) ? wanted : {};
   const recordFile = join(dirname(await resolveWriteTarget(options.profileFile)), HAT_MCP_RECORD);
-  const applied = readRecord(await readClaudeJson(recordFile));
+  const recorded = await readClaudeJson(recordFile).catch((error: Error) => {
+    throw new Error(`${error.message}. It keeps the MCP servers of yours that hats replaced; repair it, or delete it to go on without them`);
+  });
+  const applied = readRecord(recorded);
   if (Object.keys(servers).length === 0 && applied.size === 0) return [];
 
   const profile = (await readClaudeJson(options.profileFile)) ?? {};
@@ -42,7 +45,9 @@ export async function syncHatMcpServers(options: { serversFile: string; profileF
   const underWay = new Map(applied);
   const record = new Map<string, Applied>();
   for (const [name, entry] of applied) {
-    if (Object.hasOwn(servers, name) || !next.has(name) || !entry.hashes.includes(digest(next.get(name)))) continue;
+    if (Object.hasOwn(servers, name)) continue;
+    // Absent means the session removed the hat's; one that differs is the session's own by now.
+    if (next.has(name) && !entry.hashes.includes(digest(next.get(name)))) continue;
     if ('displaced' in entry) {
       next.set(name, entry.displaced);
       notes.push(`put back this profile's own MCP server "${name}", which no hat replaces any more`);

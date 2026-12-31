@@ -266,7 +266,9 @@ export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; bui
     await atomicWriteFollowingLinks(seatClaudeJson, `${JSON.stringify(kept, null, 2)}\n`);
   } else {
     const file = join(seat.root, 'config.toml');
-    const { text, overrode } = codexConfigMemoryOff((await readTextIfExists(file)) ?? '', file);
+    // A hat's MCP servers name their files in the build by full path; the seat has its own copy.
+    const compiled = (await readTextIfExists(file)) ?? '';
+    const { text, overrode } = codexConfigMemoryOff(compiled.replaceAll(join(from, rootDir), join(profileOut, rootDir)), file);
     await writeFile(file, options.trustCwd ? setTrustInText(text, cwd, 'trusted') : text);
     if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the profile turned on.`);
   }
