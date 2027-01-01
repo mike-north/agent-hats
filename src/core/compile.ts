@@ -40,6 +40,8 @@ export interface CompileOptions {
   /** Base output folder; the profile is written to <outDir>/<profile>/. */
   outDir: string;
   catalog?: HarnessCatalog;
+  /** See ResolveOptions. */
+  profileFrom?: string;
   /** Sibling modules (plugins, hooks) that add to each built host. Run in order. */
   contributors?: readonly BuildContributor[];
 }
@@ -54,6 +56,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     repoDir: options.repoDir,
     profile: options.profile,
     catalog,
+    ...(options.profileFrom === undefined ? {} : { profileFrom: options.profileFrom }),
   });
   const profileOutDir = join(resolve(options.outDir), profile.name);
   const findings: Finding[] = [...resolveFindings];
@@ -206,11 +209,12 @@ async function buildHost(
   // Settings: contributors, then layers in wearing order (profile top layer last).
   const settingsSources: SettingsSource[] = [
     ...contributed.filter((c) => c.result.settings).map((c) => ({ name: `contributor ${c.name}`, settings: c.result.settings! })),
-    ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, settings: l.settings[host] })),
+    ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, settings: l.settings[host], ...(l.sessionSettings?.[host] === undefined ? {} : { session: l.sessionSettings[host] }) })),
   ];
   const merged = mergeSettings(host, settingsSources, { settledBy: `profile ${profile.name}` });
   findings.push(...merged.findings);
   const settings = merged.settings;
+  if (host === 'codex') findings.push(...dropStranded(profile, settings));
   const model = applyModel(host, settings, choice, settingsSources);
   findings.push(...model.findings);
   Object.assign(launch.env, model.env);
@@ -229,7 +233,7 @@ async function buildHost(
     for (const list of ['allow', 'ask', 'deny'] as const) if (perms[list].length > 0) lists[list] = perms[list];
     if (Object.keys(lists).length > 0 || Object.keys(existing).length > 0) settings.permissions = { ...lists, ...existing };
     permissionSources = perms.provenance;
-    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES['claude-code'].settings), content: renderClaudeSettings(settings) });
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES['claude-code'].settings), content: renderClaudeSettings(settings), mode: 0o600 });
   } else {
     const rules = concatCodexRules(profile, [
       ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, rules: l.permissions.codex })),
@@ -237,7 +241,9 @@ async function buildHost(
     ]);
     permissionSources = rules.provenance;
     if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text });
-    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings) });
+    const session = profile.layers.at(-1)?.codexSessionRules;
+    if (session !== undefined) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.sessionRules), content: session, mode: 0o600 });
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings), mode: 0o600 });
   }
 
   const instructions = composeInstructions(profile, host);
@@ -265,6 +271,37 @@ async function buildHost(
   if (Object.keys(launch.env).length) (hints as { env?: Record<string, string> }).env = launch.env;
   return { changes: [...byPath.values()], findings, launch: hints, permissionSources, sources };
 }
+
+/**
+ * What a Codex table needs one of. Codex refuses its whole config, or a command, over one without.
+ * `amazon-bedrock` is the only built-in provider that Codex (0.180.0) lets a config adjust, and it takes no name.
+ */
+const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['command', 'url'], model_providers: ['name'], marketplaces: ['source'] };
+
+/**
+ * A session can turn off or adjust a hat's MCP server. When the hat later drops the server, only what the
+ * session set is left, which Codex can't use. The same goes for the other tables in NEEDED.
+ */
+function dropStranded(profile: ResolvedProfile, settings: Record<string, unknown>): Finding[] {
+  const session = profile.layers.at(-1)?.sessionSettings?.codex;
+  const findings: Finding[] = [];
+  for (const [table, needed] of Object.entries(NEEDED)) {
+    const [set, all] = [session?.[table], settings[table]];
+    if (!isObject(set) || !isObject(all)) continue;
+    const kept = { ...all };
+    for (const name of Object.keys(set)) {
+      const entry = kept[name];
+      if (!isObject(entry) || (table === 'model_providers' && name === 'amazon-bedrock') || needed.some((key) => entry[key] !== undefined)) continue;
+      delete kept[name];
+      findings.push({ severity: 'soft', code: 'session-setting-unused', message: `A session changed ${table}.${name}, which no hat brings to Codex any more, so that change is left out.`, host: 'codex', layer: profile.name, path: `${table}.${name}` });
+    }
+    if (Object.keys(kept).length > 0) settings[table] = kept;
+    else delete settings[table];
+  }
+  return findings;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** A contributor's file must sit inside this host's root, with a clean relative POSIX path. */
 function checkChangePath(path: string, rootDir: string): string | undefined {

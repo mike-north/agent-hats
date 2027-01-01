@@ -21,6 +21,7 @@
 | --- | --- |
 | src/types.ts, src/core/, src/cli.ts, src/index.ts | the compiler (load, merge, write) and CLI |
 | src/content/ | a hat's own skills, subagents, commands, hooks and MCP servers, placed as user-level content |
+| src/keep/ | keeps what a session changed in a compiled root in the profile's folder, and records it |
 | src/plugins/ | plugins: from aipm marketplaces and embedded in a hat |
 | src/launcher/, src/sync/ | `hats run` / `hats resume` and state sync with the real home |
 | src/hooks/subagent-guard/ | per-subagent tool limits as a generated PreToolUse hook |
@@ -37,7 +38,8 @@ Core reads `instructions.md`, `instructions.<host>.md`, `system-prompt.md`, `sys
 `settings.claude-code.json`, `settings.codex.toml`, `permissions.claude-code.json`, `rules.codex.rules`,
 `rules/**/*.md` and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/content/ reads
 `skills/`, `agents/`, `commands/`, `hooks/`, `scripts/` and `.mcp.json`; src/plugins/ reads `plugins/<name>/`. Every file in the folder counts
-toward the layer's hash.
+toward the layer's hash, except `.gitignore` and `changes.local.json`. In a profile's folder core also reads what sessions
+changed: `settings.claude-code.local.json`, `settings.codex.local.toml` and `rules.codex.local.rules`, each last in its kind.
 
 ## Contributors
 
