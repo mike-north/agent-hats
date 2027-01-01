@@ -1,4 +1,4 @@
-import { access, chmod, cp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
@@ -8,6 +8,7 @@ import { CLAUDE_MCP_FILE } from '../content/paths.ts';
 import { defaultContributors } from '../contributors.ts';
 import { build } from '../core/build.ts';
 import { syncHatMcpServers } from '../sync/hat-mcp.ts';
+import { keepAllCopies } from './copies.ts';
 import { keepChanges, ownInstructions } from './keep.ts';
 import { readChanges } from './record.ts';
 import { applyChange, diffSettings } from './settings-diff.ts';
@@ -598,7 +599,7 @@ describe('what a session added in Claude reaches Codex too', () => {
     expect(await entry('old')).toMatchObject({ in: 'host', only: 'claude-code' });
     // Taken out there, the hat's comes instead, and stays everywhere else.
     await put(file, '{"mcpServers":{}}');
-    await buildOther();
+    expect((await buildOther()).kept).toEqual([expect.stringMatching(/mcp-server gh removed, mcp-server b removed: the hat's own/)]);
     await launchOther();
     expect(JSON.parse(await readFile(file, 'utf8')).mcpServers).toEqual({ gh: { command: 'gh', env: { T: 'one' } }, b: { command: 'b' } });
     expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
@@ -644,6 +645,27 @@ describe('what a session added in Claude reaches Codex too', () => {
     expect(await entry('bar')).toMatchObject({ host: 'codex', only: 'codex', kept: true });
     expect(await entry('mine')).toMatchObject({ host: 'codex', kind: 'subagent', only: 'codex', in: 'host' });
     expect(await exists(join(out, 'pm/.codex/agents/mine.toml'))).toBe(true);
+  });
+});
+
+describe('copies of one hat', () => {
+  it.each(['pm', '.accounts/work/pm'])('compares the one that was changed first before %s', async (ended) => {
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"env":{"A":"1"},"permissions":{"deny":["Bash(rm:*)","WebFetch"]}}');
+    const older = ended === 'pm' ? '.accounts/work/pm' : 'pm';
+    await buildOne();
+    await buildOne('pm', join(out, '.accounts/work'));
+    await editJson(`${older}/.claude/settings.json`, (s) => {
+      delete s.env.A;
+      s.permissions.deny = ['WebFetch'];
+    });
+    await utimes(join(out, older, '.claude/settings.json'), new Date(), new Date(Date.now() + 5_000));
+    await editJson(`${ended}/.claude/settings.json`, (s) => (s.env.A = 'newer'));
+    await utimes(join(out, ended, '.claude/settings.json'), new Date(), new Date(Date.now() + 10_000));
+    await keepAllCopies({ repoDir: repo, hat: 'pm', hatOutDir: join(out, ended) });
+    for (const to of [join(out, '.accounts/work'), out]) {
+      await buildOne('pm', to);
+      expect(JSON.parse(await readFile(join(to, 'pm/.claude/settings.json'), 'utf8'))).toMatchObject({ env: { A: 'newer' }, permissions: { deny: ['WebFetch'] } });
+    }
   });
 });
 
