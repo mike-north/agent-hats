@@ -38,7 +38,7 @@ const entry = async (name: string) => (await readChanges(join(repo, 'layers/pm')
 beforeEach(async () => {
   repo = await tempDir('hats-keep-');
   out = join(repo, 'out');
-  await put(join(repo, 'layers/base/layer.json'), JSON.stringify({ name: 'base', settings: { 'claude-code': { theme: 'dark', permissions: { allow: ['Read'] } }, codex: { tui: { theme: 'x' } } } }));
+  await put(join(repo, 'layers/base/layer.json'), JSON.stringify({ name: 'base', settings: { 'claude-code': { env: { TONE: 'dark' }, permissions: { allow: ['Read'] } }, codex: { shell_environment_policy: { set: { TONE: 'x' } } } } }));
   await put(join(repo, 'layers/base/instructions.md'), 'Base text.');
   await put(join(repo, 'layers/base/skills/review/SKILL.md'), skill('review', 'base review'));
   await put(join(repo, 'layers/base/skills/review/notes.txt'), 'notes');
@@ -354,10 +354,10 @@ describe('something a session removed', () => {
   it('from a layer stays out of this hat on every host, and out of no other', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       s.permissions.allow = [];
-      delete s.theme;
+      delete s.env.TONE;
     });
     for (const path of ['skills/review', 'agents/helper.md', 'rules/agent-hats/01-base/style.md']) await rm(join(out, 'pm/.claude', path), { recursive: true });
-    await writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace(/\[tui\]\ntheme = "x"/, ''));
+    await writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace(/\[shell_environment_policy\.set\]\nTONE = "x"/, ''));
     const { kept } = await buildOne();
     expect(kept!.join('\n')).toMatch(/^kept in hat "pm".*skill review removed/);
     expect(kept!.join('\n')).not.toContain('not kept');
@@ -366,14 +366,14 @@ describe('something a session removed', () => {
       agents: ['helper'],
       rules: ['style.md'],
       permissions: { 'claude-code': { allow: ['Read'] } },
-      settings: { 'claude-code': [['theme']], codex: [['tui', 'theme']] },
+      settings: { 'claude-code': [['env', 'TONE']], codex: [['shell_environment_policy', 'set', 'TONE']] },
     });
     expect((await stat(join(repo, 'layers/pm/omit.local.json'))).mode & 0o077).toBe(0);
     await touchLayer();
     const again = await buildOne();
     expect(again.kept).toBeUndefined();
     expect(again.build.findings.filter((f) => f.code.startsWith('omit'))).toEqual([]);
-    expect(await claude()).not.toHaveProperty('theme');
+    expect(await claude()).not.toHaveProperty('env');
     expect(JSON.stringify(await claude())).not.toContain('Read');
     for (const path of ['.claude/skills/review', '.codex/skills/review', '.claude/agents/helper.md', '.codex/agents/helper.toml', '.claude/rules/agent-hats']) expect(await exists(join(out, 'pm', path)), path).toBe(false);
     expect(await inOut('pm/.codex/AGENTS.md')).not.toContain('Base rule.');
@@ -508,18 +508,18 @@ describe('what looks removed but only went missing', () => {
     await writeFile(join(out, 'pm/.claude/settings.json'), '{"cleanupPeriodDays":36500}');
     await buildOne();
     expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.deny).toContain('Bash(rm:*)');
-    expect(await inOut('pm/.codex/config.toml')).toContain('theme = "x"');
+    expect(await inOut('pm/.codex/config.toml')).toContain('TONE = "x"');
     expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
   });
 
   it('loses only the removals when the file was reset, and nothing when it held one thing', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       for (const key of Object.keys(s)) delete s[key];
-      s.env = { NEW: '1' };
+      s.language = 'fr';
     });
     const { kept } = await buildOne();
-    expect(kept!.join('\n')).toMatch(/setting env.NEW[^]*not kept[^]*it was reset/);
-    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ theme: 'dark', permissions: { allow: ['Read'] }, env: { NEW: '1' } });
+    expect(kept!.join('\n')).toMatch(/setting language[^]*not kept[^]*it was reset/);
+    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ permissions: { allow: ['Read'] }, env: { TONE: 'dark' }, language: 'fr' });
 
     await put(join(repo, 'layers/few/layer.json'), '{"name":"few","hat":true}');
     await put(join(repo, 'layers/few/settings.claude-code.json'), '{"theme":"dark"}');
@@ -558,12 +558,12 @@ describe('what looks removed but only went missing', () => {
     await buildOne();
     expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
     expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('base review');
-    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ theme: 'dark', permissions: { allow: ['Read'] } });
-    expect(await inOut('pm/.codex/config.toml')).toContain('theme = "x"');
+    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ env: { TONE: 'dark' }, permissions: { allow: ['Read'] } });
+    expect(await inOut('pm/.codex/config.toml')).toContain('TONE = "x"');
     const config = await inOut('pm/.codex/config.toml');
-    await writeFile(join(out, 'pm/.codex/config.toml'), config.slice(0, config.indexOf('[tui]') + 5)); // Cut short, and still TOML.
+    await writeFile(join(out, 'pm/.codex/config.toml'), config.slice(0, config.indexOf('[shell_environment_policy.set]') + 30)); // Cut short, and still TOML.
     await buildOne();
-    expect(await inOut('pm/.codex/config.toml')).toContain('theme = "x"');
+    expect(await inOut('pm/.codex/config.toml')).toContain('TONE = "x"');
     expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
   });
 
