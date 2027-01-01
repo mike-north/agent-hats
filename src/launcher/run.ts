@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { BuildContributor, BuildJson, HostBuildStatus, HostId } from '../types.ts';
 import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
-import { ensureBuilt } from '../core/ensure-built.ts';
+import { ensureBuilt, MissingBuildError } from '../core/ensure-built.ts';
 import { withHatLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { keepChanges } from '../keep/index.ts';
@@ -59,12 +59,7 @@ import { historyPreflight } from './retention.ts';
 import { listSessions, saveSession, type SessionRecord } from './state.ts';
 import { startLaunchTrustWatcher } from '../watch/index.ts';
 
-/** Exit code when the hat has no build for the requested host. */
-export const EXIT_NO_BUILD = 3;
-
-export class MissingBuildError extends Error {
-  readonly exitCode = EXIT_NO_BUILD;
-}
+export { EXIT_NO_BUILD, MissingBuildError } from '../core/ensure-built.ts';
 
 export type SpawnHost = (command: string, args: readonly string[], options: { env: Record<string, string>; cwd: string }) => Promise<number | null>;
 
@@ -268,7 +263,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
   const outDir = accountOutDir(baseOutDir, account);
   const otherOutDirs = (await outDirsOfAccounts(baseOutDir)).filter((dir) => dir !== outDir);
-  const buildJson = await ensureBuilt({ hat: options.hat, repoDir, outDir, otherOutDirs, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
+  const buildJson = await ensureBuilt({ hat: options.hat, host: options.host, repoDir, outDir, otherOutDirs, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
   const status = buildJson?.hosts?.[options.host];
   if (!buildJson || status?.status !== 'built') throw new MissingBuildError(missingBuildMessage(options.hat, options.host, buildJson, outDir, account));
   const remoteControl = options.host === 'claude-code' ? buildJson.remoteControl : undefined;

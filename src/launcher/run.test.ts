@@ -2,7 +2,7 @@
  * Launcher end to end with a fake host: a copy of the fixture repo, a temp HOME standing in for
  * the person's real home, and a spawn seam that plays the host. Never touches a real home.
  */
-import { appendFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -124,6 +124,27 @@ describe('hats run --host claude', () => {
     expect(record?.hostSessionId).toBe(record?.id);
     expect(record?.hostSessionId).toBe(seen?.args[sessionIdAt + 1]);
     expect(record?.exitCode).toBe(0);
+  });
+
+  it('rebuilds instead of starting without the settings when their file is missing', async () => {
+    const w = await world();
+    const launch = () => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: async () => 0 });
+    const settings = join(w.out, 'code-reviewer/.claude/settings.json');
+    await launch();
+    const built = JSON.parse(await readFile(settings, 'utf8'));
+    await writeFile(settings, '{}');
+    await launch();
+    expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
+    await rm(join(w.out, 'code-reviewer/.claude'), { recursive: true });
+    await expect(runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', rebuild: 'never', spawnHost: async () => 0 })).rejects.toThrow(/settings file is missing.*without --no-rebuild/);
+    await launch();
+    await launch();
+    expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
+    expect(w.logs.join('\n')).toContain('a settings file is missing from the build');
+    // Nor on the earlier build that stands in for a hat that can't be read.
+    await rm(settings);
+    await writeFile(join(w.repo, 'layers/code-reviewer/layer.json'), '{"name":"code-reviewer","hat":true,"oops":1}');
+    await expect(launch()).rejects.toThrow('once the hat can be built');
   });
 
   it('keeps the login across a rebuild', async () => {

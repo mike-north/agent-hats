@@ -15,7 +15,9 @@
  * layer wins, whole item, with a soft finding unless the winner builds on the other. Hooks add up.
  */
 import { join } from 'node:path';
-import type { BuildContributor, ContributorContext, ContributorResult, FileChange, Finding, LoadedLayer } from '../types.ts';
+import type { BuildContributor, ContributorContext, ContributorResult, FileChange, Finding, HostId, LoadedLayer } from '../types.ts';
+import { HOST_ROOT_ENV } from '../types.ts';
+import type { Omits } from '../core/omit.ts';
 import { settles } from '../core/load.ts';
 import { codexAgentToml, codexHooks, codexMcpServer } from './codex.ts';
 import { isRecord, readLayerItems, type AgentItem, type LayerItems, type LayerItemsByHost, type NamedItem } from './items.ts';
@@ -38,13 +40,39 @@ export function createContentContributor(): BuildContributor {
         const items = await pending;
         findings.push(...(items?.findings ?? []).filter((f) => f.host === ctx.host));
         const own = items?.hosts[ctx.host];
-        if (own !== undefined) layers.push(own);
+        if (own !== undefined) layers.push(ctx.hat.omits?.any ? leaveOut(own, ctx.hat.omits, ctx.host) : own);
       }
+      ctx.hat.omits?.looked('content', ctx.host);
       const result = placeContent(ctx, layers);
       return { ...result, findings: [...findings, ...(result.findings ?? [])] };
     },
   };
 }
+
+/** A layer's items without those that a layer above it omits. */
+function leaveOut(items: LayerItems, omits: Omits, host: HostId): LayerItems {
+  const { layer } = items;
+  const placed = `\${${HOST_ROOT_ENV[host]}}/${contentDir(layer)}`;
+  const asWritten = (entry: unknown): unknown => JSON.parse(JSON.stringify(entry).replaceAll(placed, '${LAYER_ROOT}'));
+  // A hook is named by its entry, as the layer has it or as the built settings do.
+  const forms = (group: unknown): unknown[] => {
+    const built = host === 'codex' ? Object.values(codexHooks({ hook: [group] }, () => {})).flat() : [];
+    return [group, ...built].flatMap((form) => [form, asWritten(form)]);
+  };
+  const servers = SERVERS_KEY[host];
+  const { hooks = {}, [servers]: mcpServers = {} } = omits.settings(layer.name, host, { hooks: items.hooks, [servers]: items.mcpServers }, forms) as Record<string, Record<string, never>>;
+  return {
+    ...items,
+    skills: items.skills.filter((s) => !omits.drops(layer.name, 'skills', s.name, s.alias ?? s.name, s.folder ?? s.name)),
+    commands: items.commands.filter((c) => !omits.drops(layer.name, 'commands', c.name)),
+    agents: items.agents.filter((a) => !omits.dropsFor(host, layer.name, 'agents', a.name)),
+    mcpServers,
+    hooks,
+  };
+}
+
+/** What each host calls the table of MCP servers in its own file. */
+const SERVERS_KEY: Readonly<Record<HostId, string>> = { 'claude-code': 'mcpServers', codex: 'mcp_servers' };
 
 interface Worn<T> {
   item: T;

@@ -5,16 +5,27 @@
  */
 import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { canCompare, keepChanges } from '../keep/index.ts';
-import type { BuildContributor, BuildJson } from '../types.ts';
+import { canCompare, hasSettings, keepChanges } from '../keep/index.ts';
+import type { BuildContributor, BuildJson, HostId } from '../types.ts';
+import { readAsBuilt } from './as-built.ts';
 import { buildLocked } from './build.ts';
 import { DEFAULT_CATALOG, loadCatalog } from './catalog.ts';
 import { checkFreshness, readBuildJson } from './freshness.ts';
 import { assertIsHat } from './load.ts';
 import { HatBusyError, withHatLock } from './lock.ts';
 
+/** Exit code when the hat has no build for the requested host. */
+export const EXIT_NO_BUILD = 3;
+
+/** There is no build to start a session on. */
+export class MissingBuildError extends Error {
+  readonly exitCode = EXIT_NO_BUILD;
+}
+
 export interface EnsureBuiltOptions {
   hat: string;
+  /** The host about to start on it. A build without that host's settings file is refused. */
+  host?: HostId;
   repoDir: string;
   outDir: string;
   /** Other output folders that hold a build of this hat. What sessions changed there is kept too, oldest first, so that it can't replace something newer later. */
@@ -31,6 +42,15 @@ export interface EnsureBuiltOptions {
 }
 
 export async function ensureBuilt(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
+  const build = await readyBuild(options);
+  // Also for a build used because the hat couldn't be read, or was busy.
+  if (build && options.host !== undefined && !(await hasSettings(join(options.outDir, options.hat), build, [options.host]))) {
+    throw new MissingBuildError(`The settings file is missing from the build of hat "${options.hat}" in ${options.outDir}, so a session would start without what its layers set. ${options.rebuild === 'never' ? 'Launch it once without --no-rebuild.' : 'It is written again once the hat can be built.'}`);
+  }
+  return build;
+}
+
+async function readyBuild(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
   const { outDir, log } = options;
   if (options.rebuild === 'never') return readBuildJson(join(outDir, options.hat));
   try {
@@ -79,6 +99,11 @@ async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson
     fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
     isBuilt = check.recorded !== undefined;
     reasons = check.reasons ?? [];
+    const existing = await readBuildJson(hatOut);
+    if (existing && (!(await hasSettings(hatOut, existing)) || (await readAsBuilt(hatOut))?.reset)) {
+      fresh = false;
+      reasons = [...reasons, 'a settings file is missing from the build, or was reset'];
+    }
   } catch (error) {
     const existing = await readBuildJson(hatOut);
     if (!existing) throw error;
@@ -94,7 +119,7 @@ async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson
   const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
-    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'instructions-replaced' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;

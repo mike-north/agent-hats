@@ -27,7 +27,7 @@ async function sync(mcpServers: object | undefined): Promise<string[]> {
 it('adds, updates and removes the layers\' servers and leaves everything else', async () => {
   await write({ theme: 'dark', mcpServers: { mine: { command: 'mine' } } });
   expect(await sync({ a: { command: '1' }, b: { command: 'b' } })).toEqual([]);
-  expect(await read()).toEqual({ theme: 'dark', mcpServers: { mine: { command: 'mine' }, a: { command: '1' }, b: { command: 'b' } } });
+  expect(await read()).toEqual({ theme: 'dark', agentHatsServers: expect.any(String), mcpServers: { mine: { command: 'mine' }, a: { command: '1' }, b: { command: 'b' } } });
   expect(await sync({ a: { command: '2' } })).toEqual([]);
   expect((await read()).mcpServers).toEqual({ mine: { command: 'mine' }, a: { command: '2' } });
   // The record survives a wiped output folder, because it sits beside the real file.

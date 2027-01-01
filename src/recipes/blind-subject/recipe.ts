@@ -302,7 +302,7 @@ export async function runBlindSubject(options: BlindOptions): Promise<BlindResul
 
   const repoDir = resolve(options.repoDir);
   const buildOut = resolveOutDir({ out: options.out, repoDir, env });
-  const build = await ensureBuilt({ hat: options.hat, repoDir, outDir: buildOut, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
+  const build = await ensureBuilt({ hat: options.hat, host: options.host, repoDir, outDir: buildOut, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
   if (!build) throw new Error(`Hat "${options.hat}" has no build in ${buildOut}. Run \`hats build ${options.hat}\` and check its findings.`);
 
   const blindDir = resolve(options.blindDir ?? blindBaseDir(env));

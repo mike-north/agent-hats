@@ -17,8 +17,10 @@ import type {
 import { catalogHash } from './catalog.ts';
 import { HatsError } from './errors.ts';
 import { hashDir, hashParts, sha256 } from './hash.ts';
-import { loadRules } from './rules.ts';
+import { Omits, readOmits } from './omit.ts';
+import { loadRules, lostRuleImports } from './rules.ts';
 import { isEntryList } from './settings.ts';
+import { Templates } from './templates.ts';
 import { COMPILER_VERSION } from './version.ts';
 
 const MODULE_EXTENSIONS = ['ts', 'mts', 'mjs', 'js', 'json'] as const;
@@ -166,6 +168,10 @@ function emptyPermissions(): Required<{ allow: string[]; ask: string[]; deny: st
   return { allow: [], ask: [], deny: [] };
 }
 
+function assertDefinition(value: unknown, name: string, dir: string): asserts value is Record<string, unknown> {
+  if (!isRecord(value)) throw new HatsError('invalid-definition', `layer ${name}: default export must be an object`, dir);
+}
+
 function addClaudePermissions(target: ReturnType<typeof emptyPermissions>, value: unknown, where: string): void {
   if (value === undefined) return;
   if (!isRecord(value)) throw new HatsError('invalid-definition', `${where} must be an object`);
@@ -202,16 +208,19 @@ export const LOCAL_FILES = {
   codex: { settings: 'settings.codex.local.toml', rules: 'rules.codex.local.rules' },
 } as const;
 
-const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl', 'keepCodingInstructions', 'hat', 'layers']);
+/** What sessions added to CLAUDE.md or AGENTS.md, for both hosts. */
+export const ADDED_INSTRUCTIONS = 'instructions.added.md';
+
+const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl', 'keepCodingInstructions', 'hat', 'layers', 'omit']);
 
 /**
  * Turns a layer's definition plus the conventional files in its folder into a LoadedLayer. `kind` is its
  * part in the build (LoadedLayer.kind). Throws HatsError for anything malformed.
  */
-export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unknown): Promise<LoadedLayer> {
+export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unknown, templates = new Templates()): Promise<LoadedLayer> {
   const folderName = dir.split(/[\\/]/).filter(Boolean).pop() ?? '';
   const where = `layer ${folderName}`;
-  if (!isRecord(value)) throw new HatsError('invalid-definition', `${where}: default export must be an object`, dir);
+  assertDefinition(value, folderName, dir);
   for (const key of Object.keys(value)) {
     if (!LAYER_KEYS.has(key)) throw new HatsError('invalid-definition', `${where}: unknown field "${key}"`, dir);
   }
@@ -227,25 +236,39 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     if (value[key] !== undefined && typeof value[key] !== 'boolean') throw new HatsError('invalid-definition', `${where}: ${key} must be true or false`, dir);
   }
   checkStringArray(value.layers, `${where}: layers`);
+  const omits = await readOmits(dir, value.omit, where);
   if (value.description !== undefined && typeof value.description !== 'string') {
     throw new HatsError('invalid-definition', `${where}: description must be a string`, dir);
   }
 
   const plugins = checkStringArray(value.plugins, `${where}: plugins`).map((raw) => parsePluginRef(raw, where));
 
+  const compiled = await templates.compile({ name: folderName, dir });
+  const markdown = async (file: string): Promise<string | undefined> => compiled.get(file) ?? (await readOptional(join(dir, file)));
+
   // Instructions: inline first, then files.
   const inline = resolveInstructionsInput(value.instructions as InstructionsInput | undefined, `${where}: instructions`);
   const instructions: ResolvedInstructions = {
-    shared: joinText(inline.shared, await readOptional(join(dir, 'instructions.md'))),
-    'claude-code': joinText(inline['claude-code'], await readOptional(join(dir, 'instructions.claude-code.md'))),
-    codex: joinText(inline.codex, await readOptional(join(dir, 'instructions.codex.md'))),
+    shared: joinText(inline.shared, await markdown('instructions.md')),
+    'claude-code': joinText(inline['claude-code'], await markdown('instructions.claude-code.md')),
+    codex: joinText(inline.codex, await markdown('instructions.codex.md')),
   };
+
+  const added = (await readOptional(join(dir, ADDED_INSTRUCTIONS)))?.trim() ?? '';
+  for (const [file, text] of [
+    ['instructions.md', instructions.shared],
+    ['instructions.claude-code.md', instructions['claude-code']],
+    ['instructions.codex.md', instructions.codex],
+    [ADDED_INSTRUCTIONS, added],
+  ] as const) {
+    if (text.trim() !== '') templates.instructions.set(`${folderName}/${file}`, text);
+  }
 
   const inlinePrompt = resolveInstructionsInput(value.systemPrompt as InstructionsInput | undefined, `${where}: systemPrompt`);
   const systemPrompt: ResolvedInstructions = {
-    shared: joinText(inlinePrompt.shared, await readOptional(join(dir, 'system-prompt.md'))),
-    'claude-code': joinText(inlinePrompt['claude-code'], await readOptional(join(dir, 'system-prompt.claude-code.md'))),
-    codex: joinText(inlinePrompt.codex, await readOptional(join(dir, 'system-prompt.codex.md'))),
+    shared: joinText(inlinePrompt.shared, await markdown('system-prompt.md')),
+    'claude-code': joinText(inlinePrompt['claude-code'], await markdown('system-prompt.claude-code.md')),
+    codex: joinText(inlinePrompt.codex, await markdown('system-prompt.codex.md')),
   };
 
   let subagents: unknown = value.subagents;
@@ -344,9 +367,12 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     permissions: { 'claude-code': claudePermissions, codex: codexRules },
     systemPrompt,
   };
+  if (added !== '') layer.addedInstructions = { 'claude-code': added, codex: added };
+  if (compiled.size > 0) layer.templates = compiled;
+  if (omits.length > 0) layer.omits = omits;
   if (Object.keys(session).length > 0) layer.sessionSettings = session;
   if (kind === 'hat' && sessionRules !== undefined) layer.codexSessionRules = sessionRules;
-  const rules = await loadRules(dir, where);
+  const rules = await loadRules(dir, where, compiled);
   if (rules.length > 0) layer.rules = rules;
   if (subagents !== undefined) layer.subagents = subagents;
   if (value.remoteControl) layer.remoteControl = true;
@@ -500,9 +526,28 @@ export interface ResolveOutcome {
   findings: Finding[];
 }
 
+/** A rules file takes the place of one at the same path in an earlier layer. Changes `layers`; returns what to report. */
+function replaceRules(layers: LoadedLayer[]): Finding[] {
+  const findings: { finding: Finding; path: string; sides: LoadedLayer[] }[] = [];
+  const last = new Map<string, number>();
+  for (const [i, layer] of layers.entries()) {
+    for (const { path } of layer.rules ?? []) {
+      const key = path.toLowerCase();
+      const at = last.get(key);
+      last.set(key, i);
+      if (at === undefined || at === i) continue;
+      const earlier = layers[at]!;
+      layers[at] = { ...earlier, rules: earlier.rules!.filter((rule) => rule.path.toLowerCase() !== key) };
+      const message = `${layer.name}: its rules/${path} replaces the one from ${earlier.name}, which was put on earlier`;
+      findings.push({ finding: { severity: 'soft', code: 'layer-content-replaced', message, layer: layer.name, path: `rules/${path}` }, path: key, sides: [earlier, layer] });
+    }
+  }
+  return findings.filter(({ path, sides }) => !sides.every((side) => settles(layers[last.get(path)!]!, side))).map(({ finding }) => finding);
+}
+
 /** Every layer `layer` builds on counts as settled by it, and the hat being built settles all. */
 export function settles(layer: LoadedLayer, other: LoadedLayer): boolean {
-  return layer === other || layer.kind === 'hat' || layer.below?.includes(other.name) === true;
+  return layer.name === other.name || layer.kind === 'hat' || layer.below?.includes(other.name) === true;
 }
 
 /**
@@ -524,8 +569,6 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
     throw new HatsError('hat-not-found', `No hat "${options.hat}" (looked for ${join(dirOf(options.hat), 'layer.*')})`, dirOf(options.hat));
   }
   const hatValue = await loadDefinitionModule(hatFile);
-  const top = await loadLayer('hat', options.hatFrom ?? dirOf(options.hat), hatValue);
-  checkMarked(options.hat, hatValue as Record<string, unknown>, hatFile);
 
   const repoConfig = await loadRepoConfig(repoDir);
 
@@ -534,6 +577,7 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
   /** What each layer visited so far builds on. */
   const below = new Map<string, string[]>();
   const lists: { layer: string; names: string[] }[] = [];
+  const templates = new Templates(dirOf, below);
 
   const putOnBelow = async (layer: string, value: unknown, path: readonly string[]): Promise<string[]> => {
     const listed = checkStringArray((value as Record<string, unknown>).layers, `layer ${layer}: layers`);
@@ -549,6 +593,7 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
   };
   const putOn = async (name: string, path: readonly string[]): Promise<void> => {
     if (path.includes(name)) {
+      templates.broken.add(name);
       findings.push({ severity: 'hard', code: 'layer-loop', message: `Layers build on each other in a loop: ${[...path.slice(path.indexOf(name)), name].join(' -> ')}.`, layer: name });
       return;
     }
@@ -558,23 +603,34 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
       if (!file) {
         findings.push({ severity: 'hard', code: 'layer-not-found', message: `${path.at(-1)} builds on layer "${name}", but layers/${name}/layer.* doesn't exist.`, layer: name });
         hashInputs.push(`missing:${name}`);
+        templates.broken.add(name);
         below.set(name, []);
         return;
       }
       const value = await loadDefinitionModule(file);
-      const layer = await loadLayer('layer', dirOf(name), value);
-      layer.below = await putOnBelow(name, value, path);
-      below.set(name, [...layer.below]);
+      assertDefinition(value, name, dirOf(name));
+      // A template takes text from what its layer builds on, so that comes first.
+      const builtOn = await putOnBelow(name, value, path);
+      below.set(name, [...builtOn]);
+      const layer = await loadLayer('layer', dirOf(name), value, templates);
+      layer.below = builtOn;
       layers.push(layer);
       hashInputs.push(`layer:${name}:${layer.hash}`);
     } catch (error) {
       if (!(error instanceof HatsError)) throw error;
       findings.push({ severity: 'hard', code: error.code, message: error.message, layer: name });
       hashInputs.push(`broken:${name}`);
-      below.set(name, []);
+      templates.broken.add(name);
+      if (!below.has(name)) below.set(name, []);
     }
   };
-  top.below = await putOnBelow(options.hat, hatValue, []);
+  assertDefinition(hatValue, options.hat, dirOf(options.hat));
+  checkMarked(options.hat, hatValue, hatFile);
+  const builtOn = await putOnBelow(options.hat, hatValue, []);
+  below.set(options.hat, builtOn);
+  const top = await loadLayer('hat', options.hatFrom ?? dirOf(options.hat), hatValue, templates);
+  top.below = builtOn;
+  findings.push(...templates.notes);
   layers.push(top);
   hashInputs.push(`hat:${top.name}:${top.hash}`);
 
@@ -602,9 +658,15 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
   }
 
   const inputsHash = hashParts([COMPILER_VERSION, catalogHash(options.catalog), `repo:${repoConfig.hash}`, ...hashInputs]);
+  const omits = new Omits(layers, new Map(lists.map(({ layer, names }) => [layer, names])));
+  const shown = omits.instructions(layers.map((layer) => omits.apply(layer)), templates.included);
+  const worn = shown.layers;
+  findings.push(...shown.findings);
+  findings.push(...replaceRules(worn), ...lostRuleImports(layers, worn));
   const hat: ResolvedHat = {
     name: top.name,
-    layers,
+    layers: worn,
+    omits,
     keepCodingInstructions: layers.findLast((l) => l.keepCodingInstructions !== undefined)?.keepCodingInstructions ?? true,
     inputsHash,
     repoDir,

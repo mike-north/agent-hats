@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.3"
+    "version": "0.0.5"
   },
   "hat": "pm",
-  "inputsHash": "b82db1c318b7a1e9298fd2490f8bf1a25dfc6089492d7c34a126e835a74d2740",
+  "inputsHash": "2f3746546c14b25fcad7bca5b118ebbcc6316407cea68c3e29831185251d0d9e",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -27,7 +27,7 @@
       {
         "kind": "hat",
         "name": "pm",
-        "hash": "2c55d4c8ff43899eca5af22571b30cd925b55cfea73316134b76e61806d1fd5c"
+        "hash": "4ec180a22f65804a479f5a4cc630775e44fb42dc0ed4dd2360bb4a00e53d3e71"
       }
     ],
     "marketplaces": {}

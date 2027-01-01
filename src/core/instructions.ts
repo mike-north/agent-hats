@@ -4,7 +4,7 @@ import { codexRulesText } from './rules.ts';
 
 /**
  * CLAUDE.md / AGENTS.md: each layer's fragment (shared text, then that host's text) under a heading
- * naming the layer, in wearing order, the worn hat last. Codex also gets each layer's rules here. Layers with nothing to say are left out.
+ * naming the layer, in wearing order, the worn hat last. What sessions added to it comes after a layer's own. Codex also gets each layer's rules here. Layers with nothing to say are left out.
  * Returns undefined when no layer has instructions, so no file is written.
  */
 export function composeInstructions(hat: ResolvedHat, host: HostId): string | undefined {
@@ -23,7 +23,7 @@ export function composeInstructions(hat: ResolvedHat, host: HostId): string | un
 }
 
 function layerText(layer: LoadedLayer, host: HostId): string {
-  return [layer.instructions.shared, layer.instructions[host], host === 'codex' ? codexRulesText(layer) : '']
+  return [layer.instructions.shared, layer.instructions[host], host === 'codex' ? codexRulesText(layer) : '', layer.addedInstructions?.[host] ?? '']
     .map((t) => t.trim())
     .filter(Boolean)
     .join('\n\n');

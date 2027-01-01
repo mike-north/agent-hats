@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.3"
+    "version": "0.0.5"
   },
   "hat": "security-reviewer",
-  "inputsHash": "7e202d330298ebcac23d69c4579236e389e388016f32d410041a4d3ceabc35c8",
+  "inputsHash": "04ae34e134bfd9f0853d6a1068f72fdc0715e0c4b1eace09a17d61122ba5450f",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -58,5 +58,12 @@
       }
     ]
   },
-  "findings": []
+  "findings": [
+    {
+      "severity": "soft",
+      "code": "instructions-replaced",
+      "message": "security-reviewer has instructions of its own, so these don't apply: baseline/instructions.md. To keep them, include them in security-reviewer's instructions.md.tmpl, or instructions.<host>.md.tmpl for what one host gets, such as {{ include baseline/instructions.md }}.",
+      "layer": "security-reviewer"
+    }
+  ]
 }
