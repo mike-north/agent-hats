@@ -15,7 +15,7 @@ import type {
   ResolvedProfile,
 } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
-import { chooseModel, describeEntry, intersectBand, outsideBand, pickedModel } from './band.ts';
+import { chooseModel, describeEntry, describePick, intersectBand, outsideBand, pickedModel } from './band.ts';
 import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
 import { composeInstructions } from './instructions.ts';
 import { applySystemPrompt } from './system-prompt.ts';
@@ -97,7 +97,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
       findings.push({
         severity: 'soft',
         code: 'model-picked-in-session',
-        message: `${describeEntry(model)} was picked in a session and is used instead of the band's ${describeEntry(pick.choice)}${outside === undefined ? '' : `. It ${outside}`}. It is in ${LOCAL_FILES[host].settings}.`,
+        message: `${describePick(model)} was picked in a session and is used instead of the band's ${describeEntry(pick.choice)}${outside === undefined ? '' : `. It ${outside}`}. It is in ${LOCAL_FILES[host].settings}.`,
         host,
         layer: profile.name,
       });

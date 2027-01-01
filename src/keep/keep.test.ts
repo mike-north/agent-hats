@@ -173,10 +173,18 @@ describe('a model or effort picked in a session', () => {
       s.modelSettings['claude-sonnet-5-5'] = {};
     });
     await buildOne();
+    expect(await entry('model')).toMatchObject({ action: 'changed', kept: true });
     expect(await claude()).not.toHaveProperty('model');
     expect(await claude()).not.toHaveProperty('modelSettings');
     await pick((s) => (s.model = 'claude-sonnet-5-5'));
     expect((await claude()).model).toBe('claude-sonnet-5-5');
+  });
+
+  it('keeps the effort a hat set for the model that is picked', async () => {
+    await put(join(repo, 'hats/base/settings.claude-code.json'), JSON.stringify({ modelSettings: { 'claude-fable-5-2': { effortLevel: 'low' } } }));
+    await buildOne();
+    await pick((s) => (s.model = 'claude-fable-5-2'));
+    expect((await claude()).modelSettings['claude-fable-5-2']).toEqual({ effortLevel: 'low' });
   });
 
   it('wins over an effort the launcher would set', async () => {
@@ -367,6 +375,7 @@ describe('cases that lost or broke something once', () => {
     await put(join(repo, 'profiles/pm/skills/b/node_modules/p/doc.md'), 'doc');
     await symlink('node_modules/p/doc.md', join(repo, 'profiles/pm/skills/b/skipped.md'));
     await put(join(repo, 'profiles/pm/skills/b/deep/er/x.md'), 'x');
+    await symlink('profile.json/x', join(repo, 'profiles/pm/weird'));
     await symlink('deep/er', join(repo, 'profiles/pm/skills/b/short'));
     await symlink('short/../../docs/r.md', join(repo, 'profiles/pm/skills/b/up.md'));
     expect((await buildOne()).failed).toBe(false);

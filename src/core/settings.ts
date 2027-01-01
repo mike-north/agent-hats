@@ -176,7 +176,7 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   const inSettings = (effort: string | undefined): string | undefined => (effort !== undefined && CLAUDE_SETTINGS_EFFORTS.has(effort) ? effort : undefined);
   setEffort(choice.model, inSettings(choice.effort));
   const model = pick.model.replace(/\[1m\]$/, '');
-  if (Object.hasOwn(picked, model) || model.startsWith('claude-')) setEffort(model, inSettings(pick.effort));
+  if (pick.effort !== undefined && (Object.hasOwn(picked, model) || model.startsWith('claude-'))) setEffort(model, inSettings(pick.effort));
   for (const name of Object.keys(picked)) {
     const effort = sessionEffort(name);
     if (effort !== undefined) setEffort(name, typeof effort === 'string' ? effort : undefined);

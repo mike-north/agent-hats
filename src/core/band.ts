@@ -76,6 +76,8 @@ export function pickedModel(host: HostId, session: Obj | undefined, choice: Mode
   return typeof effort === 'string' ? { model, effort: effort as Effort } : { model };
 }
 
+export const describePick = (pick: ModelChoice): string => (pick.model === HOST_DEFAULT_MODEL ? "Claude's default model" : describeEntry(pick));
+
 /** How a pick relates to the band when it isn't in it; undefined when it is. Ends a sentence. */
 export function outsideBand(pick: ModelChoice, band: ModelBand): string | undefined {
   if (pick.model === HOST_DEFAULT_MODEL) return "may be outside the profile's model band, because the host chooses the model";

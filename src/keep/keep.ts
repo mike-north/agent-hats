@@ -14,7 +14,7 @@ import { HAT_ROOT_REF, segment } from '../content/paths.ts';
 import { readLayerItems } from '../content/items.ts';
 import { AS_BUILT, type AsBuilt, comparedPaths, comparedText, readAsBuilt } from '../core/as-built.ts';
 import { DEFAULT_CATALOG } from '../core/catalog.ts';
-import { chooseModel, describeEntry, outsideBand, pickedModel } from '../core/band.ts';
+import { chooseModel, describePick, outsideBand, pickedModel } from '../core/band.ts';
 import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
@@ -284,7 +284,7 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
     let picked = false;
     for (const [key, { entry, changes }] of items) {
       const reason = reasons.get(key) ?? entry.reason;
-      const gone = entry.entry === undefined && valueAt(after, changes[0]!.path.slice(0, isTable(entry) ? 2 : undefined)) === undefined;
+      const gone = changes[0]!.type !== 'set' && entry.entry === undefined && valueAt(after, changes[0]!.path.slice(0, isTable(entry) ? 2 : undefined)) === undefined;
       const named: NewEntry = gone ? { ...entry, action: 'removed' } : entry;
       if (reason !== undefined) refuse(named, reason);
       else if (!changes.every((change) => canApply(target, change))) {
@@ -303,7 +303,7 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
       const choice = chooseModel(ctx.band, ctx.catalog, host);
       const pick = choice.ok ? pickedModel(host, target, choice.choice, ctx.band) : undefined;
       const outside = pick === undefined ? undefined : outsideBand(pick, ctx.band);
-      if (pick !== undefined && outside !== undefined) group.note = `${describeEntry(pick)}, now the model for ${host} in profile "${basename(ctx.profileDir)}", ${outside}. It is kept anyway.`;
+      if (pick !== undefined && outside !== undefined) group.note = `${describePick(pick)}, now the model for ${host} in profile "${basename(ctx.profileDir)}", ${outside}. It is kept anyway.`;
     }
     if (wrote) {
       const empty = Object.keys(target).length === 0;
@@ -824,8 +824,9 @@ async function relink(from: string, named: string, copy: string, rel = ''): Prom
     const inside = base === undefined ? undefined : join(copy, relative(base, target));
     if (inside !== undefined && !(await lstat(inside).catch(() => undefined))) {
       // Something the copy skips, such as node_modules. Only what is linked to is needed.
-      await mkdir(dirname(inside), { recursive: true });
-      await cp(target, inside, { recursive: true, dereference: true }).catch(() => undefined);
+      await mkdir(dirname(inside), { recursive: true })
+        .then(() => cp(target, inside, { recursive: true, dereference: true }))
+        .catch(() => undefined);
     }
     await rm(join(copy, at));
     await symlink(inside ?? target, join(copy, at));
