@@ -9,7 +9,7 @@ import { defaultContributors } from '../contributors.ts';
 import { build } from '../core/build.ts';
 import { syncHatMcpServers } from '../sync/hat-mcp.ts';
 import { keepAllCopies } from './copies.ts';
-import { keepChanges, ownInstructions } from './keep.ts';
+import { keepChanges, looksReset, ownInstructions } from './keep.ts';
 import { readChanges } from './record.ts';
 import { applyChange, diffSettings } from './settings-diff.ts';
 
@@ -785,6 +785,14 @@ describe('copies of one hat', () => {
     expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
   });
 
+  it('lets a reset file of one host hold back nothing of the other', async () => {
+    const other = join(out, '.accounts/work');
+    await buildOne('pm', other);
+    await writeFile(join(out, 'pm/.claude/settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: '$CLAUDE_CONFIG_DIR/g.sh' }] }] } }));
+    await writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace('"x"', '"older"'));
+    expect((await buildOne('pm', other)).kept!.join()).toContain('TONE');
+  });
+
   it('leaves servers to the copy they were changed in, since no file says when that was', async () => {
     const other = join(out, '.accounts/work');
     await buildOne('pm', other);
@@ -832,6 +840,20 @@ describe('copies of one hat', () => {
 });
 
 describe('what looks removed but only went missing', () => {
+  it("comes back once the hat's own file can be read again", async () => {
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"permissions":{"deny":["WebFetch"]}}');
+    await buildOne();
+    const local = join(repo, 'layers/pm/settings.claude-code.local.json');
+    await put(local, '{ broken');
+    await writeFile(join(out, 'pm/.claude/settings.json'), '{}');
+    await keepAllCopies({ repoDir: repo, hat: 'pm', hatOutDir: join(out, 'pm') });
+    expect(await looksReset(join(out, 'pm'), 'claude-code')).toBe(true); // So nothing starts on it, and it is built again.
+    await rm(local);
+    await buildOne();
+    expect(await looksReset(join(out, 'pm'), 'claude-code')).toBe(false);
+    expect(await inOut('pm/.claude/settings.json')).toContain('WebFetch');
+  });
+
   it('comes back when a file was reset and then saved again, deny rules first of all', async () => {
     const DENY = ['Bash(rm:*)', 'WebFetch'];
     await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ env: { A: '1' }, permissions: { deny: DENY } }));

@@ -147,7 +147,7 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     seen: new Map(),
   };
 
-  if (options.withoutFiles) for (const host of HOST_IDS) if (!(await holdBack(ctx, host))) return { lines: [], landed: false };
+  if (options.withoutFiles && options.settingsOf !== undefined && !(await holdBack(ctx, options.settingsOf))) return { lines: [], landed: false };
 
   const groups: Group[] = [];
   for (const host of HOST_IDS) {
@@ -379,18 +379,18 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   if (was.startsWith(text(now)) && !text(now).endsWith('\n')) {
     if (brought.length > 0) return { ...refusal(host, 'setting', path, [path], RESET), reset: true };
   }
-  const local = LOCAL_FILES[host].settings;
-  const own = (await readTextIfExists(join(ctx.hatDir, local))) ?? '';
-  try {
-    parseSettings(host, own);
-  } catch {
-    return refusal(host, 'setting', path, [path], `${join(ctx.hatDir, local)} can't be read`);
-  }
   const written = await writtenJson(ctx.hatDir, host);
 
   const found = settingChanges(before, after);
   const gone = doubtful(host, before, after, found, ctx.periodWritten, hasComment(was, text(now)));
   const reset = gone.size > 0;
+  const local = LOCAL_FILES[host].settings;
+  const own = (await readTextIfExists(join(ctx.hatDir, local))) ?? '';
+  try {
+    parseSettings(host, own);
+  } catch {
+    return { ...refusal(host, 'setting', path, [path], `${join(ctx.hatDir, local)} can't be read`), ...(reset ? { reset } : {}) };
+  }
   const changes = pickChanges(host, found.filter((c) => !gone.has(c)), after, ctx.band);
   // An edited object in a list, such as a hook, shows as one dropped and one added. Apart, both could run.
   const edited = new Set(changes.filter((c) => c.type === 'drop' && isObj(c.entry) && changes.some((d) => d.type === 'add' && isObj(d.entry) && samePath(c, d))).map((c) => c.path.join('\0')));
@@ -534,11 +534,11 @@ export async function looksReset(hatOutDir: string, host: HostId): Promise<boole
  * The removals that may come from a file that was reset and then used again. Nobody asked for those, so they aren't
  * made. What tells: the launcher's transcript period in settings.json, or the comment in config.toml, goes with a reset.
  *
- * Without either (Codex drops the comment with the first table, and a root can be used without `hats run`), something
- * that protects must show that it was taken out: its list is left, empty or with another of its entries, or with an
- * edited one in its place while something else is still as it was. The rest counts as removed when something else the build wrote is still as it was (not a
- * model or effort: those get picked again), or an
- * emptied list or table is left, or when it was the only thing.
+ * Without either (Codex drops the comment with the first table, and a root can be used without `hats run`),
+ * something that protects must show that it was taken out: its list is left, empty or with another of its entries,
+ * or with an edited one in its place while something else is still as it was. The rest counts as removed when
+ * something else the build wrote is still as it was (not a model or effort: those get picked again), or an emptied
+ * list or table is left, or when it was the only thing.
  */
 function doubtful(host: HostId, before: Obj, after: Obj, found: readonly SettingChange[], periodWritten: boolean, comment: boolean): Set<SettingChange> {
   const gone = found.filter((c) => takesAway(c) && !isSilent(settingOwner(host, c.path, before)));
