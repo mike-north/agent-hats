@@ -477,6 +477,8 @@ export interface BuildResult {
   changes: readonly FileChange[];
   /** True when any hard finding exists. */
   failed: boolean;
+  /** Of the hat's own omits, those that matched nothing. */
+  unusedOmits?: OmitInput;
   /** What build() first kept from the roots it replaced (src/keep/), as lines to show. */
   kept?: readonly string[];
 }
