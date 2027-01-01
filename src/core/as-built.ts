@@ -11,8 +11,6 @@ export const AS_BUILT = 'as-built.json';
 
 export interface AsBuilt {
   schema: 1;
-  /** The hats repo the roots were built from. */
-  repoDir: string;
   /** sha256 by path, relative to out/<profile>/. Holds every file a build wrote or a comparison kept. */
   files: Record<string, string>;
   /** Full text of the files that are compared piece by piece. */
@@ -21,7 +19,12 @@ export interface AsBuilt {
   mcpServers?: Record<string, string>;
 }
 
-/** The files compared piece by piece: each host's settings and instructions. */
+/** Every file of a host compared piece by piece: also the approvals Codex saves. */
+export function comparedPaths(host: HostId): string[] {
+  return [...Object.values(comparedText(host)), ...(host === 'codex' ? [`${HOST_ROOT_DIR.codex}/${HOST_FILES.codex.sessionRules}`] : [])];
+}
+
+/** Each host's settings and instructions. */
 export function comparedText(host: HostId): { settings: string; instructions: string } {
   return {
     settings: `${HOST_ROOT_DIR[host]}/${HOST_FILES[host].settings}`,

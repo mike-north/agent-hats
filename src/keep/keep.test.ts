@@ -1,9 +1,10 @@
-import { access, chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { tempDir } from '../../test/helpers.ts';
 import { createContentContributor } from '../content/index.ts';
+import { defaultContributors } from '../contributors.ts';
 import { build } from '../core/build.ts';
 import { ownInstructions } from './keep.ts';
 import { readChanges } from './record.ts';
@@ -98,7 +99,7 @@ describe('a change made in a session', () => {
     expect(await entry('mine')).toMatchObject({ host: 'claude-code', kind: 'skill', action: 'added', kept: true, in: 'skills/mine', layers: ['base'] });
     expect(await entry('allow')).toMatchObject({ kind: 'permission', action: 'added', in: 'settings.claude-code.local.json' });
     expect(await inRepo('profiles/pm/.gitignore')).toContain('/*.local.json\n/*.local.toml\n/*.local.rules\n');
-    for (const file of ['settings.claude-code.local.json', 'changes.local.json']) expect((await (await import('node:fs/promises')).stat(join(repo, 'profiles/pm', file))).mode & 0o077).toBe(0);
+    for (const file of ['settings.claude-code.local.json', 'changes.local.json']) expect((await stat(join(repo, 'profiles/pm', file))).mode & 0o077).toBe(0);
   });
 
   it('can be undone the same way, which takes it out of the profile and the record', async () => {
@@ -220,6 +221,128 @@ describe('safety', () => {
   });
 });
 
+describe('cases that lost or broke something once', () => {
+  const editToml = async (from: string | RegExp, to: string) => writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace(from, to));
+  const addToml = async (text: string) => writeFile(join(out, 'pm/.codex/config.toml'), `${await inOut('pm/.codex/config.toml')}\n${text}`);
+  const codex = async () => parseToml(await inOut('pm/.codex/config.toml')) as any;
+
+  it('keeps the order and repeats of a list that is one value', async () => {
+    const args = ['run', '-e', 'A', '-e', 'B', 'img'];
+    await addToml(`[mcp_servers.gh]\ncommand = "docker"\nargs = ${JSON.stringify(args)}\n`);
+    await buildOne();
+    expect((await codex()).mcp_servers.gh.args).toEqual(args);
+    await editToml('"run"', '"-y", "run"');
+    await buildOne();
+    await touchLayer();
+    await buildOne();
+    expect((await codex()).mcp_servers.gh.args).toEqual(['-y', ...args]);
+  });
+
+  it("replaces a hat's list that is one value instead of adding to it", async () => {
+    await put(join(repo, 'hats/base/settings.codex.toml'), 'notify = ["a", "b"]\n');
+    await buildOne();
+    await editToml(/notify = .*/, 'notify = ["a", "c"]');
+    await buildOne();
+    expect((await codex()).notify).toEqual(['a', 'c']);
+  });
+
+  it("doesn't take files a hat's skill writes for an edit of it", async () => {
+    await put(join(out, 'pm/.claude/skills/review/__pycache__/a.pyc'), 'x');
+    await put(join(out, 'pm/.claude/skills/review/out.log'), 'x');
+    expect((await buildOne()).kept).toBeUndefined();
+    await put(join(repo, 'hats/base/skills/review/SKILL.md'), skill('review', 'v2'));
+    await buildOne();
+    expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('v2');
+    expect(await inOut('pm/.claude/skills/review/out.log')).toBe('x');
+  });
+
+  it('refuses only the setting that would stop the build', async () => {
+    await put(join(repo, 'hats/base/subagents.json'), await readFile(new URL('../../examples/pm-and-reviewer/hats/code-review/subagents.json', import.meta.url), 'utf8'));
+    await put(join(repo, 'hats/base/agents/reviewer.md'), agent('reviewer', 'r'));
+    const all = { repoDir: repo, outDir: out, profile: 'pm', contributors: await defaultContributors() };
+    expect((await build(all)).build.findings.filter((f) => f.severity === 'hard')).toEqual([]);
+    await editJson('pm/.claude/settings.json', (s) => Object.assign(s, { disableAllHooks: true, theme: 'light' }));
+    const result = await build(all);
+    expect(result.failed).toBe(false);
+    const settings = JSON.parse(await inOut('pm/.claude/settings.json'));
+    expect(settings.disableAllHooks).toBeUndefined();
+    expect(settings.theme).toBe('light');
+    expect(await entry('disableAllHooks')).toMatchObject({ kept: false });
+  });
+
+  it("keeps all of a change to a hat's server or none, and drops what is left when the hat drops it", async () => {
+    await put(join(repo, 'hats/base/settings.codex.toml'), '[mcp_servers.foo]\ncommand = "node"\nargs = ["a"]\n');
+    await buildOne();
+    await editToml(/command = "node"\nargs = .*/, 'url = "https://x.test/mcp"');
+    await buildOne();
+    expect((await codex()).mcp_servers.foo).toEqual({ command: 'node', args: ['a'] });
+    await editToml('command = "node"', 'enabled = false\ncommand = "node"');
+    await buildOne();
+    expect((await codex()).mcp_servers.foo.enabled).toBe(false);
+    await rm(join(repo, 'hats/base/settings.codex.toml'));
+    const result = await buildOne();
+    expect((await codex()).mcp_servers).toBeUndefined();
+    expect(result.build.findings.map((f) => f.code)).toContain('session-server-unused');
+  });
+
+  it('keeps both changes when two output folders are compared at once', async () => {
+    const other = join(repo, 'out2');
+    await buildOne('pm', other);
+    for (const [dir, rule] of [[out, 'one'], [other, 'two']] as const) {
+      const file = join(dir, 'pm/.claude/settings.json');
+      await writeFile(file, (await readFile(file, 'utf8')).replace('"Read"', `"Read", "${rule}"`));
+      await put(join(dir, 'pm/.codex/rules/default.rules'), `${rule}\n`);
+    }
+    await Promise.all([buildOne(), buildOne('pm', other)]);
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.allow.sort()).toEqual(['Read', 'one', 'two']);
+    expect((await inRepo('profiles/pm/rules.codex.local.rules')).split('\n').filter(Boolean).sort()).toEqual(['one', 'two']);
+  });
+
+  it.each([0, 5, 15, 30, 60])('loses nothing a session saves %dms into a build', async (ms) => {
+    await editJson('pm/.claude/settings.json', (s) => s.permissions.allow.push('first'));
+    await touchLayer();
+    const building = buildOne();
+    await new Promise((done) => setTimeout(done, ms));
+    await writeFile(join(out, 'pm/.claude/skills/review/SKILL.md'), skill('review', 'late edit'));
+    await building;
+    await buildOne();
+    const copied = await inOut('pm/replaced/.claude/skills/review/SKILL.md').catch(() => '');
+    expect(`${await inOut('pm/.claude/skills/review/SKILL.md')}${copied}`).toContain('late edit');
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.allow).toEqual(['Read', 'first']);
+  });
+
+  it('writes the files that can hold secrets readable only by their owner', async () => {
+    await put(join(out, 'pm/.codex/rules/default.rules'), 'x\n');
+    await buildOne();
+    for (const file of ['.claude/settings.json', '.codex/config.toml', '.codex/rules/default.rules', 'as-built.json']) expect((await stat(join(out, 'pm', file))).mode & 0o077, file).toBe(0);
+  });
+
+  it('keeps an edit to a skill whose folder also holds a link', async () => {
+    await writeFile(join(out, 'pm/.claude/skills/review/SKILL.md'), skill('review', 'mine'));
+    await symlink('/tmp', join(out, 'pm/.claude/skills/review/link'));
+    await touchLayer();
+    await buildOne();
+    expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('mine');
+  });
+
+  it('lands in the repo in use, and takes an emptied root for no wish to remove anything', async () => {
+    await put(join(out, 'pm/.claude/skills/mine/SKILL.md'), skill('mine', 'x'));
+    await buildOne();
+    await rm(join(out, 'pm/.claude'), { recursive: true });
+    await mkdir(join(out, 'pm/.claude'));
+    await buildOne();
+    expect(await inOut('pm/.claude/skills/mine/SKILL.md')).toContain('mine');
+
+    const copy = await tempDir('hats-moved-');
+    await cp(repo, copy, { recursive: true });
+    await editJson('pm/.claude/settings.json', (s) => s.permissions.allow.push('B'));
+    await build({ repoDir: copy, outDir: out, profile: 'pm' });
+    expect(await readFile(join(copy, 'profiles/pm/settings.claude-code.local.json'), 'utf8')).toContain('"B"');
+    expect(await exists(join(repo, 'profiles/pm/settings.claude-code.local.json'))).toBe(false);
+  });
+});
+
 describe('pieces', () => {
   it('ownInstructions tells added text and own edits from edits to inherited text', () => {
     expect(ownInstructions('A\n\nB\n', 'A\n\nB\nnew\n', '')).toBe('new');
@@ -231,11 +354,11 @@ describe('pieces', () => {
   });
 
   it('applying a diff twice is the same as once', () => {
-    const before = { a: 1, list: ['x'], deep: { k: true, gone: 1 } };
-    const after = { a: 2, list: ['x', 'y'], deep: { k: false }, more: { n: [1] } };
+    const before = { a: 1, permissions: { allow: ['x'] }, deep: { k: true, gone: 1 } };
+    const after = { a: 2, permissions: { allow: ['x', 'y'] }, deep: { k: false }, more: { n: [1] } };
     const target = { deep: { gone: 1 } };
     const changes = diffSettings(before, after);
     for (let i = 0; i < 2; i++) for (const change of changes) applyChange(target, change);
-    expect(target).toEqual({ a: 2, list: ['y'], deep: { k: false }, more: { n: [1] } });
+    expect(target).toEqual({ a: 2, permissions: { allow: ['y'] }, deep: { k: false }, more: { n: [1] } });
   });
 });

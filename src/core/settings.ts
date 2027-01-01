@@ -8,6 +8,23 @@ function isRecord(value: unknown): value is Obj {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
 }
 
+/**
+ * Lists whose entries stand on their own, so entries from several places add up. Any other list, such as a
+ * command's arguments, is one value to a session: it replaces what was there.
+ */
+export function isEntryList(path: readonly string[]): boolean {
+  return ['permissions', 'sandbox', 'hooks'].includes(path[0]!) || path.join('.') === 'skills.config';
+}
+
+/** Lists in a session's settings that replace the ones below them, as dotted paths. */
+function replacingLists(settings: Readonly<Obj> | undefined, prefix: string[] = []): string[] {
+  return Object.entries(settings ?? {}).flatMap(([key, value]) => {
+    const path = [...prefix, key];
+    if (isRecord(value)) return replacingLists(value, path);
+    return Array.isArray(value) && !isEntryList(path) ? [path.join('.')] : [];
+  });
+}
+
 /** One settings source, in merge order. */
 export interface SettingsSource {
   /** Label for messages: "hat baseline", "profile pm", "contributor plugins". Unique per merge. */
@@ -15,6 +32,8 @@ export interface SettingsSource {
   /** Layer name recorded on findings (absent for contributors). */
   layer?: string;
   settings: Readonly<Obj>;
+  /** The part of `settings` that a session set. */
+  session?: Readonly<Obj>;
 }
 
 /**
@@ -31,6 +50,7 @@ export function mergeSettings(
   const findings: Finding[] = [];
   const setBy = new Map<string, string>();
   const layerOf = new Map(sources.map((s) => [s.name, s.layer] as const));
+  const replaces = new Map(sources.map((s) => [s.name, new Set(replacingLists(s.session))] as const));
   const merge = (base: Obj, overlay: Readonly<Obj>, source: string, prefix: string): Obj => {
     const out: Obj = { ...base };
     for (const [key, value] of Object.entries(overlay)) {
@@ -42,7 +62,7 @@ export function mergeSettings(
       } else if (isRecord(prior) && isRecord(value)) {
         out[key] = merge(prior, value, source, path);
       } else if (Array.isArray(prior) && Array.isArray(value)) {
-        out[key] = [...prior, ...value];
+        out[key] = replaces.get(source)?.has(path) ? [...value] : [...prior, ...value];
       } else {
         if (canonicalJson(prior) !== canonicalJson(value)) {
           const earlier = setBy.get(path) ?? 'an earlier layer';

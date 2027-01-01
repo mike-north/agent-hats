@@ -265,6 +265,8 @@ export interface LoadedLayer {
   rules?: readonly RuleFile[];
   /** Profile only: the approvals Codex saved in rules/default.rules, put back there as they were. */
   codexSessionRules?: string;
+  /** Profile only: settings that came from a session, per host. `settings` has them merged in already. */
+  sessionSettings?: Readonly<Partial<Record<HostId, Readonly<Record<string, unknown>>>>>;
   /** Set only when the layer needs Remote Control. */
   remoteControl?: true;
 }
@@ -436,8 +438,6 @@ export interface BuildResult {
   changes: readonly FileChange[];
   /** True when any hard finding exists. */
   failed: boolean;
-  /** The hats repo it was built from. */
-  repoDir?: string;
   /** What build() first kept from the roots it replaced (src/keep/), as lines to show. */
   kept?: readonly string[];
 }

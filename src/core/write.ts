@@ -1,7 +1,7 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BuildJson, BuildResult, FileChange, Finding, HostId } from '../types.ts';
-import { AS_BUILT, type AsBuilt, comparedText, readAsBuilt } from './as-built.ts';
+import { AS_BUILT, type AsBuilt, comparedPaths, readAsBuilt } from './as-built.ts';
 import { sha256 } from './hash.ts';
 import { BUILD_JSON, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 
@@ -100,6 +100,21 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
   };
   const applied: FileChange[] = [];
   const findings: Finding[] = [];
+  const compared = new Set(HOST_IDS.flatMap(comparedPaths));
+  // src/keep/ has taken what it could from the root just before this. What changed in the moment since, or
+  // can't be compared (broken, or from a build that recorded nothing), is copied before it is overwritten.
+  const copyIfEdited = async (path: string, next?: string | Uint8Array): Promise<void> => {
+    const now = await readFile(join(out, ...path.split('/'))).catch(() => undefined);
+    if (now === undefined) return;
+    const hash = sha256(now);
+    const expected = asBuilt?.files[path];
+    const unknown = asBuilt === undefined && previous !== undefined && compared.has(path);
+    if (!(unknown || (expected !== undefined && expected !== hash)) || (next !== undefined && sha256(next) === hash)) return;
+    const to = await freePath(out, join(REPLACED_DIR, ...path.split('/')));
+    await atomicWrite(join(out, to), now, 0o600);
+    const host = HOST_IDS.find((id) => path.startsWith(`${HOST_ROOT_DIR[id]}/`));
+    findings.push({ severity: 'soft', code: 'edited-file-copied', message: `${path} was edited and couldn't be compared with the last build, so your version was copied to ${join(out, to)}`, ...(host === undefined ? {} : { host }), path });
+  };
 
   for (const host of HOST_IDS) {
     const status = result.build.hosts[host];
@@ -111,6 +126,7 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
       const abs = join(out, ...old.split('/'));
       const found = await inTheWay(rootAbs, abs);
       if (found !== undefined && found !== abs) continue; // A parent became a link, so this isn't ours any more.
+      await copyIfEdited(old);
       await rm(abs, { force: true });
       await pruneEmptyDirs(dirname(abs), rootAbs);
       applied.push({ type: 'remove', path: old });
@@ -138,6 +154,7 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
         const to = await setAside(out, found);
         findings.push({ severity: 'soft', code: 'your-file-replaced', message: `${from} wasn't written by a build and was in the way of one, so it was moved to ${to}`, host, path: from });
       }
+      if (found === abs && ours.has(change.path)) await copyIfEdited(change.path, change.content);
       ours.add(change.path);
     }
     if (change.type === 'write') await atomicWrite(abs, change.content, change.mode);
@@ -147,15 +164,13 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
 
   const build = findings.length === 0 ? result.build : { ...result.build, findings: [...result.build.findings, ...findings] };
   await atomicWrite(join(out, BUILD_JSON), renderBuildJson(build));
-  if (result.repoDir !== undefined) {
-    await atomicWrite(join(out, AS_BUILT), `${JSON.stringify(asBuiltNow(result.repoDir, applied, asBuilt), null, 2)}\n`, 0o600);
-  }
+  await atomicWrite(join(out, AS_BUILT), `${JSON.stringify(asBuiltNow(applied, asBuilt), null, 2)}\n`, 0o600);
   applied.push({ type: 'write', path: BUILD_JSON, content: renderBuildJson(build) });
   return { ...result, build, changes: applied };
 }
 
-function asBuiltNow(repoDir: string, applied: readonly FileChange[], last: AsBuilt | undefined): AsBuilt {
-  const compared = new Set(HOST_IDS.flatMap((host) => Object.values(comparedText(host))));
+function asBuiltNow(applied: readonly FileChange[], last: AsBuilt | undefined): AsBuilt {
+  const compared = new Set(HOST_IDS.flatMap(comparedPaths));
   const files: Record<string, string> = {};
   const text: Record<string, string> = {};
   for (const change of applied) {
@@ -163,7 +178,7 @@ function asBuiltNow(repoDir: string, applied: readonly FileChange[], last: AsBui
     files[change.path] = sha256(change.content);
     if (compared.has(change.path)) text[change.path] = typeof change.content === 'string' ? change.content : new TextDecoder().decode(change.content);
   }
-  return { schema: 1, repoDir, files, text, ...(last?.mcpServers === undefined ? {} : { mcpServers: last.mcpServers }) };
+  return { schema: 1, files, text, ...(last?.mcpServers === undefined ? {} : { mcpServers: last.mcpServers }) };
 }
 
 function previousFiles(previous: BuildJson | undefined, host: HostId): readonly string[] {

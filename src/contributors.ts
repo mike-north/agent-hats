@@ -3,7 +3,7 @@ import type { BuildContributor } from './types.ts';
 
 /**
  * Contributors the CLI runs by default, in this order. A sibling module joins by exporting either a
- * factory (`create...Contributor()`, called with no arguments) or a ready BuildContributor under one
+ * factory (`create...Contributor()`, called with { offline } at most) or a ready BuildContributor under one
  * of the names listed for its file. Until the file exists it is skipped.
  */
 const KNOWN: readonly { file: string; exports: readonly string[] }[] = [
@@ -17,7 +17,8 @@ function isContributor(value: unknown): value is BuildContributor {
   return !!value && typeof (value as BuildContributor).contribute === 'function' && typeof (value as BuildContributor).name === 'string';
 }
 
-export async function defaultContributors(): Promise<BuildContributor[]> {
+/** `offline` uses marketplaces as they were last fetched. */
+export async function defaultContributors(options: { offline?: boolean } = {}): Promise<BuildContributor[]> {
   const found: BuildContributor[] = [];
   for (const { file, exports } of KNOWN) {
     const url = new URL(file, import.meta.url);
@@ -31,7 +32,7 @@ export async function defaultContributors(): Promise<BuildContributor[]> {
     for (const name of exports) {
       const value = mod[name];
       if (value === undefined) continue;
-      contributor = typeof value === 'function' && !isContributor(value) ? await (value as () => unknown)() : value;
+      contributor = typeof value === 'function' && !isContributor(value) ? await (value as (options: { offline?: boolean }) => unknown)(options) : value;
       break;
     }
     if (!isContributor(contributor)) {

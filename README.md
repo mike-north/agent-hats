@@ -114,7 +114,7 @@ session and before each build. `hats build` does too.
   profile a version of its own.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
   `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
-  adds them to a `.gitignore` in that folder.
+  adds them, and `.env` files, to a `.gitignore` in that folder.
 - `changes.local.json` lists what was changed, where it landed and which hats it could move to.
 
 **Not kept past the next rebuild:** removing something a hat brings (hats only add; turning a plugin

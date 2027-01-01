@@ -40,6 +40,8 @@ export interface CompileOptions {
   /** Base output folder; the profile is written to <outDir>/<profile>/. */
   outDir: string;
   catalog?: HarnessCatalog;
+  /** See ResolveOptions. */
+  profileFrom?: string;
   /** Sibling modules (plugins, hooks) that add to each built host. Run in order. */
   contributors?: readonly BuildContributor[];
 }
@@ -54,6 +56,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     repoDir: options.repoDir,
     profile: options.profile,
     catalog,
+    ...(options.profileFrom === undefined ? {} : { profileFrom: options.profileFrom }),
   });
   const profileOutDir = join(resolve(options.outDir), profile.name);
   const findings: Finding[] = [...resolveFindings];
@@ -150,7 +153,6 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     build,
     changes,
     failed: findings.some((f) => f.severity === 'hard'),
-    repoDir: profile.repoDir,
   };
 }
 
@@ -207,11 +209,12 @@ async function buildHost(
   // Settings: contributors, then layers in wearing order (profile top layer last).
   const settingsSources: SettingsSource[] = [
     ...contributed.filter((c) => c.result.settings).map((c) => ({ name: `contributor ${c.name}`, settings: c.result.settings! })),
-    ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, settings: l.settings[host] })),
+    ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, settings: l.settings[host], ...(l.sessionSettings?.[host] === undefined ? {} : { session: l.sessionSettings[host] }) })),
   ];
   const merged = mergeSettings(host, settingsSources, { settledBy: `profile ${profile.name}` });
   findings.push(...merged.findings);
   const settings = merged.settings;
+  if (host === 'codex') findings.push(...dropStrandedServers(profile, settings));
   const model = applyModel(host, settings, choice, settingsSources);
   findings.push(...model.findings);
   Object.assign(launch.env, model.env);
@@ -230,7 +233,7 @@ async function buildHost(
     for (const list of ['allow', 'ask', 'deny'] as const) if (perms[list].length > 0) lists[list] = perms[list];
     if (Object.keys(lists).length > 0 || Object.keys(existing).length > 0) settings.permissions = { ...lists, ...existing };
     permissionSources = perms.provenance;
-    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES['claude-code'].settings), content: renderClaudeSettings(settings) });
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES['claude-code'].settings), content: renderClaudeSettings(settings), mode: 0o600 });
   } else {
     const rules = concatCodexRules(profile, [
       ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, rules: l.permissions.codex })),
@@ -239,8 +242,8 @@ async function buildHost(
     permissionSources = rules.provenance;
     if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text });
     const session = profile.layers.at(-1)?.codexSessionRules;
-    if (session !== undefined) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.sessionRules), content: session });
-    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings) });
+    if (session !== undefined) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.sessionRules), content: session, mode: 0o600 });
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings), mode: 0o600 });
   }
 
   const instructions = composeInstructions(profile, host);
@@ -268,6 +271,29 @@ async function buildHost(
   if (Object.keys(launch.env).length) (hints as { env?: Record<string, string> }).env = launch.env;
   return { changes: [...byPath.values()], findings, launch: hints, permissionSources, sources };
 }
+
+/**
+ * A session can turn off or adjust a hat's MCP server. When the hat later drops the server, what the session
+ * set is left without a command or url, and Codex refuses to start on that.
+ */
+function dropStrandedServers(profile: ResolvedProfile, settings: Record<string, unknown>): Finding[] {
+  const session = profile.layers.at(-1)?.sessionSettings?.codex?.['mcp_servers'];
+  const servers = settings['mcp_servers'];
+  if (!isObject(session) || !isObject(servers)) return [];
+  const findings: Finding[] = [];
+  const kept = { ...servers };
+  for (const name of Object.keys(session)) {
+    const server = kept[name];
+    if (!isObject(server) || server['command'] !== undefined || server['url'] !== undefined) continue;
+    delete kept[name];
+    findings.push({ severity: 'soft', code: 'session-server-unused', message: `A session changed MCP server ${name}, which no hat brings any more, so that change is left out.`, host: 'codex', layer: profile.name, path: name });
+  }
+  if (Object.keys(kept).length > 0) settings['mcp_servers'] = kept;
+  else delete settings['mcp_servers'];
+  return findings;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** A contributor's file must sit inside this host's root, with a clean relative POSIX path. */
 function checkChangePath(path: string, rootDir: string): string | undefined {

@@ -6,6 +6,8 @@ const SKIP = new Set(['node_modules', '.git', '.DS_Store']);
 
 /** The record src/keep/ keeps in a profile's folder. It describes the profile and isn't an input of a build. */
 export const CHANGES_FILE = 'changes.local.json';
+/** A file another process is about to rename into place. */
+const TEMPORARY = /\.tmp-\d+-[a-z0-9]+$/;
 const NOT_INPUTS = new Set([CHANGES_FILE, '.gitignore']);
 
 export function sha256(data: string | Uint8Array): string {
@@ -34,7 +36,7 @@ export async function listFiles(dir: string): Promise<string[]> {
     const entries = await readdir(current, { withFileTypes: true });
     for (const entry of entries) {
       // Deeper down, out/ is content: a plugin may ship its build there.
-      if (SKIP.has(entry.name) || (current === dir && (entry.name === 'out' || NOT_INPUTS.has(entry.name)))) continue;
+      if (SKIP.has(entry.name) || TEMPORARY.test(entry.name) || (current === dir && (entry.name === 'out' || NOT_INPUTS.has(entry.name)))) continue;
       const full = join(current, entry.name);
       if (entry.isDirectory()) await walk(full);
       else if (entry.isFile()) found.push(relative(dir, full).split(sep).join('/'));

@@ -6,6 +6,7 @@ import type {
   Finding,
   HarnessCatalog,
   HatsRepoConfig,
+  HostId,
   InstructionsInput,
   LoadedLayer,
   ModelBand,
@@ -17,6 +18,7 @@ import { catalogHash } from './catalog.ts';
 import { HatsError } from './errors.ts';
 import { hashDir, hashParts, sha256 } from './hash.ts';
 import { loadRules } from './rules.ts';
+import { isEntryList } from './settings.ts';
 import { COMPILER_VERSION } from './version.ts';
 
 const MODULE_EXTENSIONS = ['ts', 'mts', 'mjs', 'js', 'json'] as const;
@@ -294,10 +296,13 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     claudeSettings = layerMerge(claudeSettings, splitClaudeSettings(parsed, claudePermissions, `${where}: settings.claude-code.json`));
   }
 
+  const session: Partial<Record<HostId, Record<string, unknown>>> = {};
   const claudeLocal = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES['claude-code'].settings)) : undefined;
   if (claudeLocal !== undefined) {
     const at = `${where}: ${LOCAL_FILES['claude-code'].settings}`;
-    claudeSettings = layerMerge(claudeSettings, splitClaudeSettings(parseJsonObject(claudeLocal, at), claudePermissions, at));
+    const own = splitClaudeSettings(parseJsonObject(claudeLocal, at), claudePermissions, at);
+    session['claude-code'] = own;
+    claudeSettings = sessionMerge(claudeSettings, own);
   }
 
   let codexSettings: Record<string, unknown> = {};
@@ -311,7 +316,10 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
   if (codexFile !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexFile, `${where}: settings.codex.toml`));
 
   const codexLocal = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES.codex.settings)) : undefined;
-  if (codexLocal !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexLocal, `${where}: ${LOCAL_FILES.codex.settings}`));
+  if (codexLocal !== undefined) {
+    session.codex = parseTomlText(codexLocal, `${where}: ${LOCAL_FILES.codex.settings}`);
+    codexSettings = sessionMerge(codexSettings, session.codex);
+  }
 
   const inlineRules = permissionsIn?.codex;
   if (inlineRules !== undefined && typeof inlineRules !== 'string') {
@@ -330,6 +338,7 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     permissions: { 'claude-code': claudePermissions, codex: codexRules },
     systemPrompt,
   };
+  if (Object.keys(session).length > 0) layer.sessionSettings = session;
   const sessionRules = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES.codex.rules)) : undefined;
   if (sessionRules !== undefined) layer.codexSessionRules = sessionRules;
   const rules = await loadRules(dir, where);
@@ -352,6 +361,19 @@ function layerMerge(base: Record<string, unknown>, overlay: Record<string, unkno
     const prior = out[key];
     if (isRecord(prior) && isRecord(value)) out[key] = layerMerge(prior, value);
     else if (Array.isArray(prior) && Array.isArray(value)) out[key] = [...prior, ...value];
+    else out[key] = value;
+  }
+  return out;
+}
+
+/** layerMerge for what a session set: a list that is one value replaces the layer's (isEntryList). */
+function sessionMerge(base: Record<string, unknown>, overlay: Readonly<Record<string, unknown>>, prefix: string[] = []): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    const prior = out[key];
+    const path = [...prefix, key];
+    if (isRecord(prior) && isRecord(value)) out[key] = sessionMerge(prior, value, path);
+    else if (Array.isArray(prior) && Array.isArray(value) && isEntryList(path)) out[key] = [...prior, ...value];
     else out[key] = value;
   }
   return out;
@@ -412,6 +434,8 @@ export interface ResolveOptions {
   repoDir: string;
   profile: string;
   catalog: HarnessCatalog;
+  /** Read the profile's files from this copy of its folder, to try a change. Its definition module still loads from the repo. */
+  profileFrom?: string;
 }
 
 export interface ResolveOutcome {
@@ -441,7 +465,7 @@ export async function resolveProfile(options: ResolveOptions): Promise<ResolveOu
     throw new HatsError('invalid-definition', `profile ${options.profile}: keepCodingInstructions must be true or false`, profileDir);
   }
   if (!declaredBand) throw new HatsError('invalid-definition', `profile ${options.profile}: modelBand is required`, profileDir);
-  const top = await loadLayer('profile', profileDir, profileValue);
+  const top = await loadLayer('profile', options.profileFrom ?? profileDir, profileValue);
 
   const repoConfig = await loadRepoConfig(repoDir);
 

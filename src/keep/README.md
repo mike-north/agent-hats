@@ -21,9 +21,17 @@ launcher's freshness check and before every build. What differs goes into the pr
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
 | Codex's `rules/default.rules` | `rules.codex.local.rules`, put back under its own name |
 
-Settings are compared key by key and lists entry by entry. Every new file is tried on a copy of the
-profile first. One that would stop the build stays in the root, where the host deals with it as it
-would for a user.
+Settings are compared key by key. Permissions, hooks, sandbox lists and Codex's `skills.config` are
+compared entry by entry, and add to what the hats bring. Any other list, such as a server's arguments,
+is one value: a session's replaces the hats'. An MCP server or plugin is kept as a whole or not at all.
+
+The profile is compiled with the changes on a copy before they land, using marketplaces as last
+fetched. A new file that would stop the build stays in the root, where the host deals with it as it
+would for a user. A setting that would is left out, and the others are kept.
+
+Comparing and building hold one lock per profile of a hats repo, so sessions that end together don't
+undo each other. A session that is still open doesn't take part in it: what it saves during a build is
+taken in the same build or the next, or copied to `out/<profile>/replaced/`.
 
 Undoing a change, such as uninstalling the plugin, takes it out of the profile again. A skill,
 subagent or command leaves the profile's folder only if a session put it there, and then moves to
@@ -44,6 +52,8 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
   setting. Hats only add. Turning something off is a setting of its own, so that is kept.
 - **Editing a hat's instructions, rules file or hook in place.** A profile's version would load beside it.
 - **Model and effort**, which the model band decides, and the setting the profile's system prompt uses.
+- **`cleanupPeriodDays`**, which the launcher sets so that no session deletes shared history. Nothing is said.
+- **A setting that would stop the profile from building.**
 - **Editing a file the build converted**, such as a skill with `${HAT_ROOT}` or a Codex subagent: the
   hat holds another form of it.
 
@@ -56,7 +66,8 @@ Builds never touch these, so they last, but only in that output folder:
 - A plugin's downloaded files. In a new output folder, or on another account, the profile's settings name
   the plugin but the host has to download it again. With Claude Code 2.1.358, a `-p` session didn't, and
   `claude plugin install` asked for the marketplace to be added first.
-- Skills that are links, Claude output styles, subagents written as Codex `.toml` files, and anything
+- New files in a hat's own skill, such as caches or output, unless a file of the skill was edited too.
+- New skills that are links or contain one, Claude output styles, subagents written as Codex `.toml` files, and anything
   else not in the table.
 
 An "always allow" that Claude saves for a project goes to the project's own `.claude/settings.local.json`,

@@ -1,9 +1,10 @@
 /** What changed between two versions of a settings file, and putting that on top of another one. */
 import { canonicalJson } from '../core/hash.ts';
+import { isEntryList } from '../core/settings.ts';
 
 export type Obj = Record<string, unknown>;
 
-/** One change. Lists are compared as sets of entries, so each entry is a change of its own. */
+/** One change. In a list whose entries stand on their own (isEntryList), each entry is a change. Any other list is one value. */
 export type SettingChange = { path: string[] } & (
   | { type: 'set'; value: unknown; had: boolean }
   | { type: 'unset' }
@@ -26,7 +27,7 @@ export function diffSettings(before: Obj, after: Obj, prefix: string[] = []): Se
       else changes.push(...diffSettings(was ?? {}, is, path));
     } else if (is === undefined && isObj(was)) {
       changes.push(...(Object.keys(was).length === 0 ? [{ path, type: 'unset' as const }] : diffSettings(was, {}, path)));
-    } else if ((Array.isArray(is) || is === undefined) && (Array.isArray(was) || was === undefined)) {
+    } else if (isEntryList(path) && (Array.isArray(is) || is === undefined) && (Array.isArray(was) || was === undefined)) {
       const added = minus(is ?? [], was ?? []);
       const dropped = minus(was ?? [], is ?? []);
       if (is !== undefined && is.length === 0 && was === undefined) changes.push({ path, type: 'set', value: [], had: false });
@@ -53,6 +54,13 @@ export function valueAt(settings: Obj, path: readonly string[]): unknown {
   let at: unknown = settings;
   for (const key of path) at = isObj(at) && Object.hasOwn(at, key) ? at[key] : undefined;
   return at;
+}
+
+/** Whether `target` has what a change takes away. True for a change that takes nothing away. */
+export function canApply(target: Obj, change: SettingChange): boolean {
+  if (change.type === 'set' || change.type === 'add') return true;
+  const now = valueAt(target, change.path);
+  return change.type === 'unset' ? now !== undefined : Array.isArray(now) && now.some((entry) => canonicalJson(entry) === canonicalJson(change.entry));
 }
 
 /**

@@ -12,26 +12,30 @@ import { basename, dirname, join } from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { HAT_ROOT_REF, segment } from '../content/paths.ts';
 import { readLayerItems } from '../content/items.ts';
-import { AS_BUILT, type AsBuilt, comparedText, readAsBuilt } from '../core/as-built.ts';
+import { AS_BUILT, type AsBuilt, comparedPaths, comparedText, readAsBuilt } from '../core/as-built.ts';
+import { DEFAULT_CATALOG } from '../core/catalog.ts';
+import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
 import { findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
-import type { BuildJson, HostId } from '../types.ts';
-import { HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
+import type { BuildJson, HarnessCatalog, HostId } from '../types.ts';
+import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../sync/fsutil.ts';
 import { HAT_MCP_RECORD } from '../sync/hat-mcp.ts';
 import { CHANGES_FILE, type ChangeKind, type NewEntry, readChanges, recordChanges } from './record.ts';
-import { applyChange, diffSettings, isObj, type Obj, type SettingChange, valueAt } from './settings-diff.ts';
+import { applyChange, canApply, diffSettings, isObj, type Obj, type SettingChange, valueAt } from './settings-diff.ts';
 
 export interface KeepOptions {
-  /** The hats repo in use now. Changes go to the one the root was built from while that still exists. */
+  /** The hats repo: changes go to profiles/<profile>/ there. */
   repoDir: string;
   profile: string;
   /** out/<profile>/, or an account's. */
   profileOutDir: string;
   now?: Date;
+  /** For checking that the profile still builds. Default: the built-in one. */
+  catalog?: HarnessCatalog;
 }
 
 interface FileWrite {
@@ -50,6 +54,8 @@ interface Group {
   isNew: boolean;
   /** Keep a copy of the root's files when part of it isn't kept. Default: when none of it is. */
   copyAside?: boolean;
+  /** For the settings file: the same group with the named changes left out, so one bad setting doesn't cost the rest. */
+  parts?: { keys: string[]; without: (reasons: ReadonlyMap<string, string>) => Group };
 }
 
 interface Ctx {
@@ -61,42 +67,28 @@ interface Ctx {
   layers: BuildJson['inputs']['layers'];
   /** Skills and the like that an earlier session added here. */
   added: ReadonlySet<string>;
+  /** Each root file as it was compared. Read once: a session that is still open may write it again meanwhile. */
+  seen: Map<string, Uint8Array | undefined>;
 }
 
-const IGNORED = new Set(['node_modules', '.git', '.DS_Store']);
+const IGNORED = new Set(['node_modules', '.git', '.DS_Store', '__pycache__', '.venv', '.pytest_cache', '.mypy_cache', '.ruff_cache']);
+const isIgnored = (name: string): boolean => IGNORED.has(name) || /\.pyc$|\.tmp-\d+-[a-z0-9]+$/.test(name);
 const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
 const errorLine = (error: unknown): string => (error as Error).message.split('\n')[0] ?? '';
-
-/**
- * Copies settings and instructions aside before a build writes them again when keepChanges() couldn't
- * compare them: the root is from a version that kept nothing, its last build was cut short, or the file is broken.
- */
-export async function saveUncomparable(profileOutDir: string): Promise<string[]> {
-  if ((await readBuildJson(profileOutDir).catch(() => undefined)) === undefined) return [];
-  const asBuilt = await readAsBuilt(profileOutDir);
-  const differs: string[] = [];
-  for (const path of HOST_IDS.flatMap((host) => Object.values(comparedText(host)))) {
-    const now = await readFile(join(profileOutDir, path), 'utf8').catch(() => undefined);
-    if (now !== undefined && now !== asBuilt?.text[path]) differs.push(path);
-  }
-  const copies = await copyAside({ out: profileOutDir }, differs);
-  return copies.length === 0 ? [] : [`couldn't tell what was changed in some files of this build, so they were copied before building again: ${copies.join(', ')}`];
-}
 
 /** True when this profile was built by a version that keeps changes, and the build finished. */
 export async function canCompare(profileOutDir: string): Promise<boolean> {
   return (await readAsBuilt(profileOutDir)) !== undefined;
 }
 
-/** Returns lines to show. Throws only when files can't be read or the comparison can't be saved; then no build should replace the root. */
+/** For a caller that holds the profile's lock (core/lock.ts). Returns lines to show. Throws only when files can't be read or the comparison can't be saved; then no build should replace the root. */
 export async function keepChanges(options: KeepOptions): Promise<string[]> {
   const out = options.profileOutDir;
   const asBuilt = await readAsBuilt(out);
   const build = await readBuildJson(out).catch(() => undefined);
   if (asBuilt === undefined || build === undefined) return [];
-  const own = join(asBuilt.repoDir, 'profiles', options.profile);
-  const repoDir = (await stat(own).catch(() => undefined))?.isDirectory() ? asBuilt.repoDir : options.repoDir;
+  const { repoDir } = options;
   const profileDir = join(repoDir, 'profiles', options.profile);
   const ctx: Ctx = {
     out,
@@ -105,12 +97,14 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
     asBuilt,
     layers: build.inputs.layers,
     added: new Set((await readChanges(profileDir)).filter((e) => e.kept && e.action === 'added').map((e) => `${e.kind}:${e.in}`)),
+    seen: new Map(),
   };
 
   const groups: Group[] = [];
   for (const host of HOST_IDS) {
     if (build.hosts[host].status !== 'built') continue;
-    if (!(await lstat(join(out, HOST_ROOT_DIR[host])).catch(() => undefined))?.isDirectory()) continue;
+    // Every build writes settings, so without them the root was wiped, which isn't a wish to remove everything.
+    if ((await rootBytes(ctx, comparedText(host).settings)) === undefined) continue;
     groups.push(...(await changedFiles(ctx, host)));
     const instructions = await changedInstructions(ctx, host);
     if (instructions) groups.push(instructions);
@@ -120,20 +114,27 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
   const servers = await ownMcpServers(ctx);
   if (groups.length === 0 && servers.entries.length === 0) return [];
 
-  const { kept, refused } = await settle(ctx, groups);
+  const { kept, refused } = await settle(ctx, groups, { profile: options.profile, catalog: options.catalog ?? DEFAULT_CATALOG });
   const lines: string[] = [];
   const entries: NewEntry[] = [];
   const done: string[] = [];
+  const copies = new Map<string, string[]>();
   const notKept = async (group: Group, reason: string | undefined): Promise<void> => {
     const aside = group.copyAside === false ? [] : await copyAside(ctx, group.covers);
-    for (const e of group.entries) entries.push({ host: e.host, kind: e.kind, name: e.name, ...(e.entry === undefined ? {} : { entry: e.entry }), action: e.action, kept: false, reason: e.reason ?? reason ?? '' });
-    if (aside.length > 0) lines.push(`your edited version is in ${aside.join(', ')}`);
+    for (const e of group.entries) {
+      const why = e.reason ?? reason ?? '';
+      entries.push({ host: e.host, kind: e.kind, name: e.name, ...(e.entry === undefined ? {} : { entry: e.entry }), action: e.action, kept: false, reason: why });
+      copies.set(why, [...new Set([...(copies.get(why) ?? []), ...aside])]);
+    }
     done.push(...group.covers);
   };
   for (const group of kept) {
     try {
-      if (group.copyAside) await copyAside(ctx, group.covers);
       await land(ctx, group);
+      if (group.copyAside) {
+        const aside = await copyAside(ctx, group.covers);
+        for (const e of group.entries) if (e.reason !== undefined) copies.set(e.reason, aside);
+      }
       entries.push(...group.entries);
       done.push(...group.covers);
     } catch (error) {
@@ -145,7 +146,7 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
   for (const { group, reason } of refused) if (!group.isNew) await notKept(group, reason);
   entries.push(...servers.entries);
 
-  for (const path of done) await remember(ctx, path);
+  for (const path of done) remember(ctx, path, await rootBytes(ctx, path));
   if (servers.now) asBuilt.mcpServers = servers.now;
   await atomicWriteFollowingLinks(join(out, AS_BUILT), `${JSON.stringify(asBuilt, null, 2)}\n`);
   if (entries.length > 0) {
@@ -157,7 +158,7 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
   const landed = entries.filter((e) => e.kept && e.in !== 'host');
   if (landed.length > 0) lines.unshift(`kept in profile "${options.profile}": ${describe(landed)} (in ${profileDir})`);
   for (const reason of new Set(entries.filter((e) => !e.kept).map((e) => e.reason))) {
-    lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason}`);
+    lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason}${copies.get(reason ?? '')?.length ? `. Your version is in ${copies.get(reason ?? '')!.join(', ')}` : ''}`);
   }
   return lines;
 }
@@ -218,71 +219,77 @@ function settingEntry(host: HostId, change: SettingChange, before: Obj): NewEntr
 async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefined> {
   const path = comparedText(host).settings;
   const was = ctx.asBuilt.text[path];
-  const is = await readTextIfExists(join(ctx.out, path));
-  if (was === undefined || is === undefined || was === is) return undefined;
-  const group: Group = { entries: [], writes: new Map(), covers: [path], isNew: false, copyAside: false };
+  const now = await rootBytes(ctx, path);
+  if (was === undefined || now === undefined || was === text(now)) return undefined;
   const before = parseSettings(host, was);
   let after: Obj;
   try {
-    after = parseSettings(host, is);
+    after = parseSettings(host, text(now));
   } catch {
     return undefined; // Broken, maybe half written. The launcher says so, and a build copies it aside first.
   }
   const local = LOCAL_FILES[host].settings;
-  const kept = await readTextIfExists(join(ctx.profileDir, local));
-  let target: Obj;
+  const own = (await readTextIfExists(join(ctx.profileDir, local))) ?? '';
   try {
-    target = parseSettings(host, kept ?? '');
+    parseSettings(host, own);
   } catch {
-    Object.assign(group, { copyAside: true });
-    group.entries.push({ host, kind: 'setting', name: path, action: 'changed', kept: false, reason: `${join(ctx.profileDir, local)} can't be read` });
-    return group;
+    return refusal(host, 'setting', path, [path], `${join(ctx.profileDir, local)} can't be read`);
   }
 
-  const changes = diffSettings(before, after);
-  const entries = new Map<string, NewEntry>();
-  const add = (entry: NewEntry): void => {
-    const key = canonicalJson([entry.kind, entry.name, entry.entry ?? null]);
-    const prior = entries.get(key);
-    // Part of it not kept is worth saying over the part that is.
-    if (prior === undefined || (prior.kept && !entry.kept)) entries.set(key, entry);
-  };
-  let wrote = false;
-  for (const change of changes) {
-    const entry = settingEntry(host, change, before);
+  const items = new Map<string, { entry: NewEntry; changes: SettingChange[] }>();
+  for (const change of diffSettings(before, after)) {
     const owner = settingOwner(host, change.path, before);
     if (owner && 'silent' in owner) continue;
-    if (owner) {
-      add({ ...entry, kept: false, reason: owner.reason });
-      continue;
-    }
-    // An edited object in a list, such as a hook, shows as one dropped and one added. Unless the old one
-    // is ours to drop, adding the new one would run both.
-    if (change.type === 'add' && isObj(change.entry)) {
-      const mine = valueAt(target, change.path);
-      const have = Array.isArray(mine) ? mine.map(canonicalJson) : [];
-      const replacesTheirs = changes.some((c) => c.type === 'drop' && c.path.join('\0') === change.path.join('\0') && !have.includes(canonicalJson(c.entry)));
-      if (replacesTheirs) {
-        add({ ...entry, kept: false, reason: `it edits an entry one of the hats brings, and a profile can only add to those` });
-        group.copyAside = true;
-        continue;
+    const entry = settingEntry(host, change, before);
+    const key = canonicalJson([entry.kind, entry.name, entry.entry ?? null, owner?.reason ?? null]);
+    const item = items.get(key) ?? { entry: owner ? { ...entry, kept: false, reason: owner.reason } : entry, changes: [] };
+    item.changes.push(change);
+    items.set(key, item);
+  }
+
+  const without = (reasons: ReadonlyMap<string, string>): Group => {
+    const group: Group = { entries: [], writes: new Map(), covers: [path], isNew: false, copyAside: reasons.size > 0 };
+    const target = parseSettings(host, own);
+    const refuse = (entry: NewEntry, reason: string, copy = false): void => {
+      group.entries.push({ ...entry, kept: false, reason });
+      group.copyAside ||= copy;
+    };
+    let wrote = false;
+    for (const [key, { entry, changes }] of items) {
+      const reason = reasons.get(key) ?? entry.reason;
+      const gone = entry.entry === undefined && valueAt(after, changes[0]!.path.slice(0, isTable(entry) ? 2 : undefined)) === undefined;
+      const named: NewEntry = gone ? { ...entry, action: 'removed' } : entry;
+      if (reason !== undefined) refuse(named, reason);
+      else if (!changes.every((change) => canApply(target, change))) {
+        // All of a server or none of it: half of one can keep the host from starting.
+        if (gone || named.action === 'removed') refuse({ ...named, action: 'removed' }, REMOVED_INHERITED);
+        else refuse(named, "part of it comes from one of the hats, and a session can't take that away", true);
+      } else if (changes.some((change) => editsTheirs(change, items, target))) refuse(named, 'it edits an entry one of the hats brings, and a profile can only add to those', true);
+      else {
+        for (const change of changes) applyChange(target, change);
+        wrote = true;
+        group.entries.push({ ...named, in: local });
       }
     }
-    const takesAway = change.type === 'unset' || change.type === 'drop';
-    const applied = applyChange(target, change);
-    wrote ||= applied;
-    if (applied) {
-      const gone = takesAway && valueAt(after, change.path.slice(0, 2)) === undefined;
-      add({ ...entry, ...(gone ? { action: 'removed' as const } : {}), in: local });
-    } else if (takesAway) add({ ...entry, action: 'removed', kept: false, reason: REMOVED_INHERITED });
-  }
-  group.entries.push(...entries.values());
-  if (wrote) {
-    const empty = Object.keys(target).length === 0;
-    const rendered = host === 'claude-code' ? `${JSON.stringify(target, null, 2)}\n` : `${LOCAL_TOML_HEADER}${stringifyToml(target)}\n`;
-    group.writes.set(local, empty ? null : { content: bytes(rendered), mode: 0o600 });
-  }
-  return group;
+    if (wrote) {
+      const empty = Object.keys(target).length === 0;
+      const rendered = host === 'claude-code' ? `${JSON.stringify(target, null, 2)}\n` : `${LOCAL_TOML_HEADER}${stringifyToml(target)}\n`;
+      group.writes.set(local, empty ? null : { content: bytes(rendered), mode: 0o600 });
+    }
+    return group;
+  };
+  return { ...without(new Map()), parts: { keys: [...items.keys()], without } };
+}
+
+const isTable = (entry: NewEntry): boolean => ['plugin', 'marketplace', 'mcp-server'].includes(entry.kind);
+
+/**
+ * An edited object in a list, such as a hook, shows as one dropped and one added. Unless the old one is the
+ * session's own, adding the new one would run both.
+ */
+function editsTheirs(change: SettingChange, items: ReadonlyMap<string, { changes: SettingChange[] }>, own: Obj): boolean {
+  if (change.type !== 'add' || !isObj(change.entry)) return false;
+  return [...items.values()].some((item) => item.changes.some((c) => c.type === 'drop' && c.path.join('\0') === change.path.join('\0') && !canApply(own, c)));
 }
 
 const LOCAL_TOML_HEADER = '# Settings Codex sessions on this profile changed. agent-hats rewrites this file.\n';
@@ -295,9 +302,9 @@ const REMOVED_INHERITED = 'it comes from one of the hats or from the profile as 
 async function changedInstructions(ctx: Ctx, host: HostId): Promise<Group | undefined> {
   const path = comparedText(host).instructions;
   const was = ctx.asBuilt.text[path] ?? '';
-  const info = await lstat(join(ctx.out, path)).catch(() => undefined);
-  if (info !== undefined && !info.isFile()) return undefined;
-  const is = info === undefined ? undefined : await readFile(join(ctx.out, path), 'utf8');
+  if (await isLink(ctx, path)) return undefined;
+  const now = await rootBytes(ctx, path);
+  const is = now === undefined ? undefined : text(now);
   if (is === was || (is === undefined && was === '')) return undefined;
   const file = `instructions.${host}.md`;
   const entry: NewEntry = { host, kind: 'instructions', name: basename(path), action: 'changed', kept: true, in: file };
@@ -345,35 +352,54 @@ interface RootFile {
   mode?: number;
 }
 
-/** Regular files under a folder of the root. Undefined when it holds a link: then it is left as it is. */
-async function readFolder(ctx: Ctx, rel: string): Promise<RootFile[] | undefined> {
+/** Regular files under a folder of the root, and the links in it, which are left as they are. */
+async function readFolder(ctx: Ctx, rel: string): Promise<{ files: RootFile[]; links: string[] }> {
   const files: RootFile[] = [];
-  const info = await lstat(join(ctx.out, rel)).catch(() => undefined);
-  if (info === undefined) return [];
-  if (!info.isDirectory()) return undefined;
-  for (const entry of await readdir(join(ctx.out, rel), { withFileTypes: true })) {
-    if (IGNORED.has(entry.name)) continue;
+  const links: string[] = [];
+  for (const entry of await readdir(join(ctx.out, rel), { withFileTypes: true }).catch(() => [])) {
+    if (isIgnored(entry.name)) continue;
     const path = `${rel}/${entry.name}`;
     if (entry.isDirectory()) {
       const inner = await readFolder(ctx, path);
-      if (inner === undefined) return undefined;
-      files.push(...inner);
-    } else if (entry.isFile()) files.push(await readRootFile(ctx, path));
-    else return undefined;
+      files.push(...inner.files);
+      links.push(...inner.links);
+    } else if (entry.isFile()) {
+      const file = await readRootFile(ctx, path);
+      if (file) files.push(file);
+    } else links.push(path);
   }
-  return files;
+  return { files, links };
 }
 
-async function readRootFile(ctx: Ctx, path: string): Promise<RootFile> {
-  const full = join(ctx.out, path);
-  const mode = (await stat(full)).mode;
-  return { path, content: new Uint8Array(await readFile(full)), ...((mode & 0o111) !== 0 ? { mode: mode & 0o777 } : {}) };
+/** Undefined when it is gone by now. */
+async function readRootFile(ctx: Ctx, path: string): Promise<RootFile | undefined> {
+  const content = await rootBytes(ctx, path);
+  const info = await stat(join(ctx.out, path)).catch(() => undefined);
+  if (content === undefined || info === undefined) return undefined;
+  return { path, content, ...((info.mode & 0o111) !== 0 ? { mode: info.mode & 0o777 } : {}) };
 }
+
+/** A regular file of the root, as first read in this comparison. Undefined when there is none. */
+async function rootBytes(ctx: Ctx, path: string): Promise<Uint8Array | undefined> {
+  if (ctx.seen.has(path)) return ctx.seen.get(path);
+  const full = join(ctx.out, path);
+  let content: Uint8Array | undefined;
+  if ((await lstat(full).catch(() => undefined))?.isFile()) {
+    content = await readFile(full).then((b) => new Uint8Array(b), (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+  }
+  ctx.seen.set(path, content);
+  return content;
+}
+
+const isLink = async (ctx: Ctx, path: string): Promise<boolean> => (await lstat(join(ctx.out, path)).catch(() => undefined))?.isSymbolicLink() === true;
 
 async function changedFiles(ctx: Ctx, host: HostId): Promise<Group[]> {
   const root = HOST_ROOT_DIR[host];
   const groups: Group[] = [];
-  const handled = new Set<string>(Object.values(comparedText(host)));
+  const handled = new Set<string>(comparedPaths(host));
   const known = Object.keys(ctx.asBuilt.files).filter((path) => path.startsWith(`${root}/`));
 
   // Skills, a folder at a time.
@@ -384,9 +410,10 @@ async function changedFiles(ctx: Ctx, host: HostId): Promise<Group[]> {
   for (const name of names) {
     const before = known.filter((p) => p.startsWith(`${skills}/${name}/`));
     for (const path of before) handled.add(path);
-    const files = await readFolder(ctx, `${skills}/${name}`);
-    if (files === undefined) continue;
-    const group = await changedSkill(ctx, host, name, before, files);
+    if (await isLink(ctx, `${skills}/${name}`)) continue;
+    const { files, links } = await readFolder(ctx, `${skills}/${name}`);
+    if (links.length > 0 && before.length === 0) continue; // A copy would be another skill than the one that works here.
+    const group = await changedSkill(ctx, host, name, before.filter((p) => !links.some((link) => p === link || p.startsWith(`${link}/`))), files);
     if (group) groups.push(group);
   }
 
@@ -394,7 +421,7 @@ async function changedFiles(ctx: Ctx, host: HostId): Promise<Group[]> {
   const single: { kind: ChangeKind; dir: string }[] =
     host === 'claude-code' ? [{ kind: 'subagent', dir: 'agents' }, { kind: 'command', dir: 'commands' }, { kind: 'rule', dir: 'rules' }] : [];
   for (const { kind, dir } of single) {
-    const found = new Map(((await readMarkdown(ctx, `${root}/${dir}`)) ?? []).map((f) => [f.path, f]));
+    const found = new Map((await readMarkdown(ctx, `${root}/${dir}`)).map((f) => [f.path, f]));
     const before = known.filter((p) => p.startsWith(`${root}/${dir}/`) && p.endsWith('.md'));
     for (const path of new Set([...before, ...found.keys()])) {
       handled.add(path);
@@ -403,34 +430,51 @@ async function changedFiles(ctx: Ctx, host: HostId): Promise<Group[]> {
     }
   }
   if (host === 'codex') {
-    const path = `${root}/rules/default.rules`;
-    handled.add(path);
-    const info = await lstat(join(ctx.out, path)).catch(() => undefined);
-    const now = info?.isFile() ? await readRootFile(ctx, path) : undefined;
-    const was = ctx.asBuilt.files[path];
-    if (now ? sha256(now.content) !== was : was !== undefined && info === undefined) {
-      const file = LOCAL_FILES.codex.rules;
-      const entry: NewEntry = { host, kind: 'permission', name: 'rules/default.rules', action: now ? (was === undefined ? 'added' : 'changed') : 'removed', kept: true, in: file };
-      groups.push({ entries: [entry], writes: new Map([[file, now ? { content: now.content, mode: 0o600 } : null]]), covers: [path], isNew: was === undefined });
-    }
+    const approvals = await changedApprovals(ctx);
+    if (approvals) groups.push(approvals);
   }
 
   // Anything else a build wrote has no place of its own in a profile's folder.
   for (const path of known) {
     if (handled.has(path)) continue;
-    const info = await lstat(join(ctx.out, path)).catch(() => undefined);
-    if (!info?.isFile() || sha256(await readFile(join(ctx.out, path))) === ctx.asBuilt.files[path]) continue;
+    const now = await rootBytes(ctx, path);
+    if (now === undefined || sha256(now) === ctx.asBuilt.files[path]) continue;
     groups.push(refusal(host, 'other', path.slice(root.length + 1), [path], 'it is generated from the hats, so edit it there'));
   }
   return groups;
+}
+
+/** What Codex saves when someone allows a command from now on: a line for each. */
+async function changedApprovals(ctx: Ctx): Promise<Group | undefined> {
+  const path = `${HOST_ROOT_DIR.codex}/${HOST_FILES.codex.sessionRules}`;
+  if (await isLink(ctx, path)) return undefined;
+  const was = ctx.asBuilt.text[path];
+  const bytesNow = await rootBytes(ctx, path);
+  const now = bytesNow === undefined ? undefined : text(bytesNow);
+  if (now === was) return undefined;
+  const file = LOCAL_FILES.codex.rules;
+  const own = await readTextIfExists(join(ctx.profileDir, file));
+  let next = now ?? '';
+  if (own !== undefined && own !== was) {
+    // Another output folder of this profile added to it since: take over only what changed here.
+    const lines = (value: string): string[] => value.split('\n').filter((line) => line.trim() !== '');
+    const [before, after, theirs] = [lines(was ?? ''), lines(now ?? ''), lines(own)];
+    const merged = [...theirs.filter((line) => after.includes(line) || !before.includes(line)), ...after.filter((line) => !before.includes(line) && !theirs.includes(line))];
+    next = merged.length > 0 ? `${merged.join('\n')}\n` : '';
+  }
+  const entry: NewEntry = { host: 'codex', kind: 'permission', name: HOST_FILES.codex.sessionRules, action: now === undefined ? 'removed' : was === undefined ? 'added' : 'changed', kept: true, in: file };
+  return { entries: [entry], writes: new Map([[file, next === '' ? null : { content: bytes(next), mode: 0o600 }]]), covers: [path], isNew: was === undefined };
 }
 
 async function readMarkdown(ctx: Ctx, rel: string): Promise<RootFile[]> {
   const files: RootFile[] = [];
   for (const entry of await readdir(join(ctx.out, rel), { withFileTypes: true }).catch(() => [])) {
     const path = `${rel}/${entry.name}`;
-    if (entry.isDirectory() && !IGNORED.has(entry.name)) files.push(...(await readMarkdown(ctx, path)));
-    else if (entry.isFile() && entry.name.endsWith('.md')) files.push(await readRootFile(ctx, path));
+    if (entry.isDirectory() && !isIgnored(entry.name)) files.push(...(await readMarkdown(ctx, path)));
+    else if (entry.isFile() && entry.name.endsWith('.md')) {
+      const file = await readRootFile(ctx, path);
+      if (file) files.push(file);
+    }
   }
   return files;
 }
@@ -439,7 +483,7 @@ function refusal(host: HostId, kind: ChangeKind, name: string, covers: string[],
   return { entries: [{ host, kind, name, action, kept: false, reason }], writes: new Map(), covers, isNew: false };
 }
 
-const CONVERTED = "the hats hold it in another form than this build does, so the edit can't be carried back; edit it there";
+const CONVERTED = "the file it was made from has another form, or changed since the build, so the edit can't be carried over";
 
 /** A layer's folder, the nearest to the session first. */
 function layerDirs(ctx: Ctx): { dir: string; hat?: string }[] {
@@ -480,7 +524,7 @@ async function findSkill(ctx: Ctx, host: HostId, name: string): Promise<{ folder
 async function sourceFiles(folder: string, rel = ''): Promise<Map<string, FileWrite>> {
   const files = new Map<string, FileWrite>();
   for (const entry of await readdir(join(folder, rel), { withFileTypes: true })) {
-    if (IGNORED.has(entry.name)) continue;
+    if (isIgnored(entry.name)) continue;
     const path = rel ? `${rel}/${entry.name}` : entry.name;
     const info = await stat(join(folder, path));
     if (info.isDirectory()) for (const [p, file] of await sourceFiles(folder, path)) files.set(p, file);
@@ -504,13 +548,15 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
   }
 
   const source = await findSkill(ctx, host, name);
-  const removed = !now.has(`${base}SKILL.md`);
+  const removed = gone.includes(`${base}SKILL.md`);
   if (removed) {
     if (source === undefined || source.hat !== undefined || !ctx.added.has(`skill:${source.rel}`)) return refusal(host, 'skill', name, covers, REMOVED_INHERITED, 'removed');
     const writes = new Map<string, null>([...(await sourceFiles(source.folder)).keys()].map((p) => [`${source.rel}/${p}`, null]));
     return { entries: [{ host, kind: 'skill', name, action: 'removed', kept: true, in: source.rel }], writes, covers, isNew: false };
   }
   if (source === undefined) return refusal(host, 'skill', name, covers, CONVERTED);
+  // Files a hat's skill writes in its own folder aren't an edit of it. They stay in the root.
+  if (source.hat !== undefined && gone.length === 0 && changed.every((f) => ctx.asBuilt.files[f.path] === undefined)) return undefined;
   const theirs = await sourceFiles(source.folder);
   const writes = new Map<string, FileWrite | null>();
   const to = source.hat === undefined ? source.rel : `skills/${basename(source.folder)}`;
@@ -539,7 +585,7 @@ const usesHatRoot = (content: Uint8Array): boolean => text(content).search(HAT_R
 /** A subagent, command or rules file. */
 async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: string, file: RootFile | undefined): Promise<Group | undefined> {
   const was = ctx.asBuilt.files[path];
-  if (file === undefined && (await lstat(join(ctx.out, path)).catch(() => undefined)) !== undefined) return undefined; // A link now.
+  if (file === undefined && (await isLink(ctx, path))) return undefined;
   if (file ? sha256(file.content) === was : was === undefined) return undefined;
   let rel = path.slice(HOST_ROOT_DIR[host].length + 1);
   // Compiled rules are in one folder per layer, numbered by wearing order.
@@ -628,7 +674,7 @@ async function ownMcpServers(ctx: Ctx): Promise<{ entries: NewEntry[]; now?: Rec
  * Decides which groups the profile can take. Each is tried on a copy of its folder, because a file the
  * host merely ignores, such as a subagent without a description, can stop a whole build here.
  */
-async function settle(ctx: Ctx, groups: readonly Group[]): Promise<{ kept: Group[]; refused: { group: Group; reason: string }[] }> {
+async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: string; catalog: HarnessCatalog }): Promise<{ kept: Group[]; refused: { group: Group; reason: string }[] }> {
   const kept: Group[] = [];
   const refused: { group: Group; reason: string }[] = [];
   const wanted: Group[] = [];
@@ -641,15 +687,22 @@ async function settle(ctx: Ctx, groups: readonly Group[]): Promise<{ kept: Group
   const scratch = await mkdtemp(join(tmpdir(), 'agent-hats-keep-'));
   try {
     const copy = join(scratch, basename(ctx.profileDir));
-    await cp(ctx.profileDir, copy, { recursive: true, filter: (from) => from === ctx.profileDir || !IGNORED.has(basename(from)) });
+    await cp(ctx.profileDir, copy, { recursive: true, filter: (from) => from === ctx.profileDir || !isIgnored(basename(from)) });
     await makeWritable(copy);
     const definition = await findDefinitionFile(ctx.profileDir, 'profile');
     const value = definition === undefined ? undefined : await loadDefinitionModule(definition);
+    // The hats and contributors count too: a setting can be fine by itself and not with what a hat brings.
+    const contributors = await (await import('../contributors.ts')).defaultContributors({ offline: true });
     const problems = async (): Promise<Set<string>> => {
       try {
+        const result = await compile({ repoDir: ctx.repoDir, profile: options.profile, outDir: dirname(ctx.out), catalog: options.catalog, contributors, profileFrom: copy });
+        const whole = [
+          ...result.build.findings.filter((f) => f.severity === 'hard').map((f) => f.message),
+          ...HOST_IDS.flatMap((host) => (result.build.hosts[host].status === 'built' ? [] : [`the profile would no longer build for ${host}`])),
+        ];
         const items = await readLayerItems(await loadLayer('profile', copy, value));
         const long = HOST_IDS.flatMap((host) => [...(items?.hosts[host]?.skills ?? []), ...(items?.hosts[host]?.agents ?? [])]).filter((item) => segment(item.name).length > 200);
-        return new Set([...(items?.findings ?? []).filter((f) => f.severity === 'hard').map((f) => `${f.code} ${f.message}`), ...long.map((item) => `name too long: ${item.name.slice(0, 40)}`)]);
+        return new Set([...whole, ...(items?.findings ?? []).filter((f) => f.severity === 'hard').map((f) => f.message), ...long.map((item) => `name too long: ${item.name.slice(0, 40)}`)]);
       } catch (error) {
         return new Set([errorLine(error)]);
       }
@@ -657,6 +710,7 @@ async function settle(ctx: Ctx, groups: readonly Group[]): Promise<{ kept: Group
     const before = await problems();
     const fresh = async (): Promise<string | undefined> => [...(await problems())].find((p) => !before.has(p));
     const taken = new Set<string>();
+    const possible: Group[] = [];
     for (const group of wanted) {
       const clash = group.isNew ? await firstClash(ctx.profileDir, group) : undefined;
       const repeat = [...group.writes.keys()].find((path) => taken.has(path));
@@ -664,20 +718,44 @@ async function settle(ctx: Ctx, groups: readonly Group[]): Promise<{ kept: Group
         refused.push({ group, reason: `the profile already has another ${clash ?? repeat}` });
         continue;
       }
-      let undo: () => Promise<void>;
+      possible.push(group);
+      for (const path of group.writes.keys()) taken.add(path);
+    }
+    /** Puts a group on the copy, and takes it off again unless the profile builds with it. */
+    const tryOut = async (groupsToTry: readonly Group[]): Promise<string | undefined> => {
+      const undos: (() => Promise<void>)[] = [];
+      let problem: string | undefined;
       try {
-        undo = await stage(copy, group.writes);
+        for (const group of groupsToTry) undos.unshift(await stage(copy, group.writes));
+        problem = await fresh();
       } catch (error) {
-        refused.push({ group: { ...group, copyAside: true }, reason: `it can't be written to the profile's folder (${errorLine(error).replaceAll(copy, ctx.profileDir)})` });
-        continue;
+        problem = errorLine(error);
       }
-      const problem = await fresh();
-      if (problem === undefined) {
-        kept.push(group);
-        for (const path of group.writes.keys()) taken.add(path);
-      } else {
-        refused.push({ group, reason: problem });
-        await undo();
+      if (problem !== undefined) for (const undo of undos) await undo();
+      return problem?.replaceAll(copy, ctx.profileDir);
+    };
+    if ((await tryOut(possible)) === undefined) kept.push(...possible);
+    else {
+      for (const group of possible) {
+        const problem = await tryOut([group]);
+        if (problem === undefined) kept.push(group);
+        else if (group.parts === undefined) refused.push({ group: { ...group, copyAside: true }, reason: problem });
+        else {
+          // One at a time: each setting stays out unless the profile builds with it and the ones before.
+          const out = new Map(group.parts.keys.map((key) => [key, problem]));
+          let best = group.parts.without(out);
+          for (const key of group.parts.keys) {
+            const reason = out.get(key)!;
+            out.delete(key);
+            const next = group.parts.without(out);
+            const wrong = await tryOut([next]);
+            if (wrong === undefined) best = next;
+            else out.set(key, wrong ?? reason);
+          }
+          best = group.parts.without(out);
+          if (best.writes.size > 0) kept.push(best);
+          else refused.push({ group: best, reason: problem });
+        }
       }
     }
   } finally {
@@ -747,32 +825,29 @@ async function land(ctx: Ctx, group: Group): Promise<void> {
 }
 
 /** Copies the root's present files to out/<profile>/replaced/. Returns where, relative to out/<profile>/. */
-async function copyAside(ctx: Pick<Ctx, 'out'>, paths: readonly string[]): Promise<string[]> {
+async function copyAside(ctx: Ctx, paths: readonly string[]): Promise<string[]> {
   const copies: string[] = [];
   for (const path of paths) {
-    if (!(await lstat(join(ctx.out, path)).catch(() => undefined))?.isFile()) continue;
+    const content = await rootBytes(ctx, path);
+    if (content === undefined) continue;
     const to = await freePath(ctx.out, join(REPLACED_DIR, path));
     await mkdir(dirname(join(ctx.out, to)), { recursive: true });
-    await copyFile(join(ctx.out, path), join(ctx.out, to));
+    await writeFile(join(ctx.out, to), content, { mode: 0o600 });
     copies.push(join(ctx.out, to));
   }
   return copies;
 }
 
-/** Takes the root's present state of a file as the one to compare with from now on. */
-async function remember(ctx: Ctx, path: string): Promise<void> {
-  const content = await readFile(join(ctx.out, path)).catch(() => undefined);
-  const compared = HOST_IDS.some((host) => Object.values(comparedText(host)).includes(path));
-  if (content === undefined) {
-    delete ctx.asBuilt.files[path];
-    delete ctx.asBuilt.text[path];
-    return;
-  }
+/** Takes a root file as it was compared for the one to compare with from now on. */
+function remember(ctx: Ctx, path: string, content: Uint8Array | undefined): void {
+  delete ctx.asBuilt.files[path];
+  delete ctx.asBuilt.text[path];
+  if (content === undefined) return;
   ctx.asBuilt.files[path] = sha256(content);
-  if (compared) ctx.asBuilt.text[path] = content.toString('utf8');
+  if (HOST_IDS.some((host) => comparedPaths(host).includes(path))) ctx.asBuilt.text[path] = text(content);
 }
 
-const IGNORE_LINES = ['/*.local.json', '/*.local.toml', '/*.local.rules'];
+const IGNORE_LINES = ['/*.local.json', '/*.local.toml', '/*.local.rules', '.env', '.env.*'];
 
 /** Approvals and server settings can hold secrets, so the files they land in stay out of git. */
 async function ensureIgnored(profileDir: string): Promise<void> {
