@@ -544,6 +544,33 @@ describe('what a session added in Claude reaches Codex too', () => {
     expect(JSON.parse(await inRepo('layers/pm/omit.local.json'))).toEqual({ mcpServers: ['b'] });
   });
 
+  it('and one changed to what Codex cannot have is still taken out of both', async () => {
+    await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"}}}');
+    const launchHere = async () => syncHatMcpServers({ serversFile: join(out, 'pm/.claude', CLAUDE_MCP_FILE), hatFile: join(out, 'pm/.claude/.claude.json'), own: JSON.parse(await inOut('pm/as-built.json')).ownServers });
+    await buildOne();
+    await launchHere();
+    await servers((s) => (s.k = { command: 'k' }));
+    await buildOne();
+    await launchHere();
+    const sse = { type: 'sse', url: 'https://x.test/sse' };
+    await servers((s) => Object.assign(s, { k: sse, b: sse }));
+    expect((await buildOne()).kept).toEqual([expect.stringMatching(/mcp-server b, mcp-server k: Codex can't have it|mcp-server k, mcp-server b: Codex can't have it/)]);
+    for (let i = 0; i < 2; i++) {
+      expect(await launchHere()).toEqual([]);
+      expect(JSON.parse(await inOut('pm/.claude/.claude.json')).mcpServers).toEqual({ k: sse, b: sse });
+      await touchLayer();
+      expect((await buildOne()).kept).toBeUndefined();
+    }
+    await servers((s) => {
+      delete s.k;
+      delete s.b;
+    });
+    await buildOne();
+    await launchHere();
+    expect(JSON.parse(await inOut('pm/.claude/.claude.json')).mcpServers).toEqual({});
+    expect(await config()).not.toHaveProperty('mcp_servers');
+  });
+
   it('but not in place of a server of the same name from another account, or one Codex cannot have', async () => {
     await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"}}}');
     await buildOne();
@@ -649,6 +676,18 @@ describe('what looks removed but only went missing', () => {
     expect((await now()).permissions.deny).toEqual(['WebFetch']);
     expect(await save((s: any) => ({ ...s, cleanupPeriodDays: 36500, permissions: { allow: s.permissions.allow } }), { periodWritten: true })).not.toContain(LOOKS);
     expect((await now()).permissions).not.toHaveProperty('deny');
+  });
+
+  it('but not when everything was edited in one launched session', async () => {
+    const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] }, hooks: { Stop: [hook('a1'), hook('b1')] } }));
+    await buildOne();
+    const settings = join(out, 'pm/.claude/settings.json');
+    await writeFile(settings, JSON.stringify({ cleanupPeriodDays: 36500, permissions: { deny: ['Bash(rm -rf:*)'] }, hooks: { Stop: [hook('a2'), hook('b2')] } }));
+    expect((await buildOne()).kept!.join()).not.toContain('reset');
+    const now = JSON.parse(await readFile(settings, 'utf8'));
+    expect(now.permissions).toEqual({ deny: ['Bash(rm -rf:*)'] });
+    expect(now.hooks.Stop.map((g: any) => g.hooks[0].command)).toEqual(['a2', 'b2']);
   });
 
   it('comes back when Claude takes out a rule it does not accept, and is said once', async () => {

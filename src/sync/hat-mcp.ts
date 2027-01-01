@@ -70,7 +70,10 @@ export async function syncHatMcpServers(options: { serversFile: string; hatFile:
   for (const [name, server] of Object.entries(servers)) {
     const hash = digest(server);
     const old = applied.get(name);
-    if (next.has(name) && options.own?.[name] === `${ONLY_HERE}${digest(next.get(name))}`) continue;
+    if (next.has(name) && options.own?.[name] === `${ONLY_HERE}${digest(next.get(name))}`) {
+      if (old !== undefined) record.set(name, old); // Changed from the hat's, so taking it out takes the hat's out.
+      continue;
+    }
     let displaced: Pick<Applied, 'displaced'> = old !== undefined && 'displaced' in old ? { displaced: old.displaced } : {};
     // The same one is the session's, kept in the hat since.
     const theirs = next.has(name) ? digest(next.get(name)) : undefined;

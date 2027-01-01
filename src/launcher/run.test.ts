@@ -143,6 +143,24 @@ describe('hats run --host claude', () => {
     expect(w.logs.join('\n')).toContain('a settings file is missing from the build');
   });
 
+  it('does not start on a reset file it cannot write again, so its own period never makes that look whole', async () => {
+    const w = await world();
+    const run = (rebuild: 'auto' | 'never') => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', rebuild, spawnHost: async () => 0 });
+    const settings = join(w.out, 'code-reviewer/.claude/settings.json');
+    await run('auto');
+    const built = JSON.parse(await readFile(settings, 'utf8'));
+    for (const left of [{}, { model: built.model }]) {
+      await writeFile(settings, JSON.stringify(left));
+      await expect(run('never')).rejects.toThrow(/was reset/);
+      expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(left);
+      await run('auto');
+      expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
+    }
+    // One the person changed by hand starts.
+    await writeFile(settings, JSON.stringify({ ...built, language: 'fr' }));
+    await run('never');
+  });
+
   it('drops what was kept from a build and then taken out of the hat elsewhere', async () => {
     const w = await world();
     const launch = () => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: async () => 0 });

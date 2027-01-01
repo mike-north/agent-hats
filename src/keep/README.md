@@ -41,7 +41,8 @@ A server there takes the place of one of the same name. These stay with Claude C
 
 A server that stays is still in `.claude.json` and works there. The hat has one server for each name, which all its
 accounts and the hats built on it get. So if an account adds one of a name the hat already has, with other values, that
-one stays with the account, which is said once; changing the one the hat brought changes it for all. A server's values,
+one stays with the account, which is said once; changing the one the hat brought changes it for all. If it is changed to one Codex can't have, Codex keeps the one the hat
+had, which is said too, and removing it removes both. A server's values,
 secrets included, are in `settings.local.json`, in `out/` and in the hosts' own files, each readable only by you. Keep
 `out/` out of git, as the hats repo's `.gitignore` should. Nothing converts what is added in Codex to a form
 both hosts can have, so that stays with Codex. The record says so for each (`only`).
@@ -102,7 +103,8 @@ These don't count as removals:
   puts `agentHatsServers` in the file, which says which servers it put there last
 
 How a reset is told: it also takes out the transcript period that the launcher puts in `settings.json`, and the comment at
-the top of `config.toml`. While those are there, whatever is missing was removed. Where neither is there to tell, as in a
+the top of `config.toml`. While those are there, whatever is missing was removed, unless the period is all
+that is left. The launcher refuses to start on a file that looks reset, so it never puts the period in one. Where neither is there to tell, as in a
 root used without `hats run` or after `codex mcp remove` of the last server:
 
 - permissions, hooks, the sandbox and the approval policy count as removed only when that shows: their list is there,

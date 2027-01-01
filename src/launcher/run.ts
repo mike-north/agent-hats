@@ -19,7 +19,7 @@ import { buildLocked } from '../core/build.ts';
 import { HatBusyError, withHatLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { readAsBuilt } from '../core/as-built.ts';
-import { canCompare, hasSettings, keepChanges } from '../keep/index.ts';
+import { canCompare, hasSettings, keepChanges, looksReset } from '../keep/index.ts';
 import { assertIsHat, loadRepoConfig } from '../core/load.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { extractAllowlisted, mergeAllowlisted, readClaudeJson, syncClaudeJsonIn, trustedSet, writeBackClaudeTrust } from '../sync/claude-json.ts';
@@ -157,13 +157,17 @@ function missingBuildMessage(hat: string, host: HostId, build: BuildJson | undef
 }
 
 export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
-  if (options.rebuild === 'never') {
-    const existing = await readBuildJson(join(outDir, options.hat));
-    if (existing && (!(await hasSettings(join(outDir, options.hat), existing, [options.host])) || (await readAsBuilt(join(outDir, options.hat)))?.reset)) {
-      throw new MissingBuildError(`A settings file is missing from the build of hat "${options.hat}" in ${outDir}, or was reset, so a session would start without what its layers set. Launch it once without --no-rebuild.`);
-    }
-    return existing;
+  const build = await readyBuild(options, outDir, log);
+  const hatOut = join(outDir, options.hat);
+  // Also for a build used because the hat was busy, or couldn't be read or compared.
+  if (build && (!(await hasSettings(hatOut, build, [options.host])) || (await looksReset(hatOut, options.host)))) {
+    throw new MissingBuildError(`A settings file is missing from the build of hat "${options.hat}" in ${outDir}, or was reset, so a session would start without what its layers set. ${options.rebuild === 'never' ? 'Launch it once without --no-rebuild.' : 'It is written again at the next launch that can build the hat.'}`);
   }
+  return build;
+}
+
+async function readyBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
+  if (options.rebuild === 'never') return readBuildJson(join(outDir, options.hat));
   try {
     return await withHatLock(options.repoDir, options.hat, () => freshBuildLocked(options, outDir, log), 20_000);
   } catch (error) {
