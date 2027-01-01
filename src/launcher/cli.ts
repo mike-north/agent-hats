@@ -44,7 +44,7 @@ Run options:
   --codex-bypass-hook-trust Pass --dangerously-bypass-hook-trust to Codex (opt-in, this launch only)
 
 Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
-newest session recorded for the current folder. It keeps the session's account; --account changes it.
+newest session recorded for the current folder. It keeps the session's account; --account or --no-account changes it.
 --hat opens the session in another hat: the host starts again with that hat's instructions, skills,
 settings and sign-in, and the conversation so far.
 `;
@@ -87,6 +87,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
   const log = seams.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   let home: string | undefined;
   try {
+    if (values['no-account'] && values.account !== undefined) throw new Error('--account and --no-account choose different logins; pass one.');
     if (values.isolated && values.home !== undefined) throw new Error('--isolated and --home choose different places; pass one.');
     if (values.isolated) home = 'isolated';
     else if (values.home !== undefined) home = parseHome(values.home, seams.cwd ?? process.cwd(), (await resolveRealHomes(env)).home);
@@ -113,7 +114,6 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       if (!hat) throw new Error('hats run needs a hat name.');
       if (values.hat !== undefined) throw new Error('--hat is for hats resume. hats run takes the hat as its first argument.');
       const host = hostFromCli(values.host);
-      if (values['no-account'] && values.account !== undefined) throw new Error('--account and --no-account choose different logins; pass one.');
       // Codex has no accounts here: runHat ignores a default and refuses an explicit one.
       const account = values.account !== undefined && host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
       return await runHat({
@@ -128,7 +128,6 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       });
     }
 
-    if (values['no-account']) throw new Error('--no-account is for hats run; a resumed session stays on its account, or moves with --account.');
     const real = await resolveRealHomes(env);
     const state = seams.stateDir ?? stateDir(env, real.home);
     const records = await listSessions(state);
@@ -153,17 +152,18 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       log(`hats: this session ran in "${record.hat}"; opening it in "${hat}" sends the conversation so far to that hat's sign-in.`);
     }
     let account = record.account;
-    if (values.account !== undefined && values.account !== record.account) {
+    const moves = values['no-account'] ? record.account !== undefined : values.account !== undefined && values.account !== record.account;
+    if (moves) {
       if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(positionals[0] ?? record.id));
-      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
-      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the hat's own login"}; resuming on ${account} sends the whole conversation to that account.`);
+      account = values.account !== undefined && record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
+      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the hat's own login"}; resuming on ${account ?? "the hat's own login"} sends the whole conversation to that account.`);
     }
     return await runHat({
       ...seams,
       ...common,
       account,
       // A session without an account goes to the sign-in the other hat normally uses.
-      ...(switched ? { defaultAccount: () => chooseAccount({ hat, env }) } : {}),
+      ...(switched && !values['no-account'] ? { defaultAccount: () => chooseAccount({ hat, env }) } : {}),
       out: values.out ?? record.outDir,
       hat,
       host: record.host,

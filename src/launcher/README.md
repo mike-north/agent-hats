@@ -168,7 +168,7 @@ Login is per host and swappable (`--login`, or `AGENT_HATS_LOGIN_CLAUDE` / `AGEN
   `OVERRIDING_AUTH_ENV` in `accounts.ts`) are left out of the session, and named. The same set by the
   hat itself, or `apiKeyHelper`, is named and left as it is.
 - **Resume** stays on the account the session ran on, whatever the defaults say now. `--account`
-  moves it, after a warning that the whole conversation goes to that account. Transcripts are
+  or `--no-account` moves it, after a warning that the whole conversation goes to that account. Transcripts are
   shared, so this works across accounts. An `--isolated` session can't move.
 - **Claude's own ways to resume** see every account's transcripts, because those are shared. With
   `-- --continue` or `-- --resume`, the launcher warns that the conversation goes to the sign-in you

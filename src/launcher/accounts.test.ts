@@ -1,5 +1,5 @@
 /** Accounts: the names file, which account a launch gets, and that each pair keeps its own login. */
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -212,8 +212,14 @@ describe('hats run --account', () => {
     expect(w.seen[0]?.root).not.toContain('.accounts');
     expect(w.logs.join('\n')).toContain("goes to the hat's own sign-in whichever account it began on");
     expect(await w.hats([...RUN, '--no-account', '--account', 'work'])).toBe(1);
-    expect(await w.hats(['resume', '--no-account'])).toBe(1);
     expect(w.seen).toHaveLength(1);
+
+    await w.hats(['resume', '--hat', 'pm', '--no-account']);
+    expect(w.seen[1]?.root).not.toContain('.accounts');
+    await w.hats([...RUN, '--account', 'work']);
+    await w.hats(['resume', '--no-account']);
+    expect(w.seen[3]?.root).toBe(w.seen[0]?.root);
+    expect(w.logs.join('\n')).toContain("ran on account work; resuming on the hat's own login sends the whole conversation");
   });
 
   it.each([['the plain copy', [], ['--account', 'work']], ["another account's copy", ['--account', 'work'], ['--account', 'personal']]])('keeps what was left in %s before a newer change elsewhere', async (_name, older, newer) => {
@@ -229,10 +235,16 @@ describe('hats run --account', () => {
     await theme(w.seen[1]?.root, 'dark');
     await w.hats([...RUN, ...older]);
     expect(JSON.parse(await readFile(join(w.seen[0]?.root as string, 'settings.json'), 'utf8')).theme).toBe('dark');
+    // Both left at once: the newer one counts, whichever copy is launched.
+    await theme(w.seen[0]?.root, 'light-ansi');
+    await utimes(join(w.seen[0]?.root as string, 'settings.json'), new Date(), new Date(Date.now() - 60_000));
+    await theme(w.seen[1]?.root, 'dark-ansi');
+    await w.hats([...RUN, ...older]);
+    expect(JSON.parse(await readFile(join(w.seen[0]?.root as string, 'settings.json'), 'utf8')).theme).toBe('dark-ansi');
   });
 
   it('builds only the copy it launches, and uses one built ahead of time', async () => {
-    const w = await world(undefined, false);
+    const w = await world({ accounts: ['work', 'personal'], default: 'personal' }, false);
     const built = (account: string) => readFile(join(w.out, '.accounts', account, 'code-reviewer', 'build.json'), 'utf8');
     const build = (...argv: string[]) => {
       vi.stubEnv('HOME', w.env.HOME as string);
@@ -245,7 +257,11 @@ describe('hats run --account', () => {
     try {
       expect(await build('--account', 'wrok')).toBe(1);
       expect(written.err).toMatch(/^hats: Unknown account "wrok"\. .*\n$/);
+      written.err = '';
       expect(await build('--account', 'work')).toBe(0);
+      expect(written.err).toBe('');
+      expect(await build('--dry-run')).toBe(0);
+      expect(written.err).toContain('launches of code-reviewer use another copy, for your default account personal');
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();

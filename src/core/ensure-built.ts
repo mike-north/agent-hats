@@ -3,6 +3,7 @@
  * returns the build that is there, and makes one first when it is missing or out of date.
  * `hats build` makes the same build without launching.
  */
+import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { canCompare, keepChanges } from '../keep/index.ts';
 import type { BuildContributor, BuildJson } from '../types.ts';
@@ -16,7 +17,7 @@ export interface EnsureBuiltOptions {
   hat: string;
   repoDir: string;
   outDir: string;
-  /** Other output folders that hold a build of this hat. What sessions changed there is kept first, so that it can't replace something newer later. */
+  /** Other output folders that hold a build of this hat. What sessions changed there is kept too, oldest first, so that it can't replace something newer later. */
   otherOutDirs?: readonly string[];
   /** Harness catalog file. */
   catalog?: string;
@@ -42,27 +43,33 @@ export async function ensureBuilt(options: EnsureBuiltOptions): Promise<BuildJso
   }
 }
 
+/** Output folders by when a settings file in the hat's build was last written. */
+async function oldestFirst(outDirs: readonly string[], hat: string): Promise<string[]> {
+  const written = (dir: string, file: string) => stat(join(dir, hat, file)).then((s) => s.mtimeMs, () => 0);
+  const dated = await Promise.all(outDirs.map(async (dir) => ({ dir, at: Math.max(await written(dir, '.claude/settings.json'), await written(dir, '.codex/config.toml')) })));
+  return dated.sort((a, b) => a.at - b.at).map(({ dir }) => dir);
+}
+
 async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
   const { outDir, log } = options;
   const hatOut = join(outDir, options.hat);
   const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
   await assertIsHat(options.repoDir, options.hat);
-  for (const dir of options.otherOutDirs ?? []) {
+  // Before the freshness check: what is kept goes into the hat, so the hat is then newer than its build.
+  const said: string[] = [];
+  for (const dir of await oldestFirst([outDir, ...(options.otherOutDirs ?? [])], options.hat)) {
     try {
       const { lines } = await keepChanges({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: join(dir, options.hat), catalog });
       for (const line of lines) log(`hats: ${line}`);
+      said.push(...lines);
     } catch (error) {
-      log(`hats: couldn't keep what was changed in ${join(dir, options.hat)}: ${(error as Error).message}`);
+      if (dir !== outDir) {
+        log(`hats: couldn't keep what was changed in ${join(dir, options.hat)}: ${(error as Error).message}`);
+        continue;
+      }
+      log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
+      return readBuildJson(hatOut);
     }
-  }
-  // Before the freshness check: what it keeps goes into the hat, so the hat is then newer than its build.
-  let said: string[] = [];
-  try {
-    said = (await keepChanges({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: hatOut, catalog })).lines;
-    for (const line of said) log(`hats: ${line}`);
-  } catch (error) {
-    log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
-    return readBuildJson(hatOut);
   }
   let fresh: boolean;
   let isBuilt = false;

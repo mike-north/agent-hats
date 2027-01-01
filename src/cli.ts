@@ -88,9 +88,14 @@ export async function main(argv: readonly string[]): Promise<number> {
   else for (const result of results) process.stdout.write(summarize(result, values['dry-run']));
   if (values.account === undefined && !values.json) {
     const { chooseAccount } = await import('./launcher/accounts.ts');
-    for (const { hat } of results) {
+    const elsewhere = new Map<string, string[]>();
+    for (const { hat, build } of results) {
+      if (build.hosts['claude-code'].status !== 'built') continue;
       const account = await chooseAccount({ hat, env: process.env }).catch(() => undefined);
-      if (account !== undefined) process.stderr.write(`hats: this is the plain copy of ${hat}. Claude launches use its copy for your default account, ${account}: \`hats build ${hat} --account ${account}\`, or the next launch builds it.\n`);
+      if (account !== undefined) elsewhere.set(account, [...(elsewhere.get(account) ?? []), hat]);
+    }
+    for (const [account, hats] of elsewhere) {
+      process.stderr.write(`hats: Claude launches of ${hats.join(', ')} use another copy, for your default account ${account}. Add --account ${account} to build that one.\n`);
     }
   }
   if (results.length === 0) process.stderr.write(`No hats found under ${resolve(repoDir, 'layers')}.\n`);
