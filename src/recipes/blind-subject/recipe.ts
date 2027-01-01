@@ -34,7 +34,8 @@ import { HOST_ROOT_DIR } from '../../types.ts';
 import { parseClaudeJson } from '../../sync/claude-json.ts';
 import { parseCodexConfig, setTrustInText } from '../../sync/codex-trust.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../../sync/fsutil.ts';
-import { freshBuild, type RunOptions, runHat } from '../../launcher/run.ts';
+import { ensureBuilt } from '../../core/ensure-built.ts';
+import { type RunOptions, runHat } from '../../launcher/run.ts';
 import { loginStateDir, resolveOutDir, stateDir as defaultStateDir, type Env } from '../../launcher/paths.ts';
 import { listSessions } from '../../launcher/state.ts';
 import { acquireSlot, type SlotLock } from './slots.ts';
@@ -301,11 +302,7 @@ export async function runBlindSubject(options: BlindOptions): Promise<BlindResul
 
   const repoDir = resolve(options.repoDir);
   const buildOut = resolveOutDir({ out: options.out, repoDir, env });
-  const build = await freshBuild(
-    { hat: options.hat, host: options.host, repoDir, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors },
-    buildOut,
-    log,
-  );
+  const build = await ensureBuilt({ hat: options.hat, host: options.host, repoDir, outDir: buildOut, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
   if (!build) throw new Error(`Hat "${options.hat}" has no build in ${buildOut}. Run \`hats build ${options.hat}\` and check its findings.`);
 
   const blindDir = resolve(options.blindDir ?? blindBaseDir(env));

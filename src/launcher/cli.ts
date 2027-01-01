@@ -32,10 +32,10 @@ Run options:
                             Default comes from home in hats.config
   --isolated                Keep this hat's sessions to itself and sync no trust
   --account <name>          Claude account to sign in with, listed in
-                            ~/.config/agent-hats/accounts.json. Only for hats that need
-                            Remote Control (remoteControl: true); you sign in separately for
+                            ~/.config/agent-hats/accounts.json. You sign in separately for
                             each hat, account and machine (default: AGENT_HATS_ACCOUNT, then
                             the defaults in that file, then the hat's own login)
+  --no-account              Use the hat's own login, whatever the defaults say
   --no-watch                Sync trust at launch and exit only, not while the session runs
   --no-rebuild              Use build.json as it is, even when the layers changed
   --offline                 Check freshness without looking up git marketplaces
@@ -44,7 +44,7 @@ Run options:
   --codex-bypass-hook-trust Pass --dangerously-bypass-hook-trust to Codex (opt-in, this launch only)
 
 Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
-newest session recorded for the current folder. It keeps the session's account; --account changes it.
+newest session recorded for the current folder. It keeps the session's account; --account or --no-account changes it.
 --hat opens the session in another hat: the host starts again with that hat's instructions, skills,
 settings and sign-in, and the conversation so far.
 `;
@@ -58,6 +58,7 @@ const RUN_OPTIONS = {
   login: { type: 'string' },
   home: { type: 'string' },
   account: { type: 'string' },
+  'no-account': { type: 'boolean', default: false },
   hat: { type: 'string' },
   isolated: { type: 'boolean', default: false },
   'no-rebuild': { type: 'boolean', default: false },
@@ -86,6 +87,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
   const log = seams.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   let home: string | undefined;
   try {
+    if (values['no-account'] && values.account !== undefined) throw new Error('--account and --no-account choose different logins; pass one.');
     if (values.isolated && values.home !== undefined) throw new Error('--isolated and --home choose different places; pass one.');
     if (values.isolated) home = 'isolated';
     else if (values.home !== undefined) home = parseHome(values.home, seams.cwd ?? process.cwd(), (await resolveRealHomes(env)).home);
@@ -120,7 +122,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
         hat,
         host,
         account,
-        defaultAccount: () => chooseAccount({ hat, env }),
+        ...(values['no-account'] ? {} : { defaultAccount: () => chooseAccount({ hat, env }) }),
         repoDir: resolve(values.repo ?? '.'),
         cwd: values.cwd ? resolve(values.cwd) : seams.cwd,
       });
@@ -144,25 +146,24 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
     const hat = values.hat ?? record.hat;
     const switched = hat !== record.hat;
-    let began = record.account;
     if (switched) {
       const found = await homeOfSession(records, record, { real, stateDir: state });
-      began ??= found.account; // A hat in between may have had no accounts.
       if (found.isolated) throw new Error(`Session ${record.id} ran with --isolated, which keeps it to "${record.hat}", so it can't be opened in "${hat}".`);
       log(`hats: this session ran in "${record.hat}"; opening it in "${hat}" sends the conversation so far to that hat's sign-in.`);
     }
-    // Another hat may not take accounts at all, so there the recorded one is a default, not a demand.
-    let account = switched ? undefined : record.account;
-    if (values.account !== undefined && (switched || values.account !== record.account)) {
+    let account = record.account;
+    const moves = values['no-account'] ? record.account !== undefined : values.account !== undefined && values.account !== record.account;
+    if (moves) {
       if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(positionals[0] ?? record.id));
-      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
-      if (account !== began) log(`hats: this session ran on ${began ? `account ${began}` : "the hat's own login"}; resuming on ${account} sends the whole conversation to that account.`);
+      account = values.account !== undefined && record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
+      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the hat's own login"}; resuming on ${account ?? "the hat's own login"} sends the whole conversation to that account.`);
     }
     return await runHat({
       ...seams,
       ...common,
       account,
-      ...(switched ? { defaultAccount: () => chooseAccount({ ...(began === undefined ? {} : { requested: began }), hat, env }) } : {}),
+      // A session without an account goes to the sign-in the other hat normally uses.
+      ...(switched && !values['no-account'] ? { defaultAccount: () => chooseAccount({ hat, env }) } : {}),
       out: values.out ?? record.outDir,
       hat,
       host: record.host,

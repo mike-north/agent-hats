@@ -86,7 +86,7 @@ describe('hats run --host claude', () => {
 
     const code = await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--verbose'], spawnHost });
     expect(code).toBe(0);
-    expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
+    expect(w.logs.some((l) => l.includes("isn't built in"))).toBe(true);
 
     const root = await realpath(join(w.out, 'code-reviewer', '.claude'));
     expect(seen?.command).toBe('claude');
@@ -141,6 +141,10 @@ describe('hats run --host claude', () => {
     await launch();
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
     expect(w.logs.join('\n')).toContain('a settings file is missing from the build');
+    // Nor on the earlier build that stands in for a hat that can't be read.
+    await rm(settings);
+    await writeFile(join(w.repo, 'layers/code-reviewer/layer.json'), '{"name":"code-reviewer","hat":true,"oops":1}');
+    await expect(launch()).rejects.toThrow('next launch that can build the hat');
   });
 
   it('does not start on a reset file it cannot write again, so its own period never makes that look whole', async () => {
@@ -328,7 +332,7 @@ describe('hats run --host claude', () => {
     await launch();
     await writeFile(join(w.repo, 'layers', 'code-reviewer', 'AGENTS.md'), 'Changed.\n');
     await launch();
-    expect(w.logs.filter((l) => l.includes('rebuilding'))).toHaveLength(2);
+    expect(w.logs.filter((l) => l.includes('building'))).toHaveLength(2);
     expect(seen).toEqual([KEEP_ALL_DAYS, KEEP_ALL_DAYS]);
   });
 

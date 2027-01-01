@@ -1,8 +1,7 @@
 /**
  * Which Claude account a launch signs in with (`--account`).
  *
- * Only for hats that need Remote Control (LayerContent.remoteControl); the rest keep one
- * sign-in each. An account is only a name. Each hat and account pair gets its own config root and login
+ * Without one, a hat uses its own single sign-in. An account is only a name. Each hat and account pair gets its own config root and login
  * files, and Claude Code keeps one login per config folder, so every pair has its own sign-in to make
  * and renew. That is Claude's documented way to use several accounts:
  * https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts
@@ -26,8 +25,8 @@ export interface AccountsConfig {
   accounts: readonly string[];
   /** Used when nothing more specific names one. */
   default?: string;
-  /** Default account per hat. */
-  hats: Readonly<Record<string, string>>;
+  /** Default account per hat. Null: the hat's own login, also when there is a `default`. */
+  hats: Readonly<Record<string, string | null>>;
 }
 
 /** $XDG_CONFIG_HOME/agent-hats/accounts.json (default ~/.config/agent-hats/accounts.json). */
@@ -66,7 +65,7 @@ export async function readAccounts(file: string): Promise<AccountsConfig> {
   return {
     accounts: accounts as string[],
     ...(fallback === undefined ? {} : { default: listed(fallback, '"default"') }),
-    hats: Object.fromEntries(Object.entries(hats).map(([hat, name]) => [hat, listed(name, `"hats.${hat}"`)])),
+    hats: Object.fromEntries(Object.entries(hats).map(([hat, name]) => [hat, name === null ? null : listed(name, `"hats.${hat}"`)])),
   };
 }
 
@@ -76,16 +75,19 @@ export async function readAccounts(file: string): Promise<AccountsConfig> {
  */
 export async function chooseAccount(options: { requested?: string; hat: string; env: Env; home?: string }): Promise<string | undefined> {
   const { requested, hat, env } = options;
+  if (requested !== undefined) return checkAccount(requested, env, { home: options.home });
+  if (env[ACCOUNT_ENV]) return checkAccount(env[ACCOUNT_ENV], env, { home: options.home, from: ` (from ${ACCOUNT_ENV})` });
+  const config = await readAccounts(accountsFile(env, options.home));
+  return Object.hasOwn(config.hats, hat) ? (config.hats[hat] ?? undefined) : config.default;
+}
+
+/** Returns `name` when accounts.json lists it, and throws when it doesn't, so that a typo doesn't start a new sign-in. */
+export async function checkAccount(name: string, env: Env, options: { home?: string; from?: string } = {}): Promise<string> {
   const file = accountsFile(env, options.home);
-  const config = await readAccounts(file);
-  const named = requested ?? (env[ACCOUNT_ENV] || undefined);
-  if (named === undefined) return Object.hasOwn(config.hats, hat) ? config.hats[hat] : config.default;
-  if (!config.accounts.includes(named)) {
-    const have = config.accounts.length ? `It lists: ${config.accounts.join(', ')}.` : 'For example: {"accounts": ["work", "personal"]}';
-    const from = requested === undefined ? ` (from ${ACCOUNT_ENV})` : '';
-    throw new Error(`Unknown account "${named}"${from}. Add it to "accounts" in ${file}. ${have}`);
-  }
-  return named;
+  const { accounts } = await readAccounts(file);
+  if (accounts.includes(name)) return name;
+  const have = accounts.length ? `It lists: ${accounts.join(', ')}.` : 'For example: {"accounts": ["work", "personal"]}';
+  throw new Error(`Unknown account "${name}"${options.from ?? ''}. Add it to "accounts" in ${file}. ${have}`);
 }
 
 /** Build output for one account. The dot keeps it apart from hats, whose names can't start with one. */
@@ -119,6 +121,12 @@ export const OVERRIDING_AUTH_ENV: readonly string[] = [
   'ANTHROPIC_PROFILE',
   'ANTHROPIC_FEDERATION_RULE_ID',
 ];
+
+/** What in a session's environment and compiled settings.json Claude would use instead of the `/login` sign-in. */
+export function signInOverrides(childEnv: Env, settings: Record<string, unknown> | undefined): string[] {
+  const env: Env = { ...childEnv, ...(isObject(settings?.env) ? (settings.env as Env) : {}) };
+  return [...OVERRIDING_AUTH_ENV.filter((key) => env[key]), ...(settings?.apiKeyHelper ? ['apiKeyHelper'] : [])];
+}
 
 /**
  * What would keep Remote Control off in a session with this environment and compiled settings.json.

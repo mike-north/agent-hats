@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { hostFromCli } from '../../launcher/hosts.ts';
-import { MissingBuildError } from '../../launcher/run.ts';
+import { MissingBuildError } from '../../core/ensure-built.ts';
 import { type BlindOptions, runBlindSubject } from './recipe.ts';
 
 export const BLIND_HELP = `Usage:
