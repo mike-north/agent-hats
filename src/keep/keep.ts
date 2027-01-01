@@ -643,10 +643,11 @@ async function changedInstructions(ctx: Ctx, host: HostId, path: string): Promis
   const added = await read(ADDED_INSTRUCTIONS);
   const source = hosts === undefined ? '' : await read(hosts);
   const own = isClaudeMd ? withoutImport(source) : source;
-  // What sessions added is in AGENTS.md, which CLAUDE.md only imports.
-  const edited = own === '' || !source.includes(own) ? undefined : editedPart(was, is, own, isClaudeMd ? '' : added);
+  const at = source.lastIndexOf(own);
+  // What sessions added is in AGENTS.md, which CLAUDE.md only imports. Before 0.0.7 it was in CLAUDE.md, at the end.
+  const edited = own === '' || at < 0 ? undefined : ((isClaudeMd ? editedPart(was, is, own, '') : undefined) ?? editedPart(was, is, own, added));
   const file = edited === undefined ? ADDED_INSTRUCTIONS : hosts!;
-  const [before, next] = edited === undefined ? [added, ownInstructions(was, is, added)] : [source, source.replace(own, () => edited)];
+  const [before, next] = edited === undefined ? [added, ownInstructions(was, is, added)] : [source, source.slice(0, at) + edited + source.slice(at + own.length)];
   entry.in = file;
   if (next === undefined) Object.assign(entry, { kept: false, reason: "it edits text from the layers or the hat as written; only added text and edits to the hat's own last part are kept" });
   else if (next !== before) group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
@@ -655,7 +656,9 @@ async function changedInstructions(ctx: Ctx, host: HostId, path: string): Promis
 
 /** Text added since the last build, in either host or file, goes in the one file, so it is one change. */
 async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
-  const [first, ...others] = groups.filter((g) => g.writes.has(ADDED_INSTRUCTIONS));
+  // The two AGENTS.md first: they hold the same text, so the same change is often in both.
+  const inClaudeMd = (g: Group): boolean => g.covers.some((path) => basename(path) === INSTRUCTION_FILES['claude-code']);
+  const [first, ...others] = groups.filter((g) => g.writes.has(ADDED_INSTRUCTIONS)).sort((a, b) => Number(inClaudeMd(a)) - Number(inClaudeMd(b)));
   if (first === undefined || others.length === 0) return [...groups];
   const was = ((await readTextIfExists(join(ctx.hatDir, ADDED_INSTRUCTIONS))) ?? '').trim();
   const textOf = (group: Group): string => text(group.writes.get(ADDED_INSTRUCTIONS)?.content ?? new Uint8Array()).trim();

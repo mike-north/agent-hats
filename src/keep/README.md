@@ -78,7 +78,8 @@ the session both loaded, and at the same path the hat's would replace the layer'
 
 Added text has a file of its own because instructions a hat has written take the place of the layers'; added text
 replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If a session wrote that file, rename it to
-`AGENTS.added.md`.) Taking the line `@AGENTS.md` out of Claude's CLAUDE.md isn't kept. A file compiled from a template can't take an edit, since the source holds another form of it.
+`AGENTS.added.md`.) Taking the line `@AGENTS.md` out of Claude's CLAUDE.md isn't kept, and neither is an edit of a layer's
+own CLAUDE.md that has text on both sides of that line. A file compiled from a template can't take an edit, since the source holds another form of it.
 
 ## Removals
 

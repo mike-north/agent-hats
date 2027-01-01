@@ -173,14 +173,19 @@ describe('instructions of its own', () => {
       expect(text(r, '.claude/CLAUDE.md')).toBe('@AGENTS.md\n');
       expect(text(r, '.claude/AGENTS.md')).toContain('Mine.');
     }
+    const example = 'Write:\n\n```\n@AGENTS.md\n```';
+    expect(text(await build({ 'layers/pm/CLAUDE.md': `${example}\n\n@AGENTS.md\n` }), '.claude/CLAUDE.md')).toBe(`@AGENTS.md\n\n## Hat: pm\n\n${example}\n`);
+    const copied = await build({ 'layers/base/CLAUDE.md': GUIDE, 'layers/pm/CLAUDE.md.tmpl': '{{ include base/CLAUDE.md#Style }}' });
+    expect(text(copied, '.claude/CLAUDE.md')).toContain('Be brief.');
   });
 
-  it('in the files of before, stop the build with the new names', async () => {
-    for (const [old, now] of [['instructions.md', 'AGENTS.md'], ['instructions.md.tmpl', 'AGENTS.md.tmpl'], ['instructions.claude-code.md', 'CLAUDE.md'], ['instructions.codex.md.tmpl', 'AGENTS.codex.md.tmpl'], ['instructions.added.md', 'AGENTS.added.md']]) {
-      const [found] = hard(await build({ [`layers/mid/${old}`]: 'Old.' }));
-      expect(found).toMatchObject({ code: 'old-instructions', layer: 'mid' });
-      expect(found!.message).toContain(`${old} to ${now}`);
-    }
+  it('in the files of before, stop the build with the new names, all at once', async () => {
+    const failed = await build({
+      'layers/base/instructions.md': 'x', 'layers/base/instructions.added.md': 'x', 'layers/mid/instructions.md.tmpl': 'x',
+      'layers/mid/instructions.claude-code.md': 'x', 'layers/pm/instructions.codex.md.tmpl': 'x',
+    }).catch((e) => e);
+    expect(failed).toMatchObject({ code: 'old-instructions' });
+    for (const line of ['base/instructions.md to AGENTS.md', 'base/instructions.added.md to AGENTS.added.md', 'mid/instructions.md.tmpl to AGENTS.md.tmpl', 'mid/instructions.claude-code.md to CLAUDE.md', 'pm/instructions.codex.md.tmpl to AGENTS.codex.md.tmpl']) expect(failed.message).toContain(line);
     await expect(build({ 'layers/pm/AGENTS.md.tmpl': '{{ include base/instructions.md }}' })).rejects.toThrow('is called AGENTS.md now');
   });
 

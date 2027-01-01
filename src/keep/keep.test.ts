@@ -284,12 +284,12 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await add('pm/.claude/CLAUDE.md', 'From Claude.');
     await add('pm/.codex/AGENTS.md', 'From Codex.');
     await buildOne();
-    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('From Claude.\n\nFrom Codex.\n');
-    for (const path of ['pm/.claude/AGENTS.md', 'pm/.codex/AGENTS.md']) expect(await inOut(path)).toMatch(/Base text\.[^]*From Claude\.\n\nFrom Codex\.\n$/);
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('From Codex.\n\nFrom Claude.\n');
+    for (const path of ['pm/.claude/AGENTS.md', 'pm/.codex/AGENTS.md']) expect(await inOut(path)).toMatch(/Base text\.[^]*From Codex\.\n\nFrom Claude\.\n$/);
     await writeFile(join(out, 'pm/.codex/AGENTS.md'), (await inOut('pm/.codex/AGENTS.md')).replace('From Claude.', 'Better.'));
     await buildOne();
-    expect(await inOut('pm/.claude/AGENTS.md')).toMatch(/Better\.\n\nFrom Codex\.\n$/);
-    await writeFile(join(out, 'pm/.claude/AGENTS.md'), (await inOut('pm/.claude/AGENTS.md')).replace('Better.\n\nFrom Codex.\n', ''));
+    expect(await inOut('pm/.claude/AGENTS.md')).toMatch(/From Codex\.\n\nBetter\.\n$/);
+    await writeFile(join(out, 'pm/.claude/AGENTS.md'), (await inOut('pm/.claude/AGENTS.md')).replace('From Codex.\n\nBetter.\n', ''));
     await buildOne();
     expect(await exists(join(repo, 'layers/pm/AGENTS.added.md'))).toBe(false);
     expect(await inOut('pm/.codex/AGENTS.md')).not.toContain('From Codex.');
@@ -300,10 +300,43 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await add('pm/.claude/CLAUDE.md', 'In CLAUDE.');
     await add('pm/.codex/AGENTS.md', 'In Codex.');
     await buildOne();
-    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('In CLAUDE.\n\nIn AGENTS.\n\nIn Codex.\n');
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('In AGENTS.\n\nIn Codex.\n\nIn CLAUDE.\n');
     expect(await inOut('pm/.claude/CLAUDE.md')).toBe('@AGENTS.md\n');
-    for (const host of ['.claude', '.codex']) expect(await inOut(`pm/${host}/AGENTS.md`)).toMatch(/In CLAUDE\.\n\nIn AGENTS\.\n\nIn Codex\.\n$/);
+    for (const host of ['.claude', '.codex']) expect(await inOut(`pm/${host}/AGENTS.md`)).toMatch(/In AGENTS\.\n\nIn Codex\.\n\nIn CLAUDE\.\n$/);
     expect((await buildOne()).kept).toBeUndefined();
+  });
+
+  it('takes the same change in both hosts once, beside one to CLAUDE.md', async () => {
+    await put(join(repo, 'layers/pm/AGENTS.added.md'), 'Use npm\n');
+    await buildOne();
+    for (const path of ['pm/.claude/AGENTS.md', 'pm/.codex/AGENTS.md']) await writeFile(join(out, path), (await inOut(path)).replace('Use npm', 'Use pnpm'));
+    await add('pm/.claude/CLAUDE.md', 'Only here.');
+    expect((await buildOne()).kept!.join('\n')).not.toContain('not kept');
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('Use pnpm\n\nOnly here.\n');
+    for (const path of ['pm/.claude/AGENTS.md', 'pm/.codex/AGENTS.md']) await add(path, 'Same.');
+    await add('pm/.claude/CLAUDE.md', 'Other.');
+    await buildOne();
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('Use pnpm\n\nOnly here.\n\nSame.\n\nOther.\n');
+  });
+
+  it('leaves the root and what a session changed there alone while a layer below has an old file name', async () => {
+    await put(join(repo, 'layers/base/skills/k/SKILL.md'), agent('k', 'x'));
+    await buildOne();
+    await rm(join(out, 'pm/.claude/skills/k'), { recursive: true });
+    await add('pm/.claude/AGENTS.md', 'Pending.');
+    await writeFile(join(out, 'pm/.claude/history.jsonl'), 'mine');
+    const text = await inRepo('layers/base/AGENTS.md');
+    await rm(join(repo, 'layers/base/AGENTS.md'));
+    await put(join(repo, 'layers/base/instructions.md'), text);
+    await expect(buildOne()).rejects.toThrow('layers/base/instructions.md to AGENTS.md');
+    expect(await inOut('pm/.claude/history.jsonl')).toBe('mine');
+    expect(await inOut('pm/.claude/AGENTS.md')).toContain('Pending.');
+    await rm(join(repo, 'layers/base/instructions.md'));
+    await put(join(repo, 'layers/base/AGENTS.md'), text);
+    await buildOne();
+    expect(await inOut('pm/.claude/history.jsonl')).toBe('mine');
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('Pending.\n');
+    expect(await exists(join(out, 'pm/.claude/skills/k'))).toBe(false);
   });
 
   it('keeps one edit when the same text was edited in two ways, and says so of the other', async () => {
@@ -335,6 +368,11 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await buildOne();
     expect(await inRepo('layers/pm/CLAUDE.md')).toBe('@AGENTS.md\n\nOwn $& line.\n');
     expect(await inRepo('layers/pm/AGENTS.codex.md')).toBe('Better Codex line.\n');
+    await put(join(repo, 'layers/pm/CLAUDE.md'), '@AGENTS.md\n\nAGENTS\n');
+    await buildOne();
+    await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace(/AGENTS\n$/, 'Agents rule\n'));
+    await buildOne();
+    expect(await inRepo('layers/pm/CLAUDE.md')).toBe('@AGENTS.md\n\nAgents rule\n');
     expect(await exists(join(repo, 'layers/pm/AGENTS.added.md'))).toBe(false);
   });
 
@@ -352,7 +390,7 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await add('pm/.claude/CLAUDE.md', '## Lint\n\nRun it.');
     await add('pm/.codex/AGENTS.md', '## Build\n\nRun it.\n\n## Last\n\nShared.');
     await buildOne();
-    expect(await inRepo('layers/pm/AGENTS.added.md')).toContain('## Lint\n\nRun it.\n\n## Build\n\nRun it.\n\n## Last\n\nShared.\n');
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toContain('## Build\n\nRun it.\n\n## Last\n\nShared.\n\n## Lint\n\nRun it.\n');
   });
 
   it("leaves the hat's own file to edits of its text", async () => {

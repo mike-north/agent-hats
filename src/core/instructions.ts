@@ -19,8 +19,20 @@ export const OLD_INSTRUCTION_FILES: Readonly<Record<string, string>> = {
 /** Claude Code doesn't read AGENTS.md by itself (2.1.358), so CLAUDE.md imports it. */
 export const AGENTS_IMPORT = '@AGENTS.md';
 
-/** A layer's CLAUDE.md without the line that imports AGENTS.md, which the build adds itself. */
-export const withoutImport = (text: string): string => text.replace(/^@(?:\.\/)?AGENTS\.md[ \t]*(?:\r?\n|$)/gm, '').trim();
+/** A layer's CLAUDE.md without the line that imports AGENTS.md, which the build adds itself. One in a code block is an example. */
+export function withoutImport(text: string): string {
+  let fence = '';
+  return text
+    .split('\n')
+    .filter((line) => {
+      const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence === '') fence = mark?.[1] ?? '';
+      else if (mark?.[1]!.startsWith(fence) && mark[2]!.trim() === '') fence = '';
+      return fence !== '' || !/^@(\.\/)?AGENTS\.md\s*$/.test(line);
+    })
+    .join('\n')
+    .trim();
+}
 
 /**
  * The instruction files of a host's root, by name. AGENTS.md is the one set of instructions that every host gets:

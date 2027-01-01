@@ -152,6 +152,8 @@ parts to keep.
 - Name the file as it is in the other layer's folder, without `.tmpl` if it is a template there too; what that
   one compiles to is used. Only `.md` files can be included, and only from layers that this one builds on.
   What a hat omits can still be included.
+- An include isn't written `@path`, Claude Code's own import, because Claude Code resolves that itself when it runs, from the
+  file it is in, and it can't take one heading. An `@path` line in your text is passed on as it is.
 - A file, heading or layer that isn't there stops the build, and so does a layer with both `x.md` and
   `x.md.tmpl`. Headings match in any case; one that occurs twice in the file can't be used.
 - Something that looks like an include but isn't one stays as text, with a note. To write one out, put a
