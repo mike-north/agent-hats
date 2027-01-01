@@ -18,7 +18,7 @@ order the settings files were written, so that an older one can't undo a newer o
 
 The rest of what changed there, such as files and MCP servers, waits for that copy's own launch, build or session end.
 So does a hook or other setting that names the copy's own folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or its path),
-because it may run a file from there. If two copies changed the same one of these, no order is promised: of a server or
+because it may run a file from there, and with it all settings of a file that looks like it was reset. If two copies changed the same one of these, no order is promised: of a server or
 setting, the one compared last counts; of a skill, the first, and the other is copied to `replaced/`. Copies in other
 output folders aren't looked at.
 
@@ -119,7 +119,8 @@ it never puts the period in one. Where neither is there to tell, as in a
 root used without `hats run` or after `codex mcp remove` of the last server:
 
 - permissions, hooks, the sandbox and the approval policy count as removed only when that shows: their list is there,
-  empty or with another of its entries, or has an edited entry in place of the old one
+  empty or with another of its entries, or has an edited entry in place of the old one while
+  something else is still as the build wrote it
 - anything else counts as removed when something else is still as the build wrote it, when an empty list or table is
   left in its place, or when it was the only thing
 

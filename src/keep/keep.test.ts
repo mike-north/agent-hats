@@ -674,6 +674,25 @@ describe('copies of one hat', () => {
     }
   });
 
+  it.each(['claude-code', 'codex'] as const)('keeps what the layers set when such a hook was saved in a reset file of %s', async (host) => {
+    const hook = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+    await put(join(repo, 'layers/base/hooks/hooks.json'), JSON.stringify({ hooks: hook('guard') }));
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"env":{"A":"1"},"permissions":{"deny":["WebFetch"]}}');
+    const other = join(out, '.accounts/work');
+    await buildOne();
+    await buildOne('pm', other);
+    const file = host === 'codex' ? 'pm/.codex/config.toml' : 'pm/.claude/settings.json';
+    await writeFile(join(out, file), host === 'codex' ? '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "$CODEX_HOME/skills/z/g.sh"\n' : JSON.stringify({ hooks: hook('$CLAUDE_CONFIG_DIR/skills/z/g.sh') }));
+    expect((await buildOne('pm', other)).kept).toBeUndefined();
+    expect((await buildOne()).kept!.join()).toContain('looks like it was reset');
+    for (const to of [out, other]) {
+      await buildOne('pm', to);
+      const now = await readFile(join(to, file), 'utf8');
+      for (const part of ['guard', 'g.sh', ...(host === 'codex' ? ['TONE'] : ['WebFetch', '"A"'])]) expect(now).toContain(part);
+    }
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+  });
+
   it('leaves servers to the copy they were changed in, since no file says when that was', async () => {
     const other = join(out, '.accounts/work');
     await buildOne('pm', other);
