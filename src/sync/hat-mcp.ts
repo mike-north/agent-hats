@@ -38,8 +38,11 @@ export function hasRecordedServers(hat: Json, record: unknown): boolean {
   return isObject(hat['mcpServers']) && hat[MARK] === markOf(record);
 }
 
-/** Returns one line per server of the session's own that was replaced or put back. */
-export async function syncHatMcpServers(options: { serversFile: string; hatFile: string }): Promise<string[]> {
+/** In front of the hash of a server that stays only in this .claude.json, in as-built.json's `ownServers`. */
+export const ONLY_HERE = 'here:';
+
+/** `own` has the servers src/keep/ has looked at: one that stays here isn't replaced. Returns one line per server of the session's own that was replaced or put back. */
+export async function syncHatMcpServers(options: { serversFile: string; hatFile: string; own?: Readonly<Record<string, string>> }): Promise<string[]> {
   const wanted = (await readClaudeJson(options.serversFile))?.['mcpServers'];
   const servers = isObject(wanted) ? wanted : {};
   const recordFile = join(dirname(await resolveWriteTarget(options.hatFile)), HAT_MCP_RECORD);
@@ -67,6 +70,7 @@ export async function syncHatMcpServers(options: { serversFile: string; hatFile:
   for (const [name, server] of Object.entries(servers)) {
     const hash = digest(server);
     const old = applied.get(name);
+    if (next.has(name) && options.own?.[name] === `${ONLY_HERE}${digest(next.get(name))}`) continue;
     let displaced: Pick<Applied, 'displaced'> = old !== undefined && 'displaced' in old ? { displaced: old.displaced } : {};
     // The same one is the session's, kept in the hat since.
     const theirs = next.has(name) ? digest(next.get(name)) : undefined;

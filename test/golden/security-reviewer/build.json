@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.5"
+    "version": "0.0.6"
   },
   "hat": "security-reviewer",
-  "inputsHash": "04ae34e134bfd9f0853d6a1068f72fdc0715e0c4b1eace09a17d61122ba5450f",
+  "inputsHash": "4944d7dac46b63c70502a989c7176c38b2997c88ea20f831ed9d816ae0c41792",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -58,12 +58,43 @@
       }
     ]
   },
+  "leftOutSettings": [
+    {
+      "host": "claude-code",
+      "layer": "baseline",
+      "path": "cleanupPeriodDays"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "approval_policy"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "sandbox_mode"
+    }
+  ],
   "findings": [
     {
       "severity": "soft",
       "code": "instructions-replaced",
       "message": "security-reviewer has instructions of its own, so these don't apply: baseline/instructions.md. To keep them, include them in security-reviewer's instructions.md.tmpl, or instructions.<host>.md.tmpl for what one host gets, such as {{ include baseline/instructions.md }}.",
       "layer": "security-reviewer"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets cleanupPeriodDays for claude-code, which security-reviewer doesn't get: taking this setting from a layer isn't supported yet. To have it, set it in security-reviewer.",
+      "host": "claude-code",
+      "layer": "baseline"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets approval_policy, sandbox_mode for codex, which security-reviewer doesn't get: taking these settings from a layer isn't supported yet. So sandbox rules from baseline don't apply. To have them, set them in security-reviewer.",
+      "host": "codex",
+      "layer": "baseline"
     }
   ]
 }

@@ -28,8 +28,9 @@ also works.
    user's own, so a project's server of the same name still wins. `hat-mcp-servers.json` beside that
    file records which ones came from layers. One the layers drop is removed unless it was changed since.
    One you save there yourself goes in the hat after the session (`src/keep/README.md`), so the next build
-   brings it. If one of the same name couldn't, it is kept in that record and put back when the layers drop
-   theirs, with a note each time. Claude started on the
+   brings it. One that can't go there, such as another account's
+   server of the same name, stays as it is. One that was never compared is kept in that record and put back when the
+   layers drop theirs, with a note each time. Claude started on the
    root without `hats run` doesn't get later changes to them.
 6. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
    string every time: Claude keys its Keychain entry to it). Ambient `CLAUDE_CONFIG_DIR`,
@@ -238,7 +239,7 @@ status line.
   by kind, for example:
 
   ```
-  hats: changed in this hat's .claude.json while the session ran (MCP servers for all folders are kept in the hat; nothing else here was copied to your layers or your own config):
+  hats: changed in this hat's .claude.json while the session ran (apart from MCP servers the hat keeps, none of it was copied to your layers or your own config):
   hats:   configuration: MCP server "github" added for all folders
   hats:   configuration: leftArrowOpensAgents set to false
   hats:   approval: allowedTools: 2 entries added in /work/app

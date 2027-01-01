@@ -26,7 +26,7 @@ launcher's freshness check and before every build. What differs goes into the ha
 
 Settings are compared key by key. Lists of what is allowed, blocked or extra (permissions, hooks,
 sandbox lists, allowed and denied MCP servers, writable folders, tool lists, `skills.config`) are
-compared entry by entry, and add to what the layers bring, now and later. Any other list, such as a server's arguments,
+compared entry by entry, and add to what the hat has without them, now and later. Any other list, such as a server's arguments,
 is one value: a session's replaces the layers'. An MCP server or plugin is kept as a whole or not at all.
 An edited hook takes the original's place: the original is omitted and the edited one added.
 
@@ -34,14 +34,21 @@ An edited hook takes the original's place: the original is omitted and the edite
 A server there takes the place of one of the same name. These stay with Claude Code alone:
 
 - a server or hook that names a `CLAUDE_...` variable, and one in a form agent-hats doesn't accept
-- a hook with `if`, `once`, `args` or `shell`, which Codex ignores, so it would run when it shouldn't
+- a server Codex can't have, such as an `sse` one, or one with a variable that Codex doesn't expand
+- a hook with `if`, `once`, `args`, `shell`, `async` or `asyncRewake`, which Codex ignores, so it would run when or how it
+  shouldn't
 - an edit of a hook that Codex didn't have
 
-A server that stays is still in `.claude.json` and works there. Nothing converts what is added in Codex to a form
+A server that stays is still in `.claude.json` and works there. The hat has one server for each name, which all its
+accounts and the hats built on it get. So if an account adds one of a name the hat already has, with other values, that
+one stays with the account, which is said once; changing the one the hat brought changes it for all. A server's values,
+secrets included, are in `settings.local.json`, in `out/` and in the hosts' own files, each readable only by you. Keep
+`out/` out of git, as the hats repo's `.gitignore` should. Nothing converts what is added in Codex to a form
 both hosts can have, so that stays with Codex. The record says so for each (`only`).
 
-What a session set on a server, provider or marketplace that the layers later drop or change so that it no
-longer works is left out of the build and reported (`session-setting-unused`).
+What a session set on a server or marketplace that the layers later drop or change so that it no
+longer works is left out of the build and reported (`session-setting-unused`), and so is
+a part of a setting that works only whole, such as a status line or a Codex provider (`setting-incomplete`).
 
 A model or effort picked with `/model` or `/effort` is kept when the hat's model band accepts it,
 and is then what the hat starts with (`model-picked-in-session` in each build). Claude saves names
@@ -84,10 +91,9 @@ keep it.
 These don't count as removals:
 
 - a file that can't be read, which stops the build or launch with the error
-- a settings file that is missing, broken, ends in the middle of a line, or has nothing left as the build wrote
-  it. A host leaves an empty list or table where it takes out the last thing, so that isn't such a file. If it was a
-  single thing that doesn't protect anything, such as a theme, it does count as removed. What was added to the file is
-  kept. The next launch rebuilds the hat, and with `--no-rebuild` it refuses to start
+- what is missing from a settings file that is missing, broken, ends in the middle of a line, or looks like it was reset
+  and used again. What was added to it is kept. The next launch rebuilds the hat, and with `--no-rebuild` it refuses to
+  start
 - one of two equal entries in a list
 - a permission rule in a form Claude Code doesn't accept, such as `WebFetch(https://x.com/*)`. Claude takes it out
   whenever it saves settings. This is said once for each rule
@@ -95,8 +101,20 @@ These don't count as removals:
 - a server missing from a `.claude.json` that is broken, was reset, or was restored from an older backup. The launcher
   puts `agentHatsServers` in the file, which says which servers it put there last
 
-Not told apart from a removal: a settings file cut short exactly at the end of a line, and a whole root put back from an
-older copy.
+How a reset is told: it also takes out the transcript period that the launcher puts in `settings.json`, and the comment at
+the top of `config.toml`. While those are there, whatever is missing was removed. Where neither is there to tell, as in a
+root used without `hats run` or after `codex mcp remove` of the last server:
+
+- permissions, hooks, the sandbox and the approval policy count as removed only when that shows: their list is there,
+  empty or with another of its entries, or has an edited entry in place of the old one
+- anything else counts as removed when something else is still as the build wrote it, when an empty list or table is
+  left in its place, or when it was the only thing
+
+So a removal made by hand can come back, with a line that says so, and can be made again after the next launch. A deny
+rule doesn't go without anyone taking it out. Not told apart from a removal: a whole root put back from an older copy.
+
+A root that something was kept from is built again at the next launch even if the hat is back to what it was, so what was
+taken out of the hat in another copy, such as another account's, goes from there too.
 
 ## The record
 

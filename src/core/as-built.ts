@@ -15,10 +15,12 @@ export interface AsBuilt {
   files: Record<string, string>;
   /** Full text of the files that are compared piece by piece. */
   text: Record<string, string>;
-  /** Claude: servers of .claude.json that no build brought, by name, as a hash, when they were last compared. */
+  /** Claude: servers of .claude.json that no build brought, by name, as a hash, when they were last compared; `here:` in front when it stays only there. */
   ownServers?: Record<string, string>;
   /** A settings file was found reset, so it lacks what the layers set until the next build. */
   reset?: true;
+  /** Something was kept from this root, so it holds what its recorded inputs don't say. Gone again with the next build. */
+  kept?: true;
 }
 
 /** Every file of a host compared piece by piece: also the approvals Codex saves. */

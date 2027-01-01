@@ -137,6 +137,8 @@ export interface PreparedLaunch {
   record: SessionRecord;
   /** The file folder trust is written back to; undefined when this launch syncs none. */
   trustFile: string | undefined;
+  /** Whether the launcher wrote a transcript period in the root's settings.json, which a file that is reset loses. */
+  periodWritten: boolean;
   /** Folders the hat trusted when the session started; only later grants are written back. */
   trustedBefore: ReadonlySet<string>;
   notes: string[];
@@ -172,6 +174,9 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   }
 }
 
+/** Soft findings that change what the person gets, or what happened to something of theirs. */
+const SAID: ReadonlySet<string> = new Set(['session-setting-unused', 'your-file-replaced', 'root-set-aside', 'instructions-replaced', 'setting-not-combined', 'setting-incomplete', 'codex-needs-layer-setting', 'edited-file-copied']);
+
 async function freshBuildLocked(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
   const hatOut = join(outDir, options.hat);
   const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
@@ -192,9 +197,13 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
     fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
     reasons = check.reasons ?? [];
     const existing = await readBuildJson(hatOut);
-    if (existing && (!(await hasSettings(hatOut, existing)) || (await readAsBuilt(hatOut))?.reset)) {
+    const asBuilt = await readAsBuilt(hatOut);
+    if (existing && (!(await hasSettings(hatOut, existing)) || asBuilt?.reset)) {
       fresh = false;
       reasons = [...reasons, 'a settings file is missing from the build, or was reset'];
+    } else if (fresh && asBuilt?.kept) {
+      fresh = false;
+      reasons = ['what was kept from this build may have been changed or removed since'];
     }
   } catch (error) {
     const existing = await readBuildJson(hatOut);
@@ -209,7 +218,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
-    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'instructions-replaced' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (SAID.has(f.code)) log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;
@@ -393,6 +402,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   // Printed now: the links have moved, so if something below stops the launch, the next one can't tell.
   if (home && !home.shared) for (const note of movedAwayNotes(linkOutcomes, options.host, real, home)) log(`hats: ${note}`);
   let hostOnlyArgs: string[] = [];
+  let periodWritten = false;
   let launcherSettings: Readonly<Record<string, unknown>> | undefined;
   if (options.host === 'claude-code') {
     const history = await historyPreflight({
@@ -407,6 +417,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     hostOnlyArgs = history.args;
     launcherSettings = history.settings;
     notes.push(...history.notes);
+    periodWritten = history.written === true;
   } else if (!home?.shared) {
     const skills = await ownSkillsOff({ userHome: real.home, root, cwd, resumedCwd: sessionNamedByArgs(records, 'codex', options.args ?? [])?.cwd, args: options.args ?? [], platform: options.platform ?? process.platform });
     hostOnlyArgs = skills.args;
@@ -434,7 +445,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
 
   // Not part of trust sync: these come from the layers, not from your own config.
   if (options.host === 'claude-code') {
-    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), hatFile: join(root, '.claude.json') })));
+    const own = (await readAsBuilt(hatOut))?.ownServers ?? {};
+    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), hatFile: join(root, '.claude.json'), own })));
   }
 
   if (remoteControl) {
@@ -496,7 +508,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     ...(home ? { home: home.id } : {}),
     ...(isolated ? { isolated: true as const } : {}),
   };
-  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, trustedBefore, notes, build: buildJson, ...(tempDir === undefined ? {} : { tempDir }) };
+  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, trustedBefore, notes, build: buildJson, periodWritten, ...(tempDir === undefined ? {} : { tempDir }) };
 }
 
 export interface FinishResult {
@@ -532,7 +544,7 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
     try {
       const { repoDir, hat } = prepared.record;
       const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
-      notes.push(...(await withHatLock(repoDir, hat, () => keepChanges({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog }))).lines);
+      notes.push(...(await withHatLock(repoDir, hat, () => keepChanges({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog, periodWritten: prepared.periodWritten }))).lines);
     } catch (error) {
       notes.push(`couldn't keep what the session changed yet; the next launch tries again: ${(error as Error).message}`);
     }
@@ -616,7 +628,7 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
       }
       const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
       if (!lines.length) return [];
-      return [`changed in this hat's .claude.json while the session ran (MCP servers for all folders are kept in the hat; nothing else here was copied to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
+      return [`changed in this hat's .claude.json while the session ran (apart from MCP servers the hat keeps, none of it was copied to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
     } catch {
       return failed;
     }

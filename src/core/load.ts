@@ -15,6 +15,7 @@ import type {
   ResolvedHat,
 } from '../types.ts';
 import { catalogHash } from './catalog.ts';
+import { combinedSettings } from './combined.ts';
 import { HatsError } from './errors.ts';
 import { hashDir, hashParts, sha256 } from './hash.ts';
 import { Omits, readOmits } from './omit.ts';
@@ -324,6 +325,7 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
   }
 
   const session: Partial<Record<HostId, Record<string, unknown>>> = {};
+  const writtenClaude = claudeSettings;
   const claudeLocal = await readOptional(join(dir, LOCAL_FILES['claude-code'].settings));
   if (claudeLocal !== undefined) {
     const at = `${where}: ${LOCAL_FILES['claude-code'].settings}`;
@@ -342,6 +344,7 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
   const codexFile = await readOptional(join(dir, 'settings.codex.toml'));
   if (codexFile !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexFile, `${where}: settings.codex.toml`));
 
+  const writtenCodex = codexSettings;
   const codexLocal = await readOptional(join(dir, LOCAL_FILES.codex.settings));
   if (codexLocal !== undefined) {
     session.codex = parseTomlText(codexLocal, `${where}: ${LOCAL_FILES.codex.settings}`);
@@ -370,7 +373,10 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
   if (added !== '') layer.addedInstructions = { 'claude-code': added, codex: added };
   if (compiled.size > 0) layer.templates = compiled;
   if (omits.length > 0) layer.omits = omits;
-  if (Object.keys(session).length > 0) layer.sessionSettings = session;
+  if (Object.keys(session).length > 0) {
+    layer.sessionSettings = session;
+    layer.writtenSettings = { 'claude-code': writtenClaude, codex: writtenCodex };
+  }
   if (kind === 'hat' && sessionRules !== undefined) layer.codexSessionRules = sessionRules;
   const rules = await loadRules(dir, where, compiled);
   if (rules.length > 0) layer.rules = rules;
@@ -660,13 +666,16 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
   const inputsHash = hashParts([COMPILER_VERSION, catalogHash(options.catalog), `repo:${repoConfig.hash}`, ...hashInputs]);
   const omits = new Omits(layers, new Map(lists.map(({ layer, names }) => [layer, names])));
   const shown = omits.instructions(layers.map((layer) => omits.apply(layer)), templates.included);
-  const worn = shown.layers;
-  findings.push(...shown.findings);
+  // After the omits, so that one for a setting that isn't combined finds it, and nothing is said about it.
+  const combined = combinedSettings(shown.layers);
+  const worn = combined.layers;
+  findings.push(...shown.findings, ...combined.findings);
   findings.push(...replaceRules(worn), ...lostRuleImports(layers, worn));
   const hat: ResolvedHat = {
     name: top.name,
     layers: worn,
     omits,
+    leftOut: combined.leftOut,
     keepCodingInstructions: layers.findLast((l) => l.keepCodingInstructions !== undefined)?.keepCodingInstructions ?? true,
     inputsHash,
     repoDir,

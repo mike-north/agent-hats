@@ -50,6 +50,8 @@ export interface HistoryPreflight {
   /** What those args pass with --settings. */
   settings?: { cleanupPeriodDays: number };
   notes: string[];
+  /** Whether the root's settings.json has a period by now. */
+  written?: true;
 }
 
 type Period = { days: number } | { problem: string };
@@ -162,7 +164,7 @@ export async function historyPreflight(options: HistoryPreflightOptions): Promis
   const days = allowCleanup && 'days' in real ? real.days : KEEP_ALL_DAYS;
   // Also covers sessions Claude starts from this root on its own, without our args.
   await writePeriod(root, days);
-  if (!options.startsSession) return { args: [], notes: [] };
+  if (!options.startsSession) return { args: [], notes: [], written: true };
 
   // Always passed: text in the person's args can look like --settings without being the option.
   const args = ['--settings', JSON.stringify({ cleanupPeriodDays: days })];
@@ -181,5 +183,5 @@ export async function historyPreflight(options: HistoryPreflightOptions): Promis
     if (old && allowCleanup) notes.push(`${what}; this session may delete ${old === 1 ? 'it' : 'them'}.`);
     else if (old && options.ownHome) notes.push(`${what}. This session leaves ${old === 1 ? 'it' : 'them'} alone, but your normal Claude may delete ${old === 1 ? 'it' : 'them'}. To prevent that, raise cleanupPeriodDays in ${realFile}.`);
   }
-  return { args, settings: { cleanupPeriodDays: days }, notes };
+  return { args, settings: { cleanupPeriodDays: days }, notes, written: true };
 }

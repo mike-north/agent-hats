@@ -86,17 +86,23 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     const path = file.path.slice(0, -TEMPLATE_SUFFIX.length);
     return { ...file, path, content: new TextEncoder().encode(layer.templates!.get(path)!) };
   });
+  let added: Record<string, unknown> | undefined;
   const local = tree.find((file) => file.path === SHARED_LOCAL_FILE);
   if (local !== undefined) {
     tree = tree.filter((file) => file !== local);
-    const added = jsonObject(decode(local.content));
-    if (added === undefined) hard('layer-local-invalid', `${SHARED_LOCAL_FILE} is not a JSON object; repair it, or delete it to lose what sessions added there`, SHARED_LOCAL_FILE);
-    else tree = withLocal(withLocal(tree, '.mcp.json', 'mcpServers', added), 'hooks/hooks.json', 'hooks', added);
+    added = jsonObject(decode(local.content));
+    const wrong = localProblem(added);
+    if (wrong !== undefined) {
+      hard('layer-local-invalid', `${SHARED_LOCAL_FILE} ${wrong}; repair it, or delete it to lose what sessions added there`, SHARED_LOCAL_FILE);
+      return { hosts, findings };
+    }
+    tree = withLocal(tree, '.mcp.json', 'mcpServers', added!);
   }
-  if (tree.length === 0) return findings.length > 0 ? { hosts, findings } : undefined;
+  if (tree.length === 0 && added === undefined) return findings.length > 0 ? { hosts, findings } : undefined;
   for (const path of ignoredFiles(tree)) soft('layer-content-ignored', `${path} is not something either host loads from there, so it is left out`, path);
 
-  const projected = await projectPlugin({
+  // With nothing but what sessions added there is no plugin to project.
+  const projected = tree.length === 0 ? { hosts: { 'claude-code': [], codex: [] } as Record<HostId, Tree | undefined> } : await projectPlugin({
     name: layer.name,
     version: '',
     layer: layer.name,
@@ -110,7 +116,8 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     const files = projected.hosts[host];
     if (files === undefined) continue;
     const problem = (code: string, message: string, path: string): void => hard(code, message, path, [host]);
-    const placed = files.map((file) => resolveLayerRoot(file, layer, host));
+    // After the projection, which makes hooks.json from hooks/claude.yaml.
+    const placed = withLocal(files, 'hooks/hooks.json', 'hooks', added ?? {}).map((file) => resolveLayerRoot(file, layer, host));
     for (const file of placed) {
       if (!isTextFile(file.path) || !PLUGIN_ROOT_REF.test(decode(file.content))) continue;
       const runs = file.path === 'hooks/hooks.json' || file.path === '.mcp.json';
@@ -144,6 +151,21 @@ function jsonObject(text: string): Record<string, unknown> | undefined {
   } catch {
     return undefined; // The parser's own message can quote a secret from the file.
   }
+}
+
+function localProblem(added: Record<string, unknown> | undefined): string | undefined {
+  if (added === undefined) return 'is not a JSON object';
+  const { mcpServers: servers = {}, hooks = {} } = added;
+  if (!isRecord(servers) || !isRecord(hooks) || Object.values(hooks).some((groups) => !Array.isArray(groups))) return 'must hold "mcpServers" by name and lists of "hooks" by event';
+  for (const [name, server] of Object.entries(servers)) {
+    const wrong = isRecord(server) ? serverProblem(name, server) : 'is not an object';
+    if (wrong !== undefined) return `has a server ${name} that ${wrong}`;
+  }
+  for (const [event, groups] of Object.entries(hooks as Record<string, unknown[]>)) {
+    const wrong = groups.map(hookGroupProblem).find((message) => message !== undefined);
+    if (wrong !== undefined) return `has a ${event} entry that ${wrong}`;
+  }
+  return undefined;
 }
 
 /** The tree with what sessions added put into one of the files someone writes: a server takes the place of one of its name, hooks add up. */
@@ -337,7 +359,7 @@ const REQUIRED_BY_HOOK_TYPE: Readonly<Record<string, readonly string[]>> = {
 const KNOWN_HOOK_FIELDS: ReadonlySet<string> = new Set(['type', ...Object.keys(HOOK_FIELDS), ...Object.values(REQUIRED_BY_HOOK_TYPE).flat()]);
 
 /** What keeps a server from starting in either host. Codex would refuse its whole config over it. */
-function serverProblem(name: string, server: Record<string, unknown>): string | undefined {
+export function serverProblem(name: string, server: Record<string, unknown>): string | undefined {
   if (name === '__proto__') return 'has a name that can\'t be used';
   const { command, url, type } = server;
   if (type !== undefined && typeof type !== 'string') return 'has a type that is not text';

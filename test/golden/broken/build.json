@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.5"
+    "version": "0.0.6"
   },
   "hat": "broken",
-  "inputsHash": "370ffc6437c49db5baad4aa32fe721942dced2fceaa9aa499eb721007e733101",
+  "inputsHash": "1c128fc7e64eb1a4e089ab2ded76c3fbdfe41a05341aeade44ebfe47309b309f",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -43,12 +43,43 @@
     "claude-code": [],
     "codex": []
   },
+  "leftOutSettings": [
+    {
+      "host": "claude-code",
+      "layer": "baseline",
+      "path": "cleanupPeriodDays"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "approval_policy"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "sandbox_mode"
+    }
+  ],
   "findings": [
     {
       "severity": "hard",
       "code": "layer-not-found",
       "message": "broken builds on layer \"no-such-layer\", but layers/no-such-layer/layer.* doesn't exist.",
       "layer": "no-such-layer"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets cleanupPeriodDays for claude-code, which broken doesn't get: taking this setting from a layer isn't supported yet. To have it, set it in broken.",
+      "host": "claude-code",
+      "layer": "baseline"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets approval_policy, sandbox_mode for codex, which broken doesn't get: taking these settings from a layer isn't supported yet. So sandbox rules from baseline don't apply. To have them, set them in broken.",
+      "host": "codex",
+      "layer": "baseline"
     }
   ]
 }
