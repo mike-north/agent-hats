@@ -120,8 +120,8 @@ describe('omit', () => {
 
   it("says so when a layer beside it brings its own of what it omits", async () => {
     const r = await build(
-      { base: {}, mid: { layers: ['base'], omit: { skills: ['review'], rules: ['style.md'], permissions: { 'claude-code': { allow: ['Read'] } }, settings: { 'claude-code': [['theme']] } } }, side: {}, pm: pm({}, { layers: ['mid', 'side'] }) },
-      { ...BASE, 'layers/side/skills/review/SKILL.md': skill('review', 'side'), 'layers/side/rules/style.md': 'Side.', 'layers/side/settings.claude-code.json': JSON.stringify({ theme: 'light', permissions: { allow: ['Read'] } }) },
+      { base: {}, mid: { layers: ['base'], omit: { skills: ['review'], rules: ['style.md'], permissions: { 'claude-code': { allow: ['Read'] } }, settings: { 'claude-code': [['env', 'A']] } } }, side: {}, pm: pm({}, { layers: ['mid', 'side'] }) },
+      { ...BASE, 'layers/side/skills/review/SKILL.md': skill('review', 'side'), 'layers/side/rules/style.md': 'Side.', 'layers/side/settings.claude-code.json': JSON.stringify({ env: { A: '9' }, permissions: { allow: ['Read'] } }) },
     );
     expect(text(r, '.claude/skills/review/SKILL.md')).toContain('side');
     expect(notes(r, 'omit').map((f) => f.code)).toEqual(Array(4).fill('omit-still-there'));
@@ -162,13 +162,6 @@ describe('omit', () => {
     const r = await build({ base: {}, pm: pm({ mcpServers: ['docs'] }) }, { ...BASE, 'layers/pm/settings.codex.toml': '[mcp_servers.docs]\nenabled = false\n' });
     expect(text(r, '.codex/config.toml')).not.toContain('docs');
     expect(notes(r, 'omitted-settings-unused')).toHaveLength(1);
-  });
-
-  it('takes part of the built-in provider, and leaves the rest and what the hat sets', async () => {
-    const bedrock = (aws: string) => `model_provider = "amazon-bedrock"\n[model_providers.amazon-bedrock.aws]\n${aws}\n`;
-    const r = await build({ base: {}, pm: pm({ settings: { codex: [['model_providers', 'amazon-bedrock', 'aws', 'region']] } }) }, { ...BASE, 'layers/base/settings.codex.toml': bedrock('profile = "p"\nregion = "r"') });
-    expect(text(r, '.codex/config.toml')).toContain('profile = "p"');
-    expect(text(r, '.codex/config.toml')).not.toContain('region');
   });
 
   it('says nothing stays when one path omits a plugin by name and the other for each host', async () => {

@@ -47,7 +47,8 @@ it("puts the session's own server back when no layer replaces it any more", asyn
   // Even when the layer's was removed in a session.
   await write({ mcpServers: { same: { command: 's' } } });
   await sync({});
-  expect((await read()).mcpServers).toEqual({ a: own, same: { command: 's' } });
+  // The same one in a layer is the session's, which is kept in the hat, so it goes when the hat drops it.
+  expect((await read()).mcpServers).toEqual({ a: own });
 });
 
 it('says what to do about a record it cannot read', async () => {

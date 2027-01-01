@@ -18,6 +18,7 @@ import type {
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 import { acceptedBand, chooseModel, describeEntry, pickedModel, sessionPick } from './band.ts';
 import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
+import { ADJUSTABLE_PROVIDERS } from './combined.ts';
 import { composeInstructions } from './instructions.ts';
 import { applySystemPrompt } from './system-prompt.ts';
 import { LOCAL_FILES, resolveHat, settles } from './load.ts';
@@ -159,6 +160,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     hosts,
     ...(remoteControl.length ? { remoteControl } : {}),
     permissionSources,
+    ...(hat.leftOut?.length ? { leftOutSettings: hat.leftOut } : {}),
     findings,
   };
   return {
@@ -297,12 +299,11 @@ async function buildHost(
 
 /**
  * What a Codex table needs one of. Codex refuses its whole config, or a command, over one without.
- * `amazon-bedrock` is the only built-in provider that Codex (0.180.0) lets a config adjust, and it takes no name.
  */
 const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['command', 'url'], model_providers: ['name'], marketplaces: ['source'] };
 
 const works = (table: string, name: string, entry: Record<string, unknown>): boolean =>
-  (table === 'model_providers' && name === 'amazon-bedrock') || NEEDED[table]!.some((key) => entry[key] !== undefined);
+  (table === 'model_providers' && ADJUSTABLE_PROVIDERS.has(name)) || NEEDED[table]!.some((key) => entry[key] !== undefined);
 
 /**
  * A session can turn off or adjust a layer's MCP server. When the layer later drops the server, only what the

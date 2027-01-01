@@ -240,6 +240,9 @@ describe('what a host cannot take', () => {
     ['a hook URL that is only a variable', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"http","url":"${HOOK_URL}"}]}]}}' }, 'layer-hooks-invalid'],
     ['a text continueOnBlock', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","prompt":"p","continueOnBlock":"yes"}]}]}}' }, 'layer-hooks-invalid'],
     ['a hook timeout of 0', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","timeout":0}]}]}}' }, 'layer-hooks-invalid'],
+    ['wrong shapes in settings.local.json', { 'settings.local.json': '{"mcpServers":[],"hooks":"SECRET"}' }, 'layer-local-invalid'],
+    ['a broken server in settings.local.json', { 'settings.local.json': '{"mcpServers":{"m":{"args":["SECRET"]}}}' }, 'layer-local-invalid'],
+    ['a broken hook in settings.local.json', { 'settings.local.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","x":"SECRET"}]}]}}' }, 'layer-local-invalid'],
     ['a name too long for a file', { 'agents/a.md': md('n'.repeat(300)) }, 'layer-content-name-too-long'],
     ['CLAUDE_PLUGIN_ROOT in a hook', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"$CLAUDE_PLUGIN_ROOT/x"}]}]}}' }, 'plugin-root-in-layer'],
   ])('refuses %s', async (_, files, code) => {

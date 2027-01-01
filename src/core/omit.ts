@@ -10,6 +10,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ClaudePermissions, Finding, HostId, LoadedLayer, OmitEntry, OmitInput } from '../types.ts';
 import { HOST_IDS } from '../types.ts';
+import { canCombine } from './combined.ts';
 import { HatsError } from './errors.ts';
 import { canonicalJson } from './hash.ts';
 
@@ -136,6 +137,8 @@ interface Omit {
   part: OmitInput;
   /** For a message. Never a value, which can be a secret. */
   what: string;
+  /** Set when it names a setting that layers don't combine, so it can't come another way (combined.ts). */
+  neverCombined?: true;
   /** Set when something it names was found in another layer: left out, or still there by another way. */
   found?: 'dropped' | 'kept';
   /** The contributor that has to have looked before "nothing has it" can be said. */
@@ -174,9 +177,9 @@ export class Omits {
   }
 
   #add(by: string, omit: OmitInput): void {
-    const add = (key: string, part: OmitInput, what: string, lookedAtBy?: string): void => {
+    const add = (key: string, part: OmitInput, what: string, lookedAtBy?: string, combined = true): void => {
       const all = this.#byKey.get(key) ?? [];
-      if (!all.some((o) => o.by === by)) all.push({ by, part, what, ...(lookedAtBy === undefined ? {} : { lookedAtBy }) });
+      if (!all.some((o) => o.by === by)) all.push({ by, part, what, ...(lookedAtBy === undefined ? {} : { lookedAtBy }), ...(combined ? {} : { neverCombined: true }) });
       this.#byKey.set(key, all);
     };
     /** Who reads what is at a settings path, besides core. */
@@ -190,8 +193,8 @@ export class Omits {
     for (const list of LISTS) for (const rule of omit.permissions?.['claude-code']?.[list] ?? []) add(permissionKey(list, rule), { permissions: { 'claude-code': { [list]: [rule] } } }, `a Claude Code ${list} rule`);
     for (const rule of omit.permissions?.codex ?? []) add(`codex-rule:${codexRuleKey(rule)}`, { permissions: { codex: [rule] } }, 'a Codex rule');
     for (const host of HOST_IDS) {
-      for (const path of omit.settings?.[host] ?? []) add(settingKey(host, path), { settings: { [host]: [path] } }, `the ${host} setting ${path.join('.')}`, reader(host, path[0]!));
-      for (const { at, value } of omit.entries?.[host] ?? []) add(entryKey(host, at, value), { entries: { [host]: [{ at, value }] } }, `an entry of ${at.join('.')} for ${host}`, reader(host, at[0]!));
+      for (const path of omit.settings?.[host] ?? []) add(settingKey(host, path), { settings: { [host]: [path] } }, `the ${host} setting ${path.join('.')}`, reader(host, path[0]!), canCombine(host, path));
+      for (const { at, value } of omit.entries?.[host] ?? []) add(entryKey(host, at, value), { entries: { [host]: [{ at, value }] } }, `an entry of ${at.join('.')} for ${host}`, reader(host, at[0]!), canCombine(host, at));
     }
   }
 
@@ -368,7 +371,7 @@ export class Omits {
   findings(): Finding[] {
     const findings: Finding[] = [];
     for (const omit of [...this.#byKey.values()].flat()) {
-      if (omit.found !== 'kept' && !this.#unmatched(omit)) continue;
+      if (omit.found === 'kept' ? omit.neverCombined : !this.#unmatched(omit)) continue;
       const message =
         omit.found === 'kept'
           ? `${omit.by} omits ${omit.what}, but the hat also gets it from a layer that ${omit.by} doesn't build on, or by another way, so it stays. Omit it in ${this.#hat} to leave it out.`

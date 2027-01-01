@@ -179,7 +179,7 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
     for (const { item, layer } of agents.worn) if (!tooLong('subagent', item.name, layer)) write(`agents/${segment(item.name)}.md`, item.files[0]!.content);
     if (servers.worn.length > 0) {
       const mcpServers = Object.fromEntries(servers.worn.map(({ item }) => [item.name, item.server]));
-      write(CLAUDE_MCP_FILE, `${JSON.stringify({ mcpServers }, null, 2)}\n`);
+      write(CLAUDE_MCP_FILE, `${JSON.stringify({ mcpServers }, null, 2)}\n`, 0o600); // A server can hold a secret.
     }
   } else {
     // A table in settings.codex.toml is written for Codex. One that says where to find the subagent or

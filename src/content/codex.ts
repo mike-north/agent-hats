@@ -20,7 +20,7 @@ export function codexAgentToml(agent: AgentItem, report: Report): string {
 const CODEX_HOOK_TYPES = new Set(['command', 'mcp_tool', 'prompt', 'agent']);
 
 /** Fields that change when or how a hook runs in Claude Code. Codex ignores fields it doesn't know. */
-const CLAUDE_ONLY_HOOK_FIELDS = ['if', 'once', 'args', 'shell'];
+export const CLAUDE_ONLY_HOOK_FIELDS = ['if', 'once', 'args', 'shell'];
 
 /** Drops hook handlers that would stop Codex from starting. items.ts has checked the shapes. */
 export function codexHooks(hooks: Readonly<Record<string, readonly unknown[]>>, report: Report): Record<string, unknown[]> {

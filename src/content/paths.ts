@@ -10,6 +10,12 @@ export const PLUGIN_ROOT_REF = /\$\{?CLAUDE_PLUGIN_ROOT\b/;
 /** The Claude root's file of layer MCP servers. The launcher copies them into .claude.json, where Claude keeps a user's own. */
 export const CLAUDE_MCP_FILE = 'agent-hats/mcp-servers.json';
 
+/**
+ * In a layer's folder: the `mcpServers` and `hooks` sessions added, in the form of .mcp.json and hooks/hooks.json, so
+ * both hosts get them. They can hold secrets, so the file is kept out of git.
+ */
+export const SHARED_LOCAL_FILE = 'settings.local.json';
+
 /** A layer's hooks/ and scripts/, relative to the root. */
 export function contentDir(layer: Pick<LoadedLayer, 'name'>): string {
   return `agent-hats/content/${layer.name}`;

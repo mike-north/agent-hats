@@ -5,7 +5,7 @@
  */
 import { stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { canCompare, hasSettings, keepChanges } from '../keep/index.ts';
+import { canCompare, hasSettings, keepChanges, looksReset } from '../keep/index.ts';
 import type { BuildContributor, BuildJson, HostId } from '../types.ts';
 import { readAsBuilt } from './as-built.ts';
 import { buildLocked } from './build.ts';
@@ -43,9 +43,10 @@ export interface EnsureBuiltOptions {
 
 export async function ensureBuilt(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
   const build = await readyBuild(options);
-  // Also for a build used because the hat couldn't be read, or was busy.
-  if (build && options.host !== undefined && !(await hasSettings(join(options.outDir, options.hat), build, [options.host]))) {
-    throw new MissingBuildError(`The settings file is missing from the build of hat "${options.hat}" in ${options.outDir}, so a session would start without what its layers set. ${options.rebuild === 'never' ? 'Launch it once without --no-rebuild.' : 'It is written again once the hat can be built.'}`);
+  const hatOut = join(options.outDir, options.hat);
+  // Also for a build used because the hat was busy, or couldn't be read or compared.
+  if (build && options.host !== undefined && (!(await hasSettings(hatOut, build, [options.host])) || (await looksReset(hatOut, options.host)))) {
+    throw new MissingBuildError(`A settings file is missing from the build of hat "${options.hat}" in ${options.outDir}, or was reset, so a session would start without what its layers set. ${options.rebuild === 'never' ? 'Launch it once without --no-rebuild.' : 'It is written again at the next launch that can build the hat.'}`);
   }
   return build;
 }
@@ -69,6 +70,9 @@ async function oldestFirst(outDirs: readonly string[], hat: string): Promise<str
   const dated = await Promise.all(outDirs.map(async (dir) => ({ dir, at: Math.max(await written(dir, '.claude/settings.json'), await written(dir, '.codex/config.toml')) })));
   return dated.sort((a, b) => a.at - b.at).map(({ dir }) => dir);
 }
+
+/** Soft findings that change what the person gets, or what happened to something of theirs. */
+const SAID: ReadonlySet<string> = new Set(['session-setting-unused', 'your-file-replaced', 'root-set-aside', 'instructions-replaced', 'setting-not-combined', 'setting-incomplete', 'codex-needs-layer-setting', 'edited-file-copied']);
 
 async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
   const { outDir, log } = options;
@@ -100,9 +104,13 @@ async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson
     isBuilt = check.recorded !== undefined;
     reasons = check.reasons ?? [];
     const existing = await readBuildJson(hatOut);
-    if (existing && (!(await hasSettings(hatOut, existing)) || (await readAsBuilt(hatOut))?.reset)) {
+    const asBuilt = await readAsBuilt(hatOut);
+    if (existing && (!(await hasSettings(hatOut, existing)) || asBuilt?.reset)) {
       fresh = false;
       reasons = [...reasons, 'a settings file is missing from the build, or was reset'];
+    } else if (fresh && asBuilt?.kept) {
+      fresh = false;
+      reasons = ['what was kept from this build may have been changed or removed since'];
     }
   } catch (error) {
     const existing = await readBuildJson(hatOut);
@@ -119,7 +127,7 @@ async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson
   const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
-    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'instructions-replaced' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (SAID.has(f.code)) log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;
