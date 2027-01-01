@@ -305,10 +305,13 @@ export class Omits {
         }
       }
     }
+    /** Where sessions put added text before it had a file of its own. */
+    const onlyForHost = (by: string): string =>
+      layers.find((l) => l.name === by)!.instructions.shared.trim() === '' ? ` If sessions wrote the text in ${by}'s instructions.<host>.md, rename that file to instructions.added.md, which replaces nothing.` : '';
     const findings = [...replaced].map(([by, files]): Finding => ({
       severity: 'soft',
       code: 'instructions-replaced',
-      message: `${by} has instructions of its own, so these don't apply: ${[...files].sort().join(', ')}. To keep them, include them in ${by}'s instructions.md.tmpl, or instructions.<host>.md.tmpl for what one host gets, such as {{ include ${[...files].sort()[0]} }}.`,
+      message: `${by} has instructions of its own, so these don't apply: ${[...files].sort().join(', ')}. To keep them, include them in ${by}'s instructions.md.tmpl, or instructions.<host>.md.tmpl for what one host gets, such as {{ include ${[...files].sort()[0]} }}.${onlyForHost(by)}`,
       layer: by,
     }));
     return { layers: result, findings };

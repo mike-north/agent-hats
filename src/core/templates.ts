@@ -160,13 +160,14 @@ export class Templates {
   }
 
   #part(from: string, text: string, content: boolean, chain: readonly string[], heading: string | undefined, fail: (message: string) => never): string {
-    if (!content && text.search(LAYER_ROOT_REF) >= 0) {
+    // It means the folder of the layer that wrote it.
+    const own = content ? text.replace(LAYER_ROOT_REF, () => `\${LAYER_ROOT:${from}}`) : text;
+    const part = heading === undefined ? own.trim() : section(own, heading.trim(), fail);
+    if (!content && part.search(LAYER_ROOT_REF) >= 0) {
       const [, by, path] = /^([^/]+)\/(.*)$/.exec(chain[0]!)!;
       this.#note(by!, 'layer-root-not-replaced', path!, `${path} includes text from ${from} with \${LAYER_ROOT}, which is replaced only in skills, subagents and commands, so it stays as text`);
     }
-    // It means the folder of the layer that wrote it.
-    const own = content ? text.replace(LAYER_ROOT_REF, () => `\${LAYER_ROOT:${from}}`) : text;
-    return heading === undefined ? own.trim() : section(own, heading.trim(), fail);
+    return part;
   }
 }
 
@@ -213,6 +214,10 @@ function section(text: string, heading: string, fail: (message: string) => never
   let fence: string | undefined;
   let comment = false;
   for (const [line, content] of lines.entries()) {
+    if (fence === undefined && (comment || /^ {0,3}<!--/.test(content))) {
+      comment = !content.includes('-->');
+      continue;
+    }
     const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
     if (mark) {
       if (fence === undefined) fence = mark[1];
@@ -220,14 +225,10 @@ function section(text: string, heading: string, fail: (message: string) => never
       continue;
     }
     if (fence !== undefined) continue;
-    const inside: boolean = comment;
-    const open = content.lastIndexOf('<!--');
-    if (open >= 0 || comment) comment = content.lastIndexOf('-->') < Math.max(open, 0);
-    if (inside) continue;
     const before = lines[line - 1] ?? '';
     const under = /^ {0,3}(=+|-+)[ \t]*$/.exec(content);
-    // A line of text underlined. Under anything else, dashes are a rule or a table.
-    if (under && /^ {0,3}\S/.test(before) && !/^ {0,3}([#>|]|[*+-][ \t]|\d+[.)][ \t]|`{3}|~{3}|[-=*_]+[ \t]*$)|-->/.test(before)) {
+    // One line of text by itself, underlined. Under anything else, dashes are a rule, a table or part of a list.
+    if (under && (lines[line - 2] ?? '').trim() === '' && /^ {0,3}\S/.test(before) && !/^ {0,3}([#>|<]|[*+-][ \t]|\d+[.)][ \t]|`{3}|~{3}|[-=*_]+[ \t]*$)/.test(before)) {
       headings.push({ line: line - 1, level: under[1]!.startsWith('=') ? 1 : 2, title: before.trim() });
       continue;
     }

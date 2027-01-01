@@ -103,6 +103,9 @@ describe('templates', () => {
       'layers/pm/rules/b.md.tmpl': '{{ include base/rules/h.md#One }}',
     });
     expect(text(r, '.claude/rules/agent-hats/03-pm/a.md')).toBe('Two\n---\n\nb\n\n<!--\n# Not one\n-->');
+    const body = '# A\n\n- item\n  more\n---\n\n> quote\non\n---\n\n</details>\n---\n\nWrite `<!--` to start.\n\n<!--\n```\n-->\n\nEnd of A.';
+    const odd = await build({ 'layers/base/rules/h.md': `${body}\n\n# B\n\nb`, 'layers/pm/rules/a.md.tmpl': '{{ include base/rules/h.md#A }}' });
+    expect(text(odd, '.claude/rules/agent-hats/03-pm/a.md')).toBe(body);
     expect(text(r, '.claude/rules/agent-hats/03-pm/b.md')).toMatch(/^One\n===[^]*Not one\n-->$/);
   });
 

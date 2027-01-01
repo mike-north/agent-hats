@@ -372,10 +372,13 @@ async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
   const was = ((await readTextIfExists(join(ctx.hatDir, ADDED_INSTRUCTIONS))) ?? '').trim();
   const [a, b] = [first, second].map((g) => text(g.writes.get(ADDED_INSTRUCTIONS)?.content ?? new Uint8Array()).trim());
   const onlyAdds = (next: string): boolean => was === '' || next === was || next.startsWith(`${was}\n`);
-  /** `to` with the paragraphs that `from` adds and `to` doesn't have. */
+  const addedBy = (next: string): string[] => (onlyAdds(next) ? next.slice(was.length).trim().split(/\n{2,}/).filter(Boolean) : []);
+  /** `to` with what `from` adds, without what both add first. A paragraph found anywhere else can belong to another heading, so it stays. */
   const more = (to: string, from: string): string => {
-    const has = new Set(to.split(/\n{2,}/));
-    return [to, ...from.slice(was.length).trim().split(/\n{2,}/).filter((p) => !has.has(p))].filter(Boolean).join('\n\n');
+    const [theirs, ours] = [addedBy(to), addedBy(from)];
+    let same = 0;
+    while (same < ours.length && ours[same] === theirs[same]) same++;
+    return [to, ...ours.slice(same)].filter(Boolean).join('\n\n');
   };
   const both = a === b ? a! : onlyAdds(b!) ? more(a!, b!) : onlyAdds(a!) ? more(b!, a!) : undefined;
   // Two different edits of the same text. The first is kept, and the other is said to be refused.

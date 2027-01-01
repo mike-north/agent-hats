@@ -302,6 +302,10 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await add('pm/.codex/AGENTS.md', 'Both.\n\nMore.');
     await buildOne();
     expect(await inRepo('layers/pm/instructions.added.md')).toBe('Use npm or pnpm\n\nX para.\n\nShared.\n\nBoth.\n\nMore.\n');
+    await add('pm/.claude/CLAUDE.md', '## Lint\n\nRun it.');
+    await add('pm/.codex/AGENTS.md', '## Build\n\nRun it.\n\n## Last\n\nShared.');
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.added.md')).toContain('## Lint\n\nRun it.\n\n## Build\n\nRun it.\n\n## Last\n\nShared.\n');
   });
 
   it("leaves the hat's own file to edits of its text", async () => {
