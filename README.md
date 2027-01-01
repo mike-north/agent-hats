@@ -188,7 +188,8 @@ hats run pm --host claude --account work
 
 Claude keeps one sign-in for each config folder, so each hat and account has its own, on each machine.
 Sign in with `/login` the first time you use a pair. Without `--account` and without a default, a hat
-uses the one sign-in it has always had. Each account has its own build too: `hats run` makes it when
+uses its own single sign-in. A default covers every Claude hat, so to keep one on its own sign-in, set it
+to `null` in `hats`, or pass `--no-account` for one launch. Each account has its own build too: `hats run` makes it when
 it's missing or out of date, or make it ahead of time with `hats build pm --account work`.
 
 ### Remote Control

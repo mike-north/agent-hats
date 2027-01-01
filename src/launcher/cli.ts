@@ -35,6 +35,7 @@ Run options:
                             ~/.config/agent-hats/accounts.json. You sign in separately for
                             each hat, account and machine (default: AGENT_HATS_ACCOUNT, then
                             the defaults in that file, then the hat's own login)
+  --no-account              Use the hat's own login, whatever the defaults say
   --no-watch                Sync trust at launch and exit only, not while the session runs
   --no-rebuild              Use build.json as it is, even when the layers changed
   --offline                 Check freshness without looking up git marketplaces
@@ -55,6 +56,7 @@ const RUN_OPTIONS = {
   login: { type: 'string' },
   home: { type: 'string' },
   account: { type: 'string' },
+  'no-account': { type: 'boolean', default: false },
   isolated: { type: 'boolean', default: false },
   'no-rebuild': { type: 'boolean', default: false },
   'no-watch': { type: 'boolean', default: false },
@@ -107,6 +109,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       const [hat] = positionals;
       if (!hat) throw new Error('hats run needs a hat name.');
       const host = hostFromCli(values.host);
+      if (values['no-account'] && values.account !== undefined) throw new Error('--account and --no-account choose different logins; pass one.');
       // Codex has no accounts here: runHat ignores a default and refuses an explicit one.
       const account = values.account !== undefined && host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
       return await runHat({
@@ -115,12 +118,13 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
         hat,
         host,
         account,
-        defaultAccount: () => chooseAccount({ hat, env }),
+        ...(values['no-account'] ? {} : { defaultAccount: () => chooseAccount({ hat, env }) }),
         repoDir: resolve(values.repo ?? '.'),
         cwd: values.cwd ? resolve(values.cwd) : seams.cwd,
       });
     }
 
+    if (values['no-account']) throw new Error('--no-account is for hats run; a resumed session stays on its account, or moves with --account.');
     const real = await resolveRealHomes(env);
     const state = seams.stateDir ?? stateDir(env, real.home);
     const records = await listSessions(state);

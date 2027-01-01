@@ -25,7 +25,7 @@ import { CLAUDE_MCP_FILE } from '../content/paths.ts';
 import { describeClaudeJsonChanges, diffClaudeJson } from '../sync/claude-json-changes.ts';
 import { carryCodexTrustIn, readTrust, writeBackCodexTrust } from '../sync/codex-trust.ts';
 import { assertLinksNotInUse, createSessionHome, type HostHomes, homeOfSession, isLegacyIsolated, parseHome, realTrustFile, resolveSessionHome, sessionNamedByArgs, trustFileOf } from './home.ts';
-import { accountOutDir, accountStateDir, OVERRIDING_AUTH_ENV, remoteControlBlockers, signedInEmail, signInOverrides } from './accounts.ts';
+import { accountOutDir, accountsFile, accountStateDir, outDirsOfAccounts, OVERRIDING_AUTH_ENV, readAccounts, remoteControlBlockers, signedInEmail, signInOverrides } from './accounts.ts';
 import { ownSkillsOff } from './codex-skills.ts';
 import { modelArgs } from './model-band.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
@@ -267,7 +267,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     throw new Error(`Account ${account}${from} needs the per-root login strategy, not ${strategy.name}: each account keeps its own sign-in.`);
   }
   const outDir = accountOutDir(baseOutDir, account);
-  const buildJson = await ensureBuilt({ hat: options.hat, repoDir, outDir, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
+  const otherOutDirs = (await outDirsOfAccounts(baseOutDir)).filter((dir) => dir !== outDir);
+  const buildJson = await ensureBuilt({ hat: options.hat, repoDir, outDir, otherOutDirs, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors, log });
   const status = buildJson?.hosts?.[options.host];
   if (!buildJson || status?.status !== 'built') throw new MissingBuildError(missingBuildMessage(options.hat, options.host, buildJson, outDir, account));
   const remoteControl = options.host === 'claude-code' ? buildJson.remoteControl : undefined;
@@ -350,8 +351,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   // Every account's transcripts are in the same home, so an earlier conversation may be another account's.
-  const usesAccounts = account !== undefined || records.some((r) => r.account !== undefined);
-  if (options.host === 'claude-code' && (remoteControl || usesAccounts)) {
+  const usesAccounts = async () => account !== undefined || (await readAccounts(accountsFile(env)).then((c) => c.accounts.length > 0, () => true));
+  if (options.host === 'claude-code' && (remoteControl || (await usesAccounts()))) {
     const email = signedInEmail(await readClaudeJson(join(root, '.claude.json')).catch(() => undefined));
     if (account !== undefined) notes.push(`${options.hat} on account ${account} (${email ? `last signed in as ${email}` : 'no sign-in recorded yet'})`);
     if (!email && account !== undefined && !remoteControl) notes.push('sign in with /login; Claude keeps one sign-in for each hat, account and machine');

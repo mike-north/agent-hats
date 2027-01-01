@@ -9,6 +9,7 @@
  * Names and defaults live in $XDG_CONFIG_HOME/agent-hats/accounts.json on the person's machine,
  * never in a hats repo, and hold no credentials.
  */
+import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { readTextIfExists } from '../sync/fsutil.ts';
@@ -24,8 +25,8 @@ export interface AccountsConfig {
   accounts: readonly string[];
   /** Used when nothing more specific names one. */
   default?: string;
-  /** Default account per hat. */
-  hats: Readonly<Record<string, string>>;
+  /** Default account per hat. Null: the hat's own login, also when there is a `default`. */
+  hats: Readonly<Record<string, string | null>>;
 }
 
 /** $XDG_CONFIG_HOME/agent-hats/accounts.json (default ~/.config/agent-hats/accounts.json). */
@@ -64,7 +65,7 @@ export async function readAccounts(file: string): Promise<AccountsConfig> {
   return {
     accounts: accounts as string[],
     ...(fallback === undefined ? {} : { default: listed(fallback, '"default"') }),
-    hats: Object.fromEntries(Object.entries(hats).map(([hat, name]) => [hat, listed(name, `"hats.${hat}"`)])),
+    hats: Object.fromEntries(Object.entries(hats).map(([hat, name]) => [hat, name === null ? null : listed(name, `"hats.${hat}"`)])),
   };
 }
 
@@ -77,7 +78,7 @@ export async function chooseAccount(options: { requested?: string; hat: string; 
   if (requested !== undefined) return checkAccount(requested, env, { home: options.home });
   if (env[ACCOUNT_ENV]) return checkAccount(env[ACCOUNT_ENV], env, { home: options.home, from: ` (from ${ACCOUNT_ENV})` });
   const config = await readAccounts(accountsFile(env, options.home));
-  return Object.hasOwn(config.hats, hat) ? config.hats[hat] : config.default;
+  return Object.hasOwn(config.hats, hat) ? (config.hats[hat] ?? undefined) : config.default;
 }
 
 /** Returns `name` when accounts.json lists it, and throws when it doesn't, so that a typo doesn't start a new sign-in. */
@@ -92,6 +93,12 @@ export async function checkAccount(name: string, env: Env, options: { home?: str
 /** Build output for one account. The dot keeps it apart from hats, whose names can't start with one. */
 export function accountOutDir(outDir: string, account: string | undefined): string {
   return account === undefined ? outDir : join(outDir, '.accounts', account);
+}
+
+/** Every output folder that can hold a copy of a hat: the plain one, then one per account. */
+export async function outDirsOfAccounts(outDir: string): Promise<string[]> {
+  const names = await readdir(join(outDir, '.accounts')).catch(() => []);
+  return [outDir, ...names.sort().map((name) => accountOutDir(outDir, name))];
 }
 
 /** Login state for one account. Session records stay in the shared state folder. */

@@ -44,6 +44,14 @@ describe('accounts.json', () => {
   });
 });
 
+describe('keeping a hat on its own login', () => {
+  it('takes null for a hat as no account', async () => {
+    const env = await home({ accounts: ['work'], default: 'work', hats: { pm: null } });
+    expect(await chooseAccount({ hat: 'pm', env })).toBeUndefined();
+    expect(await chooseAccount({ hat: 'reviewer', env })).toBe('work');
+  });
+});
+
 describe('what replaces the sign-in or turns Remote Control off', () => {
   // From Claude's docs: authentication precedence, and Remote Control's requirements and errors.
   it('drops every credential and provider variable that outranks /login', () => {
@@ -183,9 +191,10 @@ describe('hats run --account', () => {
   it("names what in the hat's own settings replaces the account's sign-in", async () => {
     const w = await world(undefined, false);
     const file = join(w.repo, 'layers', 'code-reviewer', 'layer.json');
-    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), settings: { 'claude-code': { apiKeyHelper: './key.sh' } } }));
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), settings: { 'claude-code': { apiKeyHelper: './key.sh', env: { ANTHROPIC_AUTH_TOKEN: 'hunter2' } } } }));
     await w.hats([...RUN, '--account', 'work']);
-    expect(w.logs.join('\n')).toContain("won't use account work's sign-in while the hat sets apiKeyHelper");
+    expect(w.logs.join('\n')).toContain("won't use account work's sign-in while the hat sets ANTHROPIC_AUTH_TOKEN, apiKeyHelper");
+    expect(w.logs.join('\n')).not.toContain('hunter2');
   });
 
   it('keeps one sign-in, and the shell credentials, when no account is named', async () => {
@@ -195,6 +204,31 @@ describe('hats run --account', () => {
     expect(w.seen[0]?.root).not.toContain('.accounts');
     expect(w.seen[0]?.env.ANTHROPIC_API_KEY).toBe('k');
     expect((await listSessions(w.state))[0]).not.toHaveProperty('account');
+  });
+
+  it('uses the own login with --no-account, and warns there about earlier conversations', async () => {
+    const w = await world({ accounts: ['work'], default: 'work' }, false);
+    expect(await w.hats([...RUN, '--no-account', '--', '--continue'])).toBe(0);
+    expect(w.seen[0]?.root).not.toContain('.accounts');
+    expect(w.logs.join('\n')).toContain("goes to the hat's own sign-in whichever account it began on");
+    expect(await w.hats([...RUN, '--no-account', '--account', 'work'])).toBe(1);
+    expect(await w.hats(['resume', '--no-account'])).toBe(1);
+    expect(w.seen).toHaveLength(1);
+  });
+
+  it.each([['the plain copy', [], ['--account', 'work']], ["another account's copy", ['--account', 'work'], ['--account', 'personal']]])('keeps what was left in %s before a newer change elsewhere', async (_name, older, newer) => {
+    const w = await world(undefined, false);
+    await w.hats([...RUN, ...older]);
+    await w.hats([...RUN, ...newer]);
+    const theme = async (root: string | undefined, value: string) => {
+      const file = join(root as string, 'settings.json');
+      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), theme: value }));
+    };
+    await theme(w.seen[0]?.root, 'light'); // As a session that crashed leaves it.
+    await w.hats([...RUN, ...newer]);
+    await theme(w.seen[1]?.root, 'dark');
+    await w.hats([...RUN, ...older]);
+    expect(JSON.parse(await readFile(join(w.seen[0]?.root as string, 'settings.json'), 'utf8')).theme).toBe('dark');
   });
 
   it('builds only the copy it launches, and uses one built ahead of time', async () => {

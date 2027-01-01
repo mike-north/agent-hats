@@ -27,7 +27,7 @@ Build options:
   --out <dir>         Output folder (default: $AGENT_HATS_OUT, then <repo>/out). Pick it once: Claude
                       keys its login to the config folder's path, so moving out signs you out.
   --account <name>    Build the copy used by \`hats run --account <name>\` (Claude accounts are
-                      listed in ~/.config/agent-hats/accounts.json)
+                      listed in ~/.config/agent-hats/accounts.json). Without it, the plain copy
   --catalog <file>    Harness catalog JSON (default: the built-in catalog)
   --no-contributors   Skip sibling contributors (plugins, hooks)
   --dry-run           Compute and report without writing
@@ -86,6 +86,13 @@ export async function main(argv: readonly string[]): Promise<number> {
   const results = await buildAll({ repoDir, outDir, catalog, contributors, hats: rest, dryRun: values['dry-run'] });
   if (values.json) process.stdout.write(`${JSON.stringify(results.map((r) => r.build), null, 2)}\n`);
   else for (const result of results) process.stdout.write(summarize(result, values['dry-run']));
+  if (values.account === undefined && !values.json) {
+    const { chooseAccount } = await import('./launcher/accounts.ts');
+    for (const { hat } of results) {
+      const account = await chooseAccount({ hat, env: process.env }).catch(() => undefined);
+      if (account !== undefined) process.stderr.write(`hats: this is the plain copy of ${hat}. Claude launches use its copy for your default account, ${account}: \`hats build ${hat} --account ${account}\`, or the next launch builds it.\n`);
+    }
+  }
   if (results.length === 0) process.stderr.write(`No hats found under ${resolve(repoDir, 'layers')}.\n`);
   return results.some((r) => r.failed) ? 1 : 0;
 }

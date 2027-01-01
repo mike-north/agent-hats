@@ -10,7 +10,7 @@ A build writes `out/<hat>/as-built.json`: a hash of each file it wrote, and the 
 settings and instructions. `keepChanges()` compares the roots with it after a session, before the
 launcher's freshness check and before every build. What differs goes into the hat's folder, and
 `as-built.json` then describes the root as it is now, so nothing is found twice. A change made without
-`hats run`, or in a session that crashed, is found at the next launch or build.
+`hats run`, or in a session that crashed, is found at the next launch, whichever account that is on, or the next build of that copy.
 
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |

@@ -16,6 +16,8 @@ export interface EnsureBuiltOptions {
   hat: string;
   repoDir: string;
   outDir: string;
+  /** Other output folders that hold a build of this hat. What sessions changed there is kept first, so that it can't replace something newer later. */
+  otherOutDirs?: readonly string[];
   /** Harness catalog file. */
   catalog?: string;
   /** 'never' returns the build as it is, if there is one. */
@@ -45,6 +47,14 @@ async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson
   const hatOut = join(outDir, options.hat);
   const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
   await assertIsHat(options.repoDir, options.hat);
+  for (const dir of options.otherOutDirs ?? []) {
+    try {
+      const { lines } = await keepChanges({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: join(dir, options.hat), catalog });
+      for (const line of lines) log(`hats: ${line}`);
+    } catch (error) {
+      log(`hats: couldn't keep what was changed in ${join(dir, options.hat)}: ${(error as Error).message}`);
+    }
+  }
   // Before the freshness check: what it keeps goes into the hat, so the hat is then newer than its build.
   let said: string[] = [];
   try {
