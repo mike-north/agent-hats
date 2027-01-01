@@ -186,7 +186,7 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
       if (stands) continue;
       const server = codexMcpServer(item.name, item.server, join(ctx.profileOutDir, rootDir), soft(layer, '.mcp.json'));
       if (server !== undefined) table[item.name] = adds.reduce(without, server);
-      else if (adds.length > 0) {
+      else if (ctx.profile.layers.some((l) => declares(l, item.name))) {
         const message = `${layer.name}: [mcp_servers.${item.name}] in settings.codex.toml has no command or url, and Codex can't take ${item.name} from .mcp.json, so Codex would refuse to start. Remove that table or complete it`;
         findings.push({ severity: 'hard', code: 'codex-mcp-incomplete', message, host, layer: layer.name, path: item.name });
       }
@@ -197,6 +197,17 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
   return { changes, findings, ...(Object.keys(settings).length > 0 ? { settings } : {}) };
 }
 
+
+/** Whether a layer as written has a table for the server. What only a session set is left out of the build when it can't work. */
+function declares(layer: LoadedLayer, server: string): boolean {
+  const tableIn = (settings: Readonly<Record<string, unknown>> | undefined): Record<string, unknown> => {
+    const servers = settings?.['mcp_servers'];
+    const table = isRecord(servers) && Object.hasOwn(servers, server) ? servers[server] : undefined;
+    return isRecord(table) ? table : {};
+  };
+  const session = tableIn(layer.sessionSettings?.codex);
+  return Object.keys(tableIn(layer.settings.codex)).some((key) => !Object.hasOwn(session, key));
+}
 
 /** `ours` minus what `theirs` sets, so merging the two never overrides or doubles a value of theirs. */
 function without(ours: Record<string, unknown>, theirs: Record<string, unknown>): Record<string, unknown> {

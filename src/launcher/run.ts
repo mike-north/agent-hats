@@ -15,7 +15,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BuildContributor, BuildJson, HostBuildStatus, HostId } from '../types.ts';
 import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { buildLocked } from '../core/build.ts';
-import { withProfileLock } from '../core/lock.ts';
+import { ProfileBusyError, withProfileLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { canCompare, keepChanges } from '../keep/index.ts';
 import { loadRepoConfig } from '../core/load.ts';
@@ -151,15 +151,24 @@ function missingBuildMessage(profile: string, host: HostId, build: BuildJson | u
 
 export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
   if (options.rebuild === 'never') return readBuildJson(join(outDir, options.profile));
-  return withProfileLock(options.repoDir, options.profile, () => freshBuildLocked(options, outDir, log));
+  try {
+    return await withProfileLock(options.repoDir, options.profile, () => freshBuildLocked(options, outDir, log), 20_000);
+  } catch (error) {
+    const existing = error instanceof ProfileBusyError ? await readBuildJson(join(outDir, options.profile)) : undefined;
+    if (!existing) throw error;
+    log(`hats: ${(error as Error).message}; using the existing build.`);
+    return existing;
+  }
 }
 
 async function freshBuildLocked(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
   const profileOut = join(outDir, options.profile);
   const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
   // Before the freshness check: what it keeps goes into the profile, so the profile is then newer than its build.
+  let said: string[] = [];
   try {
-    for (const line of await keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir: profileOut, catalog })) log(`hats: ${line}`);
+    said = await keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir: profileOut, catalog });
+    for (const line of said) log(`hats: ${line}`);
   } catch (error) {
     log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
     return readBuildJson(profileOut);
@@ -181,7 +190,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   for (const reason of reasons) log(`hats:   ${reason}`);
   const contributors = options.contributors ?? (await (await import('../contributors.ts')).defaultContributors());
   const result = await buildLocked({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, contributors });
-  for (const line of result.kept ?? []) log(`hats: ${line}`);
+  for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
     if (f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);

@@ -214,7 +214,7 @@ async function buildHost(
   const merged = mergeSettings(host, settingsSources, { settledBy: `profile ${profile.name}` });
   findings.push(...merged.findings);
   const settings = merged.settings;
-  if (host === 'codex') findings.push(...dropStrandedServers(profile, settings));
+  if (host === 'codex') findings.push(...dropStranded(profile, settings));
   const model = applyModel(host, settings, choice, settingsSources);
   findings.push(...model.findings);
   Object.assign(launch.env, model.env);
@@ -272,24 +272,29 @@ async function buildHost(
   return { changes: [...byPath.values()], findings, launch: hints, permissionSources, sources };
 }
 
+/** What a Codex table needs one of. Codex refuses its whole config, or a command, over one without. */
+const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['command', 'url'], model_providers: ['name'], marketplaces: ['source'] };
+
 /**
- * A session can turn off or adjust a hat's MCP server. When the hat later drops the server, what the session
- * set is left without a command or url, and Codex refuses to start on that.
+ * A session can turn off or adjust a hat's MCP server. When the hat later drops the server, only what the
+ * session set is left, which Codex can't use. The same goes for the other tables in NEEDED.
  */
-function dropStrandedServers(profile: ResolvedProfile, settings: Record<string, unknown>): Finding[] {
-  const session = profile.layers.at(-1)?.sessionSettings?.codex?.['mcp_servers'];
-  const servers = settings['mcp_servers'];
-  if (!isObject(session) || !isObject(servers)) return [];
+function dropStranded(profile: ResolvedProfile, settings: Record<string, unknown>): Finding[] {
+  const session = profile.layers.at(-1)?.sessionSettings?.codex;
   const findings: Finding[] = [];
-  const kept = { ...servers };
-  for (const name of Object.keys(session)) {
-    const server = kept[name];
-    if (!isObject(server) || server['command'] !== undefined || server['url'] !== undefined) continue;
-    delete kept[name];
-    findings.push({ severity: 'soft', code: 'session-server-unused', message: `A session changed MCP server ${name}, which no hat brings any more, so that change is left out.`, host: 'codex', layer: profile.name, path: name });
+  for (const [table, needed] of Object.entries(NEEDED)) {
+    const [set, all] = [session?.[table], settings[table]];
+    if (!isObject(set) || !isObject(all)) continue;
+    const kept = { ...all };
+    for (const name of Object.keys(set)) {
+      const entry = kept[name];
+      if (!isObject(entry) || needed.some((key) => entry[key] !== undefined)) continue;
+      delete kept[name];
+      findings.push({ severity: 'soft', code: 'session-setting-unused', message: `A session changed ${table}.${name}, which no hat brings to Codex any more, so that change is left out.`, host: 'codex', layer: profile.name, path: `${table}.${name}` });
+    }
+    if (Object.keys(kept).length > 0) settings[table] = kept;
+    else delete settings[table];
   }
-  if (Object.keys(kept).length > 0) settings['mcp_servers'] = kept;
-  else delete settings['mcp_servers'];
   return findings;
 }
 

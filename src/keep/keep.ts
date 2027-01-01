@@ -158,7 +158,8 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
   const landed = entries.filter((e) => e.kept && e.in !== 'host');
   if (landed.length > 0) lines.unshift(`kept in profile "${options.profile}": ${describe(landed)} (in ${profileDir})`);
   for (const reason of new Set(entries.filter((e) => !e.kept).map((e) => e.reason))) {
-    lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason}${copies.get(reason ?? '')?.length ? `. Your version is in ${copies.get(reason ?? '')!.join(', ')}` : ''}`);
+    const where = copies.get(reason ?? '') ?? [];
+    lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
   }
   return lines;
 }
@@ -455,10 +456,10 @@ async function changedApprovals(ctx: Ctx): Promise<Group | undefined> {
   const file = LOCAL_FILES.codex.rules;
   const own = await readTextIfExists(join(ctx.profileDir, file));
   let next = now ?? '';
-  if (own !== undefined && own !== was) {
-    // Another output folder of this profile added to it since: take over only what changed here.
+  if (own !== was) {
+    // Another output folder of this profile, or a person, changed it since: take over only what changed here.
     const lines = (value: string): string[] => value.split('\n').filter((line) => line.trim() !== '');
-    const [before, after, theirs] = [lines(was ?? ''), lines(now ?? ''), lines(own)];
+    const [before, after, theirs] = [lines(was ?? ''), lines(now ?? ''), lines(own ?? '')];
     const merged = [...theirs.filter((line) => after.includes(line) || !before.includes(line)), ...after.filter((line) => !before.includes(line) && !theirs.includes(line))];
     next = merged.length > 0 ? `${merged.join('\n')}\n` : '';
   }
@@ -687,28 +688,35 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
   const scratch = await mkdtemp(join(tmpdir(), 'agent-hats-keep-'));
   try {
     const copy = join(scratch, basename(ctx.profileDir));
-    await cp(ctx.profileDir, copy, { recursive: true, filter: (from) => from === ctx.profileDir || !isIgnored(basename(from)) });
+    // Links as written: made absolute, they would lead out of the copy.
+    await cp(ctx.profileDir, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => from === ctx.profileDir || !isIgnored(basename(from)) });
     await makeWritable(copy);
     const definition = await findDefinitionFile(ctx.profileDir, 'profile');
     const value = definition === undefined ? undefined : await loadDefinitionModule(definition);
     // The hats and contributors count too: a setting can be fine by itself and not with what a hat brings.
     const contributors = await (await import('../contributors.ts')).defaultContributors({ offline: true });
-    const problems = async (): Promise<Set<string>> => {
-      try {
-        const result = await compile({ repoDir: ctx.repoDir, profile: options.profile, outDir: dirname(ctx.out), catalog: options.catalog, contributors, profileFrom: copy });
-        const whole = [
-          ...result.build.findings.filter((f) => f.severity === 'hard').map((f) => f.message),
-          ...HOST_IDS.flatMap((host) => (result.build.hosts[host].status === 'built' ? [] : [`the profile would no longer build for ${host}`])),
-        ];
-        const items = await readLayerItems(await loadLayer('profile', copy, value));
-        const long = HOST_IDS.flatMap((host) => [...(items?.hosts[host]?.skills ?? []), ...(items?.hosts[host]?.agents ?? [])]).filter((item) => segment(item.name).length > 200);
-        return new Set([...whole, ...(items?.findings ?? []).filter((f) => f.severity === 'hard').map((f) => f.message), ...long.map((item) => `name too long: ${item.name.slice(0, 40)}`)]);
-      } catch (error) {
-        return new Set([errorLine(error)]);
-      }
+    const problemsIn = async (dir: string): Promise<Set<string>> => {
+      const result = await compile({ repoDir: ctx.repoDir, profile: options.profile, outDir: dirname(ctx.out), catalog: options.catalog, contributors, profileFrom: dir });
+      const whole = [
+        ...result.build.findings.filter((f) => f.severity === 'hard').map((f) => f.message),
+        ...HOST_IDS.flatMap((host) => (result.build.hosts[host].status === 'built' ? [] : [`the profile would no longer build for ${host}`])),
+      ];
+      const items = await readLayerItems(await loadLayer('profile', dir, value));
+      const long = HOST_IDS.flatMap((host) => [...(items?.hosts[host]?.skills ?? []), ...(items?.hosts[host]?.agents ?? [])]).filter((item) => segment(item.name).length > 200);
+      return new Set([...whole, ...(items?.findings ?? []).filter((f) => f.severity === 'hard').map((f) => f.message), ...long.map((item) => `name too long: ${item.name.slice(0, 40)}`)]);
     };
-    const before = await problems();
-    const fresh = async (): Promise<string | undefined> => [...(await problems())].find((p) => !before.has(p));
+    // Throws when the profile itself is broken: one error can hide another, so nothing can be tried. The
+    // next comparison finds the same changes again, and a build of it fails before it writes anything.
+    const before = await problemsIn(copy);
+    if (before.size > 0) {
+      const real = new Set([...(await problemsIn(ctx.profileDir))].map((p) => p.replaceAll(ctx.profileDir, copy)));
+      const odd = [...before].find((p) => !real.has(p));
+      if (odd !== undefined) {
+        const reason = `the profile's folder couldn't be copied to try it out (${odd.replaceAll(copy, ctx.profileDir)})`;
+        return { kept, refused: [...refused, ...wanted.map((group) => ({ group: { ...group, copyAside: true }, reason }))] };
+      }
+    }
+    const fresh = async (): Promise<string | undefined> => [...(await problemsIn(copy))].find((p) => !before.has(p));
     const taken = new Set<string>();
     const possible: Group[] = [];
     for (const group of wanted) {

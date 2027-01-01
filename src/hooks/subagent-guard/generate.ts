@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import type { ContributorResult, Finding, HostId, LoadedLayer } from '../../types.ts';
 import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../../types.ts';
+import { LOCAL_FILES } from '../../core/load.ts';
 import type { MergedSubagentLimits } from './limits.ts';
 import type { GuardEvent, GuardRules } from './runtime.mjs';
 import { RULES_FILENAME } from './runtime.mjs';
@@ -93,8 +94,14 @@ export function buildRules(host: HostId, profile: string, inputsHash: string | u
   return rules;
 }
 
+/** Says which file to edit when a session set it. */
+function fromSession(layer: Pick<LoadedLayer, 'sessionSettings'>, host: HostId, read: (settings: Readonly<Record<string, unknown>>) => unknown): string {
+  const session = layer.sessionSettings?.[host];
+  return session !== undefined && read(session) !== undefined ? ` (a session did; it is in ${LOCAL_FILES[host].settings})` : '';
+}
+
 /** A layer that turns hooks off would silently turn the guard off too: that is a hard finding. */
-export function hooksDisabledFindings(host: HostId, layers: readonly Pick<LoadedLayer, 'name' | 'settings'>[]): Finding[] {
+export function hooksDisabledFindings(host: HostId, layers: readonly Pick<LoadedLayer, 'name' | 'settings' | 'sessionSettings'>[]): Finding[] {
   const findings: Finding[] = [];
   for (const layer of layers) {
     const settings = layer.settings[host] as Record<string, unknown>;
@@ -102,7 +109,7 @@ export function hooksDisabledFindings(host: HostId, layers: readonly Pick<Loaded
       findings.push({
         severity: 'hard',
         code: 'subagent-guard-hooks-disabled',
-        message: `${layer.name} sets disableAllHooks, which would switch off the subagent tool limits this profile declares.`,
+        message: `${layer.name} sets disableAllHooks${fromSession(layer, host, (s) => s.disableAllHooks)}, which would switch off the subagent tool limits this profile declares.`,
         host,
         layer: layer.name,
         path: 'disableAllHooks',
@@ -115,7 +122,7 @@ export function hooksDisabledFindings(host: HostId, layers: readonly Pick<Loaded
           findings.push({
             severity: 'hard',
             code: 'subagent-guard-hooks-disabled',
-            message: `${layer.name} sets features.${key} = false, which would switch off the subagent tool limits this profile declares.`,
+            message: `${layer.name} sets features.${key} = false${fromSession(layer, host, (s) => (s.features as Record<string, unknown> | undefined)?.[key])}, which would switch off the subagent tool limits this profile declares.`,
             host,
             layer: layer.name,
             path: `features.${key}`,
@@ -132,7 +139,7 @@ export interface GenerateGuardInput {
   profile: string;
   inputsHash?: string;
   merged: MergedSubagentLimits;
-  layers: readonly Pick<LoadedLayer, 'name' | 'settings'>[];
+  layers: readonly Pick<LoadedLayer, 'name' | 'settings' | 'sessionSettings'>[];
   /** Also install the payload capture hook (for refreshing contract fixtures after a host upgrade). */
   capture?: boolean;
 }

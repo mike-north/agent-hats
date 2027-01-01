@@ -21,9 +21,12 @@ launcher's freshness check and before every build. What differs goes into the pr
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
 | Codex's `rules/default.rules` | `rules.codex.local.rules`, put back under its own name |
 
-Settings are compared key by key. Permissions, hooks, sandbox lists and Codex's `skills.config` are
-compared entry by entry, and add to what the hats bring. Any other list, such as a server's arguments,
+Settings are compared key by key. Lists of what is allowed, blocked or extra (permissions, hooks,
+sandbox lists, allowed and denied MCP servers, writable folders, tool lists, `skills.config`) are
+compared entry by entry, and add to what the hats bring, now and later. Any other list, such as a server's arguments,
 is one value: a session's replaces the hats'. An MCP server or plugin is kept as a whole or not at all.
+What a session set on a server, provider or marketplace that the hats later drop or change so that it no
+longer works is left out of the build and reported (`session-setting-unused`).
 
 The profile is compiled with the changes on a copy before they land, using marketplaces as last
 fetched. A new file that would stop the build stays in the root, where the host deals with it as it

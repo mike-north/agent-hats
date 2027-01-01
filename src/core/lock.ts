@@ -2,24 +2,28 @@
  * One process at a time per profile of a hats repo, for building it and keeping what sessions changed.
  * Otherwise two sessions that end together each write the other's change away.
  */
-import { link, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sha256 } from './hash.ts';
 
 const WAIT_MS = 60_000;
+/** Longer than any build. A lock this old was left behind, whoever has its process id now. */
+const STALE_MS = 30 * 60_000;
 
-/** Runs `task` while holding the profile's lock. Not reentrant. Throws when the lock stays taken for a minute. */
-export async function withProfileLock<T>(repoDir: string, profile: string, task: () => Promise<T>): Promise<T> {
+export class ProfileBusyError extends Error {}
+
+/** Runs `task` while holding the profile's lock. Not reentrant. Throws ProfileBusyError when the lock stays taken. */
+export async function withProfileLock<T>(repoDir: string, profile: string, task: () => Promise<T>, waitMs = WAIT_MS): Promise<T> {
   // Not in the repo, which can be read-only, and not in an output folder, because a profile can have several.
   const dir = join(tmpdir(), `agent-hats-locks-${process.getuid?.() ?? 'user'}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, sha256(join(resolve(repoDir), 'profiles', profile)).slice(0, 32));
+  const file = join(dir, sha256(join(await realpath(repoDir).catch(() => resolve(repoDir)), 'profiles', profile)).slice(0, 32));
   const body = JSON.stringify({ pid: process.pid, id: Math.random().toString(36).slice(2) });
-  const deadline = Date.now() + WAIT_MS;
+  const deadline = Date.now() + waitMs;
   while (!(await take(file, body))) {
-    if (Date.now() > deadline) throw new Error(`another hats process has been working on profile "${profile}" for over a minute (lock: ${file})`);
+    if (Date.now() > deadline) throw new ProfileBusyError(`another hats process is still working on profile "${profile}" (lock: ${file})`);
     await sleep(25);
   }
   try {
@@ -47,12 +51,13 @@ async function take(file: string, body: string): Promise<boolean> {
 }
 
 async function isHeld(file: string, body: string): Promise<boolean> {
+  const age = await stat(file).then((info) => Date.now() - info.mtimeMs, () => 0);
+  if (age > STALE_MS) return false;
   let pid: unknown;
   try {
     pid = (JSON.parse(body) as { pid?: unknown }).pid;
   } catch {
     // Just created and not written yet, unless it stays that way.
-    const age = await stat(file).then((info) => Date.now() - info.mtimeMs, () => 0);
     return age < 10_000;
   }
   try {

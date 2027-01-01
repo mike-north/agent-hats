@@ -8,12 +8,18 @@ function isRecord(value: unknown): value is Obj {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
 }
 
+/** Lists of what is allowed, blocked or left out. Replacing one would hide what a hat adds to it later. */
+const ENTRY_LISTS: ReadonlySet<string> = new Set([
+  ...['allowedMcpServers', 'deniedMcpServers', 'enabledMcpjsonServers', 'disabledMcpjsonServers', 'strictKnownMarketplaces', 'blockedMarketplaces', 'allowedHttpHookUrls', 'httpHookAllowedEnvVars', 'claudeMdExcludes'],
+  ...['writable_roots', 'enabled_tools', 'disabled_tools', 'exclude'],
+]);
+
 /**
  * Lists whose entries stand on their own, so entries from several places add up. Any other list, such as a
  * command's arguments, is one value to a session: it replaces what was there.
  */
 export function isEntryList(path: readonly string[]): boolean {
-  return ['permissions', 'sandbox', 'hooks'].includes(path[0]!) || path.join('.') === 'skills.config';
+  return ['permissions', 'sandbox', 'hooks'].includes(path[0]!) || path.join('.') === 'skills.config' || ENTRY_LISTS.has(path.at(-1)!);
 }
 
 /** Lists in a session's settings that replace the ones below them, as dotted paths. */

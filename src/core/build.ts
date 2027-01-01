@@ -27,7 +27,7 @@ export async function buildLocked(options: CompileOptions): Promise<BuildResult>
   let result = await compile(options);
   // A session may still be open and save something while this compiles.
   for (let i = 0; i < 3; i++) {
-    const more = await keep();
+    const more = (await keep()).filter((line) => !kept.includes(line));
     if (more.length === 0) break;
     kept.push(...more);
     result = await compile(options);

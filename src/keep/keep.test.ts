@@ -282,7 +282,60 @@ describe('cases that lost or broke something once', () => {
     await rm(join(repo, 'hats/base/settings.codex.toml'));
     const result = await buildOne();
     expect((await codex()).mcp_servers).toBeUndefined();
-    expect(result.build.findings.map((f) => f.code)).toContain('session-server-unused');
+    expect(result.build.findings.map((f) => f.code)).toContain('session-setting-unused');
+  });
+
+  it("leaves out what a session set on a server or provider the hat later changes or drops", async () => {
+    await put(join(repo, 'hats/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { command: 'node' } } }));
+    await put(join(repo, 'hats/base/settings.codex.toml'), '[model_providers.p]\nname = "P"\nbase_url = "https://a.test"\n');
+    await buildOne();
+    await editToml('command = "node"', 'enabled = false\ncommand = "node"');
+    await editToml('https://a.test', 'https://b.test');
+    await buildOne();
+    expect((await codex()).mcp_servers.foo.enabled).toBe(false);
+    expect((await codex()).model_providers.p).toEqual({ name: 'P', base_url: 'https://b.test' });
+    await put(join(repo, 'hats/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { type: 'sse', url: 'https://x.test' } } }));
+    await rm(join(repo, 'hats/base/settings.codex.toml'));
+    expect((await buildOne()).failed).toBe(false);
+    expect(await codex()).not.toHaveProperty('mcp_servers');
+    expect(await codex()).not.toHaveProperty('model_providers');
+  });
+
+  it('finds a skill that would stop the build also when the profile has links inside it', async () => {
+    await put(join(repo, 'profiles/pm/skills/b/SKILL.md'), skill('b', 'b'));
+    await put(join(repo, 'profiles/pm/skills/b/docs/r.md'), 'r');
+    await symlink('docs/r.md', join(repo, 'profiles/pm/skills/b/ref.md'));
+    expect((await buildOne()).failed).toBe(false);
+    await put(join(out, 'pm/.claude/skills/n/SKILL.md'), '---\nname: n\ndescription: Use when: the user asks\n---\nx\n');
+    await put(join(out, 'pm/.claude/skills/ok/SKILL.md'), skill('ok', 'x'));
+    for (let i = 0; i < 2; i++) expect((await buildOne()).failed).toBe(false);
+    expect(await inOut('pm/.claude/skills/n/SKILL.md')).toContain('name: n');
+    expect(await exists(join(repo, 'profiles/pm/skills/ok/SKILL.md'))).toBe(true);
+  });
+
+  it("doesn't hide what a hat adds later to a list of what is blocked", async () => {
+    const deny = (...names: string[]) => put(join(repo, 'hats/base/settings.claude-code.json'), JSON.stringify({ deniedMcpServers: names.map((serverName) => ({ serverName })) }));
+    await deny('evil');
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => s.deniedMcpServers.push({ serverName: 'mine' }));
+    await buildOne();
+    await deny('evil', 'evil2');
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).deniedMcpServers.map((s: any) => s.serverName)).toEqual(['evil', 'evil2', 'mine']);
+  });
+
+  it("doesn't bring back approvals whose file was deleted", async () => {
+    await buildOne();
+    const approvals = join(out, 'pm/.codex/rules/default.rules');
+    const rule = (name: string) => `prefix_rule(pattern=["${name}"], decision="allow")\n`;
+    await put(approvals, rule('ls'));
+    await buildOne();
+    await rm(join(repo, 'profiles/pm/rules.codex.local.rules'));
+    await put(approvals, rule('ls') + rule('pwd'));
+    await buildOne();
+    const kept = await inRepo('profiles/pm/rules.codex.local.rules');
+    expect(kept).toContain('"pwd"');
+    expect(kept).not.toContain('"ls"');
   });
 
   it('keeps both changes when two output folders are compared at once', async () => {
