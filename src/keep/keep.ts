@@ -45,6 +45,8 @@ export interface KeepOptions {
   periodWritten?: boolean;
   /** Only this host's settings file. */
   settingsOf?: HostId;
+  /** The copy's files aren't taken in yet, so a hook or other setting that may run one of them isn't either. */
+  withoutFiles?: true;
 }
 
 interface FileWrite {
@@ -143,6 +145,8 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     added: new Set((await readChanges(hatDir)).filter((e) => e.kept && e.action === 'added').map((e) => `${e.kind}:${e.in}`)),
     seen: new Map(),
   };
+
+  if (options.withoutFiles) for (const host of HOST_IDS) if (!(await holdBack(ctx, host))) return { lines: [], landed: false };
 
   const groups: Group[] = [];
   for (const host of HOST_IDS) {
@@ -315,6 +319,44 @@ function settingEntry(host: HostId, change: SettingChange, before: Obj): NewEntr
   const action = change.type === 'set' ? (change.had ? 'changed' : 'added') : change.type === 'add' ? 'added' : 'removed';
   if (top === 'permissions' && second !== undefined && 'entry' in change) return { host, kind: 'permission', name: second, ...entry, action, kept: true };
   return { host, kind: top === 'hooks' && second !== 'state' ? 'hook' : 'setting', name: change.path.join('.'), ...entry, action, kept: true };
+}
+
+/**
+ * Compares a settings file as if new settings that name its root weren't there. They stay new, so that the copy's own
+ * turn finds them, together with the files they may run. False when such a file looks like it was reset: taken apart,
+ * the second half would no longer show that, so all of it has to wait.
+ */
+async function holdBack(ctx: Ctx, host: HostId): Promise<boolean> {
+  const path = comparedText(host).settings;
+  const was = ctx.asBuilt.text[path];
+  const now = await rootBytes(ctx, path);
+  if (was === undefined || now === undefined) return true;
+  let before: Obj;
+  let after: Obj;
+  try {
+    [before, after] = [parseSettings(host, was), parseSettings(host, text(now))];
+  } catch {
+    return true; // changedSettings() deals with it.
+  }
+  // A text in a list, such as a permission or a folder, runs nothing.
+  const names = (value: unknown): boolean => /CLAUDE_CONFIG_DIR|CODEX_HOME/.test(JSON.stringify(value)) || JSON.stringify(value).includes(ctx.out);
+  const held = diffSettings(before, after).filter((c) => (c.type === 'set' && names(c.value)) || (c.type === 'add' && isObj(c.entry) && names(c.entry)));
+  if (held.length === 0) return true;
+  if (ctx.asBuilt.reset || doubtful(host, before, after, settingChanges(before, after), ctx.periodWritten, hasComment(was, text(now))).size > 0) return false;
+  for (const { path: at } of held) {
+    // All of one hook event, server or the like, since an edit also took the old one out.
+    const [top, name] = at as [string, string | undefined];
+    const table = after[top];
+    const [parent, was, key] = name !== undefined && isObj(table) && !WHOLE.includes(top) ? [table, valueAt(before, [top]), name] : [after, before, top];
+    const old = valueAt(isObj(was) ? was : {}, [key]);
+    if (old === undefined) delete parent[key];
+    else parent[key] = old;
+    if (isEmpty(table) && before[top] === undefined) delete after[top];
+  }
+  const [comment] = was.split('\n') as [string];
+  const rest = host === 'claude-code' ? JSON.stringify(after, null, 2) : `${hasComment(was, text(now)) ? `${comment}\n` : ''}${stringifyToml(after)}`;
+  ctx.seen.set(path, bytes(`${rest}\n`));
+  return true;
 }
 
 async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefined> {
@@ -491,7 +533,7 @@ export async function looksReset(hatOutDir: string, host: HostId): Promise<boole
  *
  * Without either (Codex drops the comment with the first table, and a root can be used without `hats run`), something
  * that protects must show that it was taken out: its list is left, empty or with another of its entries, or with an
- * edited one in its place. The rest counts as removed when something else the build wrote is still as it was (not a
+ * edited one in its place while something else is still as it was. The rest counts as removed when something else the build wrote is still as it was (not a
  * model or effort: those get picked again), or an
  * emptied list or table is left, or when it was the only thing.
  */
@@ -503,7 +545,8 @@ function doubtful(host: HostId, before: Obj, after: Obj, found: readonly Setting
   const same = (c: SettingChange): boolean => (c.type === 'drop' ? countIn(after, c) > 0 : canonicalJson(valueAt(after, c.path) ?? null) === canonicalJson(valueAt(before, c.path)));
   const emptied = (c: SettingChange): boolean => c.path.some((_, i) => isEmpty(valueAt(after, c.path.slice(0, i + 1))));
   const things = new Set(all.map((c) => (isModelPick(host, c.path) ? 'pick' : canonicalJson('entry' in c ? [c.path, c.entry] : c.path.slice(0, c.path[0] === 'env' || isTable(settingEntry(host, c, before)) ? 2 : 1)))));
-  const shows = things.size === 1 || all.some((c) => emptied(c) || (same(c) && !isModelPick(host, c.path)));
+  const whole = all.some((c) => emptied(c) || (same(c) && !isModelPick(host, c.path)));
+  const shows = things.size === 1 || whole;
   if (host === 'claude-code') {
     // With nothing at all beside it, it was written to a file that had been reset.
     if (after['cleanupPeriodDays'] !== undefined) return new Set(Object.keys(after).length > 1 || things.size === 1 ? [] : gone);
@@ -512,7 +555,7 @@ function doubtful(host: HostId, before: Obj, after: Obj, found: readonly Setting
   const taken = (c: SettingChange): boolean => {
     const list = valueAt(after, c.path);
     if (c.type !== 'drop' || !Array.isArray(list)) return false;
-    return list.length === 0 || all.some((other) => other.type === 'drop' && samePath(other, c) && countIn(after, other) > 0) || (isObj(c.entry) && found.some((other) => other.type === 'add' && isObj(other.entry) && samePath(other, c)));
+    return list.length === 0 || all.some((other) => other.type === 'drop' && samePath(other, c) && countIn(after, other) > 0) || (whole && isObj(c.entry) && found.some((other) => other.type === 'add' && isObj(other.entry) && samePath(other, c)));
   };
   return new Set(gone.filter((c) => (PROTECTS[host].includes(c.path[0]!) ? !taken(c) : !shows)));
 }

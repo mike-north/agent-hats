@@ -649,6 +649,50 @@ describe('what a session added in Claude reaches Codex too', () => {
 });
 
 describe('copies of one hat', () => {
+  it('leaves a hook that may need a file of its copy for that copy', async () => {
+    const other = join(out, '.accounts/work');
+    await buildOne('pm', other);
+    const hook = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+    await editJson('pm/.claude/settings.json', (s) => (s.hooks = hook('"$CLAUDE_CONFIG_DIR/skills/z/g.sh"')));
+    await put(join(out, 'pm/.claude/skills/z/SKILL.md'), skill('z', 'x'));
+    expect((await buildOne('pm', other)).kept).toBeUndefined();
+    expect((await buildOne()).kept!.join()).toMatch(/skill z.*hook|hook.*skill z/);
+    await buildOne('pm', other);
+    // Also when one takes the place of another. The rest goes in by its time: what comes after it is newer.
+    await editJson('pm/.claude/settings.json', (s) => Object.assign(s, { hooks: hook('"$CLAUDE_CONFIG_DIR/skills/z/new.sh"'), env: { TONE: 'older' } }));
+    await utimes(join(out, 'pm/.claude/settings.json'), new Date(), new Date(Date.now() + 5_000));
+    await editJson('.accounts/work/pm/.claude/settings.json', (s) => (s.env.TONE = 'newer'));
+    await utimes(join(other, 'pm/.claude/settings.json'), new Date(), new Date(Date.now() + 10_000));
+    await buildOne('pm', other);
+    const now = async (to: string) => JSON.parse(await readFile(join(to, 'pm/.claude/settings.json'), 'utf8'));
+    expect(JSON.stringify((await now(other)).hooks)).toContain('g.sh');
+    for (const to of [out, other]) {
+      await buildOne('pm', to);
+      expect((await now(to)).env.TONE).toBe('newer');
+      expect(JSON.stringify((await now(to)).hooks)).toMatch(/new\.sh/);
+      expect(JSON.stringify((await now(to)).hooks)).not.toContain('g.sh');
+    }
+  });
+
+  it.each(['claude-code', 'codex'] as const)('keeps what the layers set when such a hook was saved in a reset file of %s', async (host) => {
+    const hook = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+    await put(join(repo, 'layers/base/hooks/hooks.json'), JSON.stringify({ hooks: hook('guard') }));
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"env":{"A":"1"},"permissions":{"deny":["WebFetch"]}}');
+    const other = join(out, '.accounts/work');
+    await buildOne();
+    await buildOne('pm', other);
+    const file = host === 'codex' ? 'pm/.codex/config.toml' : 'pm/.claude/settings.json';
+    await writeFile(join(out, file), host === 'codex' ? '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\ncommand = "$CODEX_HOME/skills/z/g.sh"\n' : JSON.stringify({ hooks: hook('$CLAUDE_CONFIG_DIR/skills/z/g.sh') }));
+    expect((await buildOne('pm', other)).kept).toBeUndefined();
+    expect((await buildOne()).kept!.join()).toContain('looks like it was reset');
+    for (const to of [out, other]) {
+      await buildOne('pm', to);
+      const now = await readFile(join(to, file), 'utf8');
+      for (const part of ['guard', 'g.sh', ...(host === 'codex' ? ['TONE'] : ['WebFetch', '"A"'])]) expect(now).toContain(part);
+    }
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+  });
+
   it('leaves servers to the copy they were changed in, since no file says when that was', async () => {
     const other = join(out, '.accounts/work');
     await buildOne('pm', other);
