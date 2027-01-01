@@ -59,16 +59,23 @@ keep it.
   Settings, permissions and hooks are omitted for the host they were removed in.
 - What the hat itself has is taken out of its folder: files move to `out/<hat>/replaced/hat/`, and
   `settings.claude-code.json`, `permissions.claude-code.json` and `.mcp.json` are copied there before they are
-  edited. One written since the build isn't what the session removed, so it stays.
+  edited. One written there again since the build isn't what the session removed, so it stays, and that is said.
 - An omit that matches nothing in the layers isn't written.
 - `claude mcp remove` takes a layer's server out of the hat's `.claude.json`, which counts the same.
 
-Only something missing from a root that is otherwise as it was counts as removed. These don't:
+These don't count as removals:
 
 - a file that can't be read, which stops the build or launch with the error
-- a settings file that is missing, empty, broken, or ends in the middle of a line
+- a settings file that is missing, empty, broken, ends in the middle of a line, or has nothing left of what the build
+  wrote. A launch rebuilds the hat when one is missing
+- one of two equal entries in a list
+- a permission rule in a form Claude Code doesn't accept, such as `WebFetch(https://x.com/*)`. Claude takes it out
+  whenever it saves settings, and doesn't enforce it. This is said once for each rule
 - a whole `skills/`, `agents/`, `commands/` or `rules/` folder that is gone, or the whole CLAUDE.md or AGENTS.md
-- a `.claude.json` that is missing, broken or has no `mcpServers`. Claude leaves an empty one when it removes the last
+- a server missing from a `.claude.json` that is broken, was reset, or was restored from an older backup. The launcher
+  puts `agentHatsServers` in the file, which says which servers it put there last
+
+Not told apart from a removal: a settings file cut short exactly at the end of a line, and a whole root put back from an older copy.
 
 ## The record
 

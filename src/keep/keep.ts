@@ -26,7 +26,7 @@ import { mergeOmits, OMIT_FILE, readOmits, withoutOmits } from '../core/omit.ts'
 import type { BuildJson, BuildResult, FileChange, HarnessCatalog, HostId, ModelBand, OmitInput } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../sync/fsutil.ts';
-import { HAT_MCP_RECORD } from '../sync/hat-mcp.ts';
+import { hasRecordedServers, HAT_MCP_RECORD } from '../sync/hat-mcp.ts';
 import { CHANGES_FILE, type ChangeKind, type NewEntry, readChanges, recordChanges } from './record.ts';
 import { applyChange, canApply, diffSettings, isObj, type Obj, type SettingChange, valueAt } from './settings-diff.ts';
 
@@ -63,6 +63,8 @@ interface Group {
   omits?: { omit: OmitInput; entry?: NewEntry }[];
   /** Removals to make in the JSON files someone wrote in the hat. An omit doesn't reach the hat's own. */
   takes?: { host: HostId; change: SettingChange }[];
+  /** Given a build of the hat as it is now: which parts would take out something written in the hat since the compared build. */
+  rewritten?: (built: BuildResult) => string[];
   /** Whether a build with this in it still has something that was removed. */
   stillThere?: (built: BuildResult) => boolean;
 }
@@ -93,6 +95,14 @@ const ifThere = (error: NodeJS.ErrnoException): undefined => {
   throw error;
 };
 const listRoot = async (ctx: Ctx, rel: string) => (await readdir(join(ctx.out, rel), { withFileTypes: true }).catch(ifThere)) ?? [];
+
+/** Whether the settings file of each built root is there. Without it, a session would start without what the layers set. */
+export async function hasSettings(hatOutDir: string, build: BuildJson): Promise<boolean> {
+  for (const host of HOST_IDS) {
+    if (build.hosts[host].status === 'built' && !(await stat(join(hatOutDir, comparedText(host).settings)).catch(ifThere))) return false;
+  }
+  return true;
+}
 
 /** True when this hat was built by a version that keeps changes, and the build finished. */
 export async function canCompare(hatOutDir: string): Promise<boolean> {
@@ -166,6 +176,9 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
   }
   for (const { group, reason } of refused) if (!group.isNew) await notKept(group, reason);
   entries.push(...servers.entries);
+  // Claude does it again after each build, and once is enough to hear of it.
+  const known = new Set((await readChanges(hatDir)).filter((e) => e.reason === NOT_ACCEPTED).map((e) => canonicalJson([e.name, e.entry])));
+  const unsaid = entries.filter((e) => e.reason !== NOT_ACCEPTED || !known.has(canonicalJson([e.name, e.entry])));
 
   for (const path of done) remember(ctx, path, await rootBytes(ctx, path));
   if (servers.now) asBuilt.mcpServers = servers.now;
@@ -176,11 +189,11 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
       .catch((error: unknown) => lines.push(`couldn't record the changes in ${join(hatDir, CHANGES_FILE)} (${errorLine(error)})`));
   }
 
-  const landed = entries.filter((e) => e.kept && e.in !== 'host');
+  const landed = unsaid.filter((e) => e.kept && e.in !== 'host');
   if (landed.length > 0) lines.unshift(`kept in hat "${options.hat}": ${describe(landed)} (in ${hatDir})`);
-  for (const reason of new Set(entries.filter((e) => !e.kept).map((e) => e.reason))) {
+  for (const reason of new Set(unsaid.filter((e) => !e.kept).map((e) => e.reason))) {
     const where = copies.get(reason ?? '') ?? [];
-    lines.push(`not kept past the next rebuild of "${options.hat}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
+    lines.push(`not kept past the next rebuild of "${options.hat}": ${describe(unsaid.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
   }
   return { lines, landed: landed.length > 0 };
 }
@@ -279,9 +292,11 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   } catch {
     return undefined; // Broken, maybe half written. The launcher says so, and a build copies it aside first.
   }
-  // Every build writes something, so an empty file, or one that stops in the middle of a line, was reset or cut short.
-  if (Object.keys(after).length === 0 || (was.startsWith(text(now)) && !text(now).endsWith('\n'))) {
-    return Object.keys(before).length === 0 ? undefined : refusal(host, 'setting', path, [path], 'it is empty or cut short, which is not taken as a wish to remove everything in it');
+  // With nothing left of what the build wrote, not even its comment, or an end in the middle of a line, it was reset or cut short.
+  const brought = Object.keys(before).filter((key) => !(settingOwner(host, [key], before) as { silent?: true } | undefined)?.silent);
+  const reset = !brought.some((key) => Object.hasOwn(after, key)) && !(host === 'codex' && text(now).includes(was.split('\n')[0]!));
+  if (reset || (was.startsWith(text(now)) && !text(now).endsWith('\n'))) {
+    if (brought.length > 0) return refusal(host, 'setting', path, [path], 'it was reset or cut short, which is not taken as a wish to remove everything in it');
   }
   const local = LOCAL_FILES[host].settings;
   const own = (await readTextIfExists(join(ctx.hatDir, local))) ?? '';
@@ -290,14 +305,17 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   } catch {
     return refusal(host, 'setting', path, [path], `${join(ctx.hatDir, local)} can't be read`);
   }
+  const written = await writtenJson(ctx.hatDir, host);
 
-  const changes = pickChanges(host, diffSettings(before, after), after, ctx.band);
+  // One of two equal entries taken out changes nothing.
+  const changes = pickChanges(host, diffSettings(before, after), after, ctx.band).filter((c) => c.type !== 'drop' || countIn(after, c) === 0);
   // An edited object in a list, such as a hook, shows as one dropped and one added. Apart, both could run.
   const edited = new Set(changes.filter((c) => c.type === 'drop' && isObj(c.entry) && changes.some((d) => d.type === 'add' && isObj(d.entry) && samePath(c, d))).map((c) => c.path.join('\0')));
   const items = new Map<string, { entries: NewEntry[]; changes: SettingChange[] }>();
   for (const change of changes) {
     const owner =
       settingOwner(host, change.path, before) ??
+      (host === 'claude-code' ? droppedByClaude(change) : undefined) ??
       (!acceptsPick(host, change, after, ctx.band) ? { reason: OUTSIDE_BAND } : change.type === 'unset' && ctx.band !== undefined && isModelPick(host, change.path) ? { reason: "the hat's model band sets it" } : undefined);
     if (owner && 'silent' in owner) continue;
     const entry = settingEntry(host, change, before);
@@ -356,7 +374,45 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
     }
     return group;
   };
-  return { ...without(new Map()), parts: { keys: [...items.keys()], without } };
+  const rewritten = (built: BuildResult): string[] =>
+    [...items].filter(([, { entries: [entry], changes: wanted }]) => {
+      const gone = isTable(entry!) && valueAt(after, wanted[0]!.path.slice(0, 2)) === undefined;
+      const paths = gone ? [wanted[0]!.path.slice(0, 2)] : wanted.filter((c) => c.type === 'unset').map((c) => c.path);
+      return paths.some((at) => isWritten(written, at) && !sameIn(built, path, (content) => parseSettings(host, content), at, valueAt(before, at)));
+    }).map(([key]) => key);
+  return { ...without(new Map()), parts: { keys: [...items.keys()], without }, rewritten };
+}
+
+/** Whether one of the files someone wrote in the hat has something at a settings path. */
+const isWritten = (files: readonly WrittenFile[], path: string[]): boolean => files.some((file) => valueAt(file.json, file.at(path) ?? ['']) !== undefined);
+
+/** Whether a build has this value at a path of one of its files. */
+function sameIn(built: BuildResult, file: string, parse: (content: string) => Obj, path: string[], value: unknown): boolean {
+  const change = built.changes.find((c) => c.type === 'write' && c.path === file);
+  if (change?.type !== 'write') return true; // Not built for this host, so there is nothing to compare.
+  return canonicalJson(valueAt(parse(typeof change.content === 'string' ? change.content : text(change.content)), path) ?? null) === canonicalJson(value ?? null);
+}
+
+const NOT_ACCEPTED = "Claude Code doesn't accept a rule of this form and takes it out itself, so it has no effect there; correct it where it is written";
+
+/**
+ * Claude takes some things out whenever it saves settings.json: a notice's key, and permission rules in a form it
+ * doesn't accept (seen with 2.1.358). Nobody removed those.
+ */
+function droppedByClaude(change: SettingChange): { silent: true } | { reason: string } | undefined {
+  if (change.type === 'unset' && change.path[0] === 'skipAutoPermissionPrompt') return { silent: true };
+  if (change.type !== 'drop' || change.path[0] !== 'permissions' || typeof change.entry !== 'string') return undefined;
+  const [, tool, inside] = /^([^()]*)(?:\((.*)\))?$/s.exec(change.entry) ?? [];
+  const accepted =
+    tool !== undefined &&
+    (tool.startsWith('mcp__')
+      ? inside === undefined
+      : /^[A-Z]/.test(tool) &&
+        inside !== '' &&
+        !(tool === 'WebFetch' && inside !== undefined && !inside.startsWith('domain:')) &&
+        !(tool === 'WebSearch' && inside !== undefined && /[*?]/.test(inside)) &&
+        !(['Read', 'Edit', 'Write', 'Glob', 'NotebookEdit', 'NotebookRead'].includes(tool) && inside?.includes(':*')));
+  return accepted ? undefined : { reason: NOT_ACCEPTED };
 }
 
 /** Of entries dropped from and added to one list, as many as can be are one edited entry. */
@@ -428,6 +484,7 @@ async function writtenJson(dir: string, host: HostId): Promise<WrittenFile[]> {
 const isTable = (entry: NewEntry): boolean => ['plugin', 'marketplace', 'mcp-server'].includes(entry.kind);
 
 const LOCAL_TOML_HEADER = '# Settings Codex sessions on this hat changed. agent-hats rewrites this file.\n';
+const WRITTEN_SINCE = "it was written in the hat's folder again since this build, so it stays";
 const STILL_THERE = "the hat's own files bring it in a way that can't be edited from here, or the build adds it itself; take it out in the hat's folder";
 
 // ---------------------------------------------------------------------------
@@ -699,7 +756,7 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
   if (removed) {
     if (await folderGone(ctx, `${HOST_ROOT_DIR[host]}/skills`)) return refusal(host, 'skill', name, covers, FOLDER_GONE, 'removed');
     const own = source !== undefined && source.from === undefined ? source : undefined;
-    const writes = new Map<string, null>(own === undefined ? [] : [...(await sourceFiles(own.folder)).keys()].map((p) => [`${own.rel}/${p}`, null]));
+    const writes = new Map<string, null>(own === undefined ? [] : [[own.rel, null]]); // The folder as it is, and nothing its links lead to.
     // The one in the hat was written since the build, so it isn't what the session removed.
     if (own !== undefined && !ctx.added.has(`skill:${own.rel}`) && sha256(await readFile(join(own.folder, 'SKILL.md')).catch(() => '')) !== ctx.asBuilt.files[`${base}SKILL.md`]) return refusal(host, 'skill', name, covers, CONVERTED, 'removed');
     return removal({ host, kind: 'skill', name, action: 'removed', kept: true, in: own?.rel ?? OMIT_FILE }, covers, writes, { skills: [fromSegment(name)] }, (change) => change.path.startsWith(base));
@@ -847,13 +904,12 @@ async function ownMcpServers(ctx: Ctx): Promise<{ entries: NewEntry[]; groups: G
       now[name] = hash;
     }
     const was = ctx.asBuilt.mcpServers ?? {};
-    // Claude keeps an empty table when the last server goes, so without one the file was reset.
-    if (isObj(parsed) && isObj(parsed['mcpServers']) && isObj(record)) {
+    if (isObj(parsed) && isObj(record) && hasRecordedServers(parsed, record)) {
       const built: unknown = JSON.parse((await readTextIfExists(join(root, CLAUDE_MCP_FILE))) ?? '{}');
       for (const name of Object.keys(record)) {
         if (Object.hasOwn(servers, name) || !isObj(built) || valueAt(built, ['mcpServers', name]) === undefined) continue;
         now[name] = REMOVED;
-        if (was[name] !== REMOVED) groups.push(removedServer(name));
+        if (was[name] !== REMOVED) groups.push(removedServer(name, valueAt(built, ['mcpServers', name]), await writtenJson(ctx.hatDir, 'codex')));
       }
     }
     for (const name of new Set([...Object.keys(was), ...Object.keys(now)])) {
@@ -870,13 +926,19 @@ async function ownMcpServers(ctx: Ctx): Promise<{ entries: NewEntry[]; groups: G
 /** In as-built.json's list of servers, for one of the layers' that was taken out. */
 const REMOVED = 'removed';
 
-function removedServer(name: string): Group {
+function removedServer(name: string, was: unknown, written: readonly WrittenFile[]): Group {
   const path = `${HOST_ROOT_DIR['claude-code']}/${CLAUDE_MCP_FILE}`;
   const group = removal({ host: 'claude-code', kind: 'mcp-server', name, action: 'removed', kept: true, in: '.mcp.json' }, [], new Map(), { mcpServers: [name] }, (change) => {
     if (change.path !== path) return false;
     return valueAt(JSON.parse(typeof change.content === 'string' ? change.content : text(change.content)) as Obj, ['mcpServers', name]) !== undefined;
   });
-  return { ...group, takes: [{ host: 'codex', change: { path: ['mcp_servers', name], type: 'unset' } }] }; // Codex's path for it, which is .mcp.json too.
+  // Codex's path for it, which is .mcp.json too.
+  const at = ['mcp_servers', name];
+  return {
+    ...group,
+    takes: [{ host: 'codex', change: { path: at, type: 'unset' } }],
+    rewritten: (built) => (isWritten(written, at) && !sameIn(built, path, (content) => JSON.parse(content) as Obj, ['mcpServers', name], was) ? [name] : []),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -933,12 +995,23 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { hat: string
         return { kept, refused: [...refused, ...wanted.map((group) => ({ group: { ...group, copyAside: true }, reason }))] };
       }
     }
+    const asItIs = result!;
     const fresh = async (): Promise<string | undefined> => [...(await problemsIn(copy))].find((p) => !before.has(p));
     const taken = new Map<string, FileWrite | null>();
     const possible: Group[] = [];
-    for (const group of wanted) {
+    for (let group of wanted) {
+      const since = new Map((group.rewritten?.(asItIs) ?? []).map((key) => [key, WRITTEN_SINCE]));
+      if (since.size > 0) {
+        if (group.parts === undefined) {
+          refused.push({ group, reason: WRITTEN_SINCE });
+          continue;
+        }
+        const { keys, without } = group.parts;
+        const rest = (reasons: ReadonlyMap<string, string>): Group => without(new Map([...since, ...reasons]));
+        group = { ...rest(new Map()), parts: { keys: keys.filter((key) => !since.has(key)), without: rest } };
+      }
       const clash = group.isNew ? await firstClash(ctx.hatDir, group) : undefined;
-      const repeat = [...group.writes.keys()].find((path) => taken.has(path) && !(taken.get(path) === null && group.writes.get(path) === null));
+      const repeat = [...group.writes.keys()].find((path) => [...taken].some(([other, write]) => (path === other && !(write === null && group.writes.get(path) === null)) || path.startsWith(`${other}/`) || other.startsWith(`${path}/`)));
       if (clash !== undefined || repeat !== undefined) {
         refused.push({ group, reason: `the hat already has another ${clash ?? repeat}` });
         continue;
@@ -979,7 +1052,8 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { hat: string
             else out.set(key, wrong ?? reason);
           }
           best = group.parts.without(out);
-          if (changesHat(best)) kept.push(best);
+          // All of it is on the copy by now. This leaves out the omits that match nothing.
+          if (changesHat(best) && (await tryOut([best])) === undefined) kept.push(best);
           else refused.push({ group: best, reason: problem });
         }
       }
@@ -1032,12 +1106,25 @@ async function firstClash(hatDir: string, group: Group): Promise<string | undefi
 async function stage(dir: string, group: Group): Promise<() => Promise<void>> {
   const writes = await allWrites(dir, group);
   const old = new Map<string, FileWrite | null>();
+  const folders: [string, string][] = [];
   for (const path of writes.keys()) {
+    if ((await lstat(join(dir, path)).catch(() => undefined))?.isDirectory()) {
+      const aside = await mkdtemp(`${dir}-`);
+      folders.push([join(aside, 'was'), join(dir, path)]);
+      await rename(join(dir, path), join(aside, 'was'));
+      continue;
+    }
     const content = await readFile(join(dir, path)).catch(() => undefined);
     old.set(path, content === undefined ? null : { content: new Uint8Array(content) });
   }
   await applyWrites(dir, writes);
-  return () => applyWrites(dir, old);
+  return async () => {
+    await applyWrites(dir, old);
+    for (const [from, to] of folders) {
+      await mkdir(dirname(to), { recursive: true });
+      await rename(from, to);
+    }
+  };
 }
 
 /** A group's writes with its omits added to what the folder's omit.local.json has by now. */
@@ -1061,7 +1148,7 @@ async function applyWrites(dir: string, writes: ReadonlyMap<string, FileWrite | 
   for (const [path, write] of writes) {
     const full = join(dir, path);
     if (write === null) {
-      await rm(full, { force: true });
+      await rm(full, { recursive: true, force: true });
       await removeEmpty(dir, dirname(path));
       continue;
     }
@@ -1088,7 +1175,7 @@ async function land(ctx: Ctx, group: Group): Promise<void> {
     if (path.includes('.local.') || (write !== null && !path.endsWith('.json'))) continue;
     const to = await freePath(ctx.out, join(REPLACED_DIR, 'hat', path));
     await mkdir(dirname(join(ctx.out, to)), { recursive: true });
-    await copyFile(join(ctx.hatDir, path), join(ctx.out, to)).catch(ifThere); // Removed in both hosts.
+    await cp(join(ctx.hatDir, path), join(ctx.out, to), { recursive: true }).catch(ifThere); // Gone already when it was removed in both hosts.
   }
   await applyWrites(ctx.hatDir, writes);
 }

@@ -18,7 +18,7 @@ import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { buildLocked } from '../core/build.ts';
 import { HatBusyError, withHatLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
-import { canCompare, keepChanges } from '../keep/index.ts';
+import { canCompare, hasSettings, keepChanges } from '../keep/index.ts';
 import { assertIsHat, loadRepoConfig } from '../core/load.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { extractAllowlisted, mergeAllowlisted, readClaudeJson, syncClaudeJsonIn, trustedSet, writeBackClaudeTrust } from '../sync/claude-json.ts';
@@ -184,6 +184,11 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
     const check = await checkFreshness({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, offline: options.offline });
     fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
     reasons = check.reasons ?? [];
+    const existing = await readBuildJson(hatOut);
+    if (existing && !(await hasSettings(hatOut, existing))) {
+      fresh = false;
+      reasons = [...reasons, 'a settings file is missing from the build'];
+    }
   } catch (error) {
     const existing = await readBuildJson(hatOut);
     if (!existing) throw error;
