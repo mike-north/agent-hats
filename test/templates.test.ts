@@ -15,7 +15,7 @@ const skill = (name: string, body: string) => `---\nname: ${name}\ndescription: 
 async function build(files: Record<string, string>, options: { pm?: object; mid?: object; raw?: Record<string, string>; links?: Record<string, string> } = {}): Promise<BuildResult> {
   const repoDir = await mkdtemp(join(tmpdir(), 'hats-templates-'));
   const layers = { base: {}, other: {}, mid: { layers: ['base'], ...options.mid }, pm: { hat: true, layers: ['mid'], modelBand: BAND, ...options.pm } };
-  const all = { 'layers/base/instructions.md': GUIDE, ...files, ...Object.fromEntries(Object.entries(layers).map(([name, rest]) => [`layers/${name}/layer.json`, JSON.stringify({ name, ...rest })])) };
+  const all = { 'layers/base/AGENTS.md': GUIDE, ...files, ...Object.fromEntries(Object.entries(layers).map(([name, rest]) => [`layers/${name}/layer.json`, JSON.stringify({ name, ...rest })])) };
   for (const [path, content] of Object.entries(all)) {
     await mkdir(dirname(join(repoDir, path)), { recursive: true });
     await writeFile(join(repoDir, path), content);
@@ -35,9 +35,9 @@ const codes = (r: BuildResult) => r.build.findings.map((f) => f.code).filter((co
 
 describe('templates', () => {
   it("put part of a layer's instructions in the hat's, without the rest", async () => {
-    const r = await build({ 'layers/pm/instructions.md.tmpl': 'Mine.\n\n{{ include base/instructions.md#testing }}\n\nEnd.\n' });
+    const r = await build({ 'layers/pm/AGENTS.md.tmpl': 'Mine.\n\n{{ include base/AGENTS.md#testing }}\n\nEnd.\n' });
     expect(hard(r)).toEqual([]);
-    for (const file of ['.claude/CLAUDE.md', '.codex/AGENTS.md']) {
+    for (const file of ['.claude/AGENTS.md', '.codex/AGENTS.md']) {
       expect(text(r, file)).toContain('## Hat: pm\n\nMine.\n\n## Testing\n\nRun tests.\n\n### Fast\n\nOnly some.\n\n```\n# not a heading\n```\n\nEnd.\n');
       expect(text(r, file)).not.toMatch(/Intro|Be brief|Layer: base|tmpl/);
     }
@@ -52,10 +52,10 @@ describe('templates', () => {
       'layers/pm/skills/review/SKILL.md.tmpl': skill('review', 'Pm.\n{{include mid/skills/review/SKILL.md}}'),
       'layers/pm/skills/review/own.md.tmpl.tmpl': 'asset {{ name }}',
       'layers/pm/skills/review/x.json.tmpl': '{{ include }}',
-      'layers/pm/agents/scout.md.tmpl': skill('scout', '{{ include base/instructions.md#Style }}'),
-      'layers/pm/commands/go.md.tmpl': '{{ include base/instructions.md#Style }}',
-      'layers/pm/rules/style.md.tmpl': '---\npaths: ["*.ts"]\n---\n{{ include base/instructions.md#Style }}',
-      'layers/pm/system-prompt.md.tmpl': '{{ include base/instructions.md#Style }}',
+      'layers/pm/agents/scout.md.tmpl': skill('scout', '{{ include base/AGENTS.md#Style }}'),
+      'layers/pm/commands/go.md.tmpl': '{{ include base/AGENTS.md#Style }}',
+      'layers/pm/rules/style.md.tmpl': '---\npaths: ["*.ts"]\n---\n{{ include base/AGENTS.md#Style }}',
+      'layers/pm/system-prompt.md.tmpl': '{{ include base/AGENTS.md#Style }}',
     });
     expect(hard(r)).toEqual([]);
     expect(text(r, '.claude/skills/review/SKILL.md')).toBe(skill('review', 'Pm.\nMid.\n# Steps\n\nRun ${CLAUDE_CONFIG_DIR}/agent-hats/content/base/scripts/a.sh'));
@@ -71,10 +71,10 @@ describe('templates', () => {
   it('stop the build when an include cannot be followed', async () => {
     const cases: [string, RegExp][] = [
       ['base/gone.md', /base has no gone\.md/],
-      ['base/instructions.md#Gone', /no heading "Gone"; it has "Testing", "Fast", "Style"/],
-      ['base/instructions.md#Twice', /"Twice" 2 times/],
-      ['other/instructions.md', /doesn't build on a layer "other"; it can include from base, mid/],
-      ['pm/instructions.codex.md', /doesn't build on a layer "pm"/],
+      ['base/AGENTS.md#Gone', /no heading "Gone"; it has "Testing", "Fast", "Style"/],
+      ['base/AGENTS.md#Twice', /"Twice" 2 times/],
+      ['other/AGENTS.md', /doesn't build on a layer "other"; it can include from base, mid/],
+      ['pm/AGENTS.codex.md', /doesn't build on a layer "pm"/],
       ['base', /isn't <layer>/],
       ['base/../pm/layer.md', /isn't a path in the layer/],
       ['base/layer.json', /only markdown/],
@@ -82,12 +82,12 @@ describe('templates', () => {
       ['mid/t.md.tmpl', /without|compiles to, t\.md/],
     ];
     for (const [target, message] of cases) {
-      await expect(build({ 'layers/pm/instructions.md.tmpl': `{{ include ${target} }}` }, { links: { 'layers/base/link.md': 'instructions.md' } }), target).rejects.toThrow(message);
+      await expect(build({ 'layers/pm/AGENTS.md.tmpl': `{{ include ${target} }}` }, { links: { 'layers/base/link.md': 'AGENTS.md' } }), target).rejects.toThrow(message);
     }
     await expect(build({ 'layers/pm/rules/a.md': 'x', 'layers/pm/rules/a.md.tmpl': 'x' })).rejects.toThrow('has both rules/a.md and rules/a.md.tmpl');
     await expect(build({ 'layers/pm/settings.codex.toml.tmpl': 'x' })).rejects.toThrow("settings.codex.toml.tmpl can't be a template");
-    await expect(build({}, { links: { 'layers/pm/instructions.md.tmpl': '../base/instructions.md' } })).rejects.toThrow('is a link');
-    const lower = await build({ 'layers/mid/instructions.md.tmpl': '{{ include base/gone.md }}' });
+    await expect(build({}, { links: { 'layers/pm/AGENTS.md.tmpl': '../base/AGENTS.md' } })).rejects.toThrow('is a link');
+    const lower = await build({ 'layers/mid/AGENTS.md.tmpl': '{{ include base/gone.md }}' });
     expect(hard(lower)).toEqual([expect.objectContaining({ code: 'invalid-template', layer: 'mid' })]);
   });
 
@@ -111,7 +111,7 @@ describe('templates', () => {
 
   it('do not hide what is wrong with a definition', async () => {
     for (const [bad, message] of [['null', 'must be an object'], ['{"name":"mid","layers":["base"],"bogus":1}', 'unknown field "bogus"']] as const) {
-      const r = await build({ 'layers/pm/rules/a.md.tmpl': '{{ include base/instructions.md }}' }, { raw: { mid: bad } });
+      const r = await build({ 'layers/pm/rules/a.md.tmpl': '{{ include base/AGENTS.md }}' }, { raw: { mid: bad } });
       expect(hard(r).map((f) => f.message).join(), bad).toContain(message);
     }
   });
@@ -120,12 +120,12 @@ describe('templates', () => {
     const r = await build({
       'layers/pm/rules/a.md.tmpl': 'Use {{ name }} and \\{{ include base/x.md }}.',
       'layers/pm/rules/b.md.tmpl': '{{include}} or {% include "x" %}',
-      'layers/pm/rules/c.md': '{{ include base/instructions.md }}',
+      'layers/pm/rules/c.md': '{{ include base/AGENTS.md }}',
       'layers/pm/rules/d.md': 'Jinja has {{ include foo }}.',
-      'layers/pm/CLAUDE.md.tmpl': 'x',
+      'layers/pm/NOTES.md.tmpl': 'x',
     });
     expect(text(r, '.claude/rules/agent-hats/03-pm/a.md')).toBe('Use {{ name }} and {{ include base/x.md }}.');
-    expect(text(r, '.claude/rules/agent-hats/03-pm/c.md')).toBe('{{ include base/instructions.md }}');
+    expect(text(r, '.claude/rules/agent-hats/03-pm/c.md')).toBe('{{ include base/AGENTS.md }}');
     expect(codes(r).sort()).toEqual(['include-not-in-template', 'include-not-recognized', 'template-ignored']);
     expect(escapeIncludes('{{ x }} {{ include a/b.md }} \\{{ include a/b.md }}')).toBe('{{ x }} \\{{ include a/b.md }} \\\\{{ include a/b.md }}');
   });
@@ -134,35 +134,70 @@ describe('templates', () => {
 describe('instructions of its own', () => {
   const inline = (shared: string, codex?: string) => ({ instructions: { shared, ...(codex === undefined ? {} : { codex }) } });
 
-  it("take the place of every layer's below, for that host, and the build names what is lost", async () => {
+  it("take the place of every layer's below in the same file, and the build names what is lost", async () => {
     const none = await build({});
-    expect(text(none, '.claude/CLAUDE.md')).toContain('Intro.');
+    expect(text(none, '.claude/AGENTS.md')).toContain('Intro.');
+    expect(text(none, '.claude/CLAUDE.md')).toBe('@AGENTS.md\n');
     expect(replaced(none)).toEqual([]);
 
-    const r = await build({ 'layers/pm/instructions.md': 'Mine.' }, { mid: inline('Mid.', 'Mid for Codex.') });
-    for (const file of ['.claude/CLAUDE.md', '.codex/AGENTS.md']) expect(text(r, file)).not.toMatch(/Intro|Mid/);
+    const r = await build({ 'layers/pm/AGENTS.md': 'Mine.' }, { mid: inline('Mid.', 'Mid for Codex.') });
+    expect(text(r, '.claude/AGENTS.md')).not.toMatch(/Intro|Mid/);
+    expect(text(r, '.codex/AGENTS.md')).not.toMatch(/Intro|Mid\./);
+    expect(text(r, '.codex/AGENTS.md')).toContain('Mid for Codex.');
     // mid had replaced base's already.
-    expect(replaced(r)).toEqual([['pm', 'mid/instructions.codex.md, mid/instructions.md']]);
+    expect(replaced(r)).toEqual([['pm', 'mid/AGENTS.md']]);
+  });
 
-    const codex = await build({ 'layers/pm/instructions.codex.md': 'Mine.' });
-    expect(text(codex, '.claude/CLAUDE.md')).toContain('Intro.');
-    expect(text(codex, '.codex/AGENTS.md')).not.toContain('Intro.');
-    expect(replaced(codex)).toEqual([['pm', 'base/instructions.md']]);
+  it("for one host leave the layers' shared text alone, and replace only the layers' for that host", async () => {
+    const r = await build({
+      'layers/base/CLAUDE.md': 'Base for Claude.',
+      'layers/pm/CLAUDE.md': '@AGENTS.md\n\nMine for Claude.\n',
+      'layers/pm/AGENTS.codex.md': 'Mine for Codex.',
+      'layers/pm/rules/a.md': 'A rule.',
+    });
+    expect(text(r, '.claude/CLAUDE.md')).toBe('@AGENTS.md\n\n## Hat: pm\n\nMine for Claude.\n');
+    expect(text(r, '.claude/AGENTS.md')).toContain('Intro.');
+    expect(text(r, '.claude/AGENTS.md')).not.toMatch(/Mine|A rule/); // Claude Code reads rules/ itself.
+    expect(text(r, '.codex/AGENTS.md')).toMatch(/Intro\.[^]*Mine for Codex\.[^]*A rule\./);
+    expect(text(r, '.codex/AGENTS.md')).not.toContain('for Claude');
+    expect(replaced(r)).toEqual([['pm', 'base/CLAUDE.md']]);
+    // The other way round, shared text leaves the layers' text for one host alone.
+    const shared = await build({ 'layers/base/CLAUDE.md': 'Base for Claude.', 'layers/pm/AGENTS.md': 'Mine.' });
+    expect(text(shared, '.claude/CLAUDE.md')).toContain('Base for Claude.');
+    expect(text(shared, '.claude/AGENTS.md')).not.toContain('Intro.');
+  });
+
+  it('go in once when CLAUDE.md is a copy of AGENTS.md or only points to it', async () => {
+    for (const claude of ['Mine.\n', '@AGENTS.md\n', '@./AGENTS.md']) {
+      const r = await build({ 'layers/pm/AGENTS.md': 'Mine.\n', 'layers/pm/CLAUDE.md': claude });
+      expect(text(r, '.claude/CLAUDE.md')).toBe('@AGENTS.md\n');
+      expect(text(r, '.claude/AGENTS.md')).toContain('Mine.');
+    }
+  });
+
+  it('in the files of before, stop the build with the new names', async () => {
+    for (const [old, now] of [['instructions.md', 'AGENTS.md'], ['instructions.md.tmpl', 'AGENTS.md.tmpl'], ['instructions.claude-code.md', 'CLAUDE.md'], ['instructions.codex.md.tmpl', 'AGENTS.codex.md.tmpl'], ['instructions.added.md', 'AGENTS.added.md']]) {
+      const [found] = hard(await build({ [`layers/mid/${old}`]: 'Old.' }));
+      expect(found).toMatchObject({ code: 'old-instructions', layer: 'mid' });
+      expect(found!.message).toContain(`${old} to ${now}`);
+    }
+    await expect(build({ 'layers/pm/AGENTS.md.tmpl': '{{ include base/instructions.md }}' })).rejects.toThrow('is called AGENTS.md now');
   });
 
   it("can include what a layer's definition says inline, and say what it leaves out on purpose", async () => {
-    const r = await build({ 'layers/pm/instructions.md.tmpl': '{{ include mid/instructions.md }}\nMine.' }, { mid: inline('Mid.', 'Mid for Codex.') });
+    const r = await build({ 'layers/pm/AGENTS.md.tmpl': '{{ include mid/AGENTS.md }}\nMine.' }, { mid: inline('Mid.', 'Mid for Codex.') });
     expect(text(r, '.codex/AGENTS.md')).toContain('Mid.\nMine.');
-    expect(replaced(r)).toEqual([['pm', 'mid/instructions.codex.md']]);
-    const quiet = await build({ 'layers/pm/instructions.md.tmpl': 'Mine.' }, { mid: inline('Mid.'), pm: { omit: { instructions: ['mid'] } } });
+    expect(text(r, '.codex/AGENTS.md')).toContain('Mid for Codex.');
+    expect(replaced(r)).toEqual([]);
+    const quiet = await build({ 'layers/pm/AGENTS.md.tmpl': 'Mine.' }, { mid: inline('Mid.'), pm: { omit: { instructions: ['mid'] } } });
     expect(quiet.build.findings.filter((f) => /omit|replaced/.test(f.code))).toEqual([]);
     const bare = await build({}, { pm: { omit: { instructions: ['base'] } } });
-    expect(text(bare, '.claude/CLAUDE.md')).toBe('');
+    expect(paths(bare).filter((path) => /\/(CLAUDE|AGENTS)\.md$/.test(path))).toEqual([]);
   });
 
   it('are not what a session added, which replaces nothing and reaches both hosts', async () => {
-    const r = await build({ 'layers/pm/instructions.added.md': 'Added.', 'layers/mid/instructions.added.md': 'Mid added.', 'layers/pm/rules/a.md': 'A rule.' });
-    for (const file of ['.claude/CLAUDE.md', '.codex/AGENTS.md']) {
+    const r = await build({ 'layers/pm/AGENTS.added.md': 'Added.', 'layers/mid/AGENTS.added.md': 'Mid added.', 'layers/pm/rules/a.md': 'A rule.' });
+    for (const file of ['.claude/AGENTS.md', '.codex/AGENTS.md']) {
       for (const part of ['Intro.', '## Layer: mid\n\nMid added.']) expect(text(r, file)).toContain(part);
       expect(text(r, file).trimEnd()).toMatch(/Added\.$/);
     }

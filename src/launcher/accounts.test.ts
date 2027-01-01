@@ -206,7 +206,7 @@ describe('hats run --account', () => {
     expect(await w.hats(asIs)).toBe(3);
     await w.hats([...RUN, '--account', 'work']);
     expect(await w.hats(asIs)).toBe(0);
-    await writeFile(join(w.repo, 'layers', 'baseline', 'instructions.md'), 'A new rule.');
+    await writeFile(join(w.repo, 'layers', 'baseline', 'AGENTS.md'), 'A new rule.');
     await w.hats(RUN);
     expect(await w.hats(asIs)).toBe(3);
     expect(w.logs.join('\n')).toContain('Launch it on work once without --no-rebuild');

@@ -22,8 +22,8 @@ skill or server, the one compared last counts. Copies in other output folders ar
 | --- | --- |
 | a new skill, subagent, command or rules file | `skills/`, `agents/`, `commands/`, `rules/` |
 | an edit to one of those that a layer brought | the same, as the hat's own version |
-| text added to CLAUDE.md or AGENTS.md | `instructions.added.md`, which both hosts get |
-| an edit of the hat's own text for one host | `instructions.claude-code.md`, `instructions.codex.md` |
+| text added to CLAUDE.md or AGENTS.md, in either host | `AGENTS.added.md`, which both hosts get in AGENTS.md |
+| an edit of the hat's own text for one host, in Claude's CLAUDE.md or Codex's AGENTS.md | `CLAUDE.md`, `AGENTS.codex.md` |
 | Claude's MCP servers (`claude mcp add --scope user`) and hooks | `settings.local.json`, which both hosts get |
 | `settings.json`: settings, permissions, plugins, marketplaces | `settings.claude-code.local.json` |
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
@@ -77,8 +77,8 @@ A new rules file with the path of one a layer brings is kept under another name 
 the session both loaded, and at the same path the hat's would replace the layer's.
 
 Added text has a file of its own because instructions a hat has written take the place of the layers'; added text
-replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If the build says that file replaces the layers'
-instructions and a session wrote it, rename it to `instructions.added.md`.) A file compiled from a template can't take an edit, since the source holds another form of it.
+replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If a session wrote that file, rename it to
+`AGENTS.added.md`.) Taking the line `@AGENTS.md` out of Claude's CLAUDE.md isn't kept. A file compiled from a template can't take an edit, since the source holds another form of it.
 
 ## Removals
 
