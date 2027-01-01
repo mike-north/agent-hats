@@ -1,8 +1,8 @@
 # src/keep/
 
 Keeps a change made in a session in the hat that was worn, and records it. It follows one rule: the
-change works as it would in user-level configuration, and reaches nothing wider than the hat until
-someone says so.
+change works as it would in user-level configuration, and reaches nothing but the hat, and hats
+built on it, until someone says so.
 
 ## How
 

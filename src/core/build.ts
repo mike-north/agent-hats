@@ -2,7 +2,8 @@ import { join, resolve } from 'node:path';
 import { keepChanges } from '../keep/index.ts';
 import type { BuildResult } from '../types.ts';
 import { compile, type CompileOptions } from './compile.ts';
-import { listHats } from './load.ts';
+import { DEFAULT_CATALOG } from './catalog.ts';
+import { listHats, resolveHat } from './load.ts';
 import { withHatLock } from './lock.ts';
 import { writeBuild } from './write.ts';
 
@@ -36,9 +37,20 @@ export async function buildLocked(options: CompileOptions): Promise<BuildResult>
   return kept.length === 0 ? written : { ...written, kept };
 }
 
+/** A hat after the hats it builds on, so that what was changed in their roots is kept before it is built. */
+async function lowerFirst(names: readonly string[], options: BuildOptions): Promise<string[]> {
+  const order = new Set<string>();
+  for (const name of names) {
+    // One that can't be resolved says why when it is built.
+    const layers = await resolveHat({ repoDir: options.repoDir, hat: name, catalog: options.catalog ?? DEFAULT_CATALOG }).then(({ hat }) => hat.layers.map((l) => l.name), () => []);
+    for (const hat of [...layers, name]) if (names.includes(hat)) order.add(hat);
+  }
+  return [...order];
+}
+
 export async function buildAll(options: BuildOptions): Promise<BuildResult[]> {
   const names = options.hats?.length ? options.hats : await listHats(options.repoDir);
   const results: BuildResult[] = [];
-  for (const hat of names) results.push(await build({ ...options, hat }));
+  for (const hat of await lowerFirst(names, options)) results.push(await build({ ...options, hat }));
   return results;
 }

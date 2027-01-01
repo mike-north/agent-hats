@@ -2,7 +2,7 @@
  * The blind-subject launch recipe ("an empty home plus memory off").
  *
  * A blind subject is a hat session that must not see anything a previous session, another
- * hat, or the person's own setup left behind. So each launch gets:
+ * hat, or the person's own setup left behind, other than what was kept in the hat or in a hat it builds on. So each launch gets:
  * - a fresh config root: the compiled files from build.json copied into a seat ("slot") folder
  *   that is emptied first, so transcripts, auto memory and caches of the last subject are gone;
  * - an empty HOME (and XDG folders and TMPDIR inside it), so the host and the subject's shell find

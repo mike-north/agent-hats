@@ -1,7 +1,7 @@
 /**
  * Keeps what a session changed in a compiled root: compares the root with what the last build wrote
  * and puts the difference in the hat's own folder, the layer nearest to the session, so the next
- * build has it and no layer or other hat does. README.md here has the table of what lands where.
+ * build has it, and of the others only hats built on this one do. README.md here has the table of what lands where.
  *
  * Nothing here asks a question or stops a launch. What can't be kept is named in one line, and an edited
  * file is copied to out/<hat>/replaced/ before a build can overwrite it.

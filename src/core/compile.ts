@@ -48,12 +48,6 @@ export interface CompileOptions {
   contributors?: readonly BuildContributor[];
 }
 
-/** Names the lower hat's folder when that is where a session's pick is. */
-function pickedIn(hat: ResolvedHat, host: HostId): string {
-  const from = hat.layers.findLast((l) => ['model', 'modelSettings', 'model_reasoning_effort'].some((key) => l.sessionSettings?.[host]?.[key] !== undefined));
-  return from === undefined || from.kind === 'hat' ? '' : ` in layers/${from.name}`;
-}
-
 /**
  * Pure compile: resolves the hat and returns build.json plus the files to write.
  * Nothing touches disk except reading the hats repo. Apply with writeBuild().
@@ -100,9 +94,11 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
         hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: chosen.detail };
         continue;
       }
-      const { pick, refused } = pickedModel(host, sessionPick(hat, host), chosen.choice, band);
+      const session = sessionPick(hat, host);
+      const { pick, refused } = pickedModel(host, session.settings, chosen.choice, band);
+      const file = `${LOCAL_FILES[host].settings}${session.from === undefined || session.from.kind === 'hat' ? '' : ` in layers/${session.from.name}`}`;
       model = { choice: chosen.choice, pick, band };
-      const found = (code: string, message: string) => findings.push({ severity: 'soft', code, message: `${message} It is in ${LOCAL_FILES[host].settings}${pickedIn(hat, host)}.`, host, layer: hat.name });
+      const found = (code: string, message: string) => findings.push({ severity: 'soft', code, message: `${message} It is in ${file}.`, host, layer: hat.name });
       if (describeEntry(pick) !== describeEntry(chosen.choice)) found('model-picked-in-session', `${describeEntry(pick)} was picked in a session and is used instead of ${describeEntry(chosen.choice)}.`);
       if (refused.length > 0) found('picked-model-not-accepted', `${refused.join(' and ')} was picked in a session, but the hat's model band doesn't accept it, so ${describeEntry(pick)} is used.`);
     }
@@ -240,7 +236,7 @@ async function buildHost(
   const settings = merged.settings;
   if (host === 'codex') findings.push(...dropStranded(hat, settings));
   if (model === undefined) dropPickedDefaults(settings);
-  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band));
+  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band, sessionPick(hat, host).settings));
   const prompt = applySystemPrompt(host, hat, settings, settingsSources);
   findings.push(...prompt.findings);
   if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });
@@ -263,7 +259,7 @@ async function buildHost(
       ...contributed.map((c) => ({ name: `contributor ${c.name}`, rules: c.result.permissions?.codex ?? '' })),
     ]);
     permissionSources = rules.provenance;
-    if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text });
+    if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text, mode: 0o600 });
     const session = hat.layers.at(-1)?.codexSessionRules;
     if (session !== undefined) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.sessionRules), content: session, mode: 0o600 });
     changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(hat, settings), mode: 0o600 });

@@ -596,7 +596,7 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
       const after = (await readClaudeJson(hatFile)) ?? {};
       let real: Record<string, unknown> | undefined;
       if (prepared.trustFile !== undefined) {
-        // What the next launch carries in: your own file, plus folder trust kept in the layers' home.
+        // What the next launch carries in: your own file, plus folder trust kept in the hats' home.
         const read = (file: string) => readClaudeJson(file).catch(() => undefined);
         const own = await read(await realTrustFile(prepared.real, 'claude-code'));
         const kept = await read(prepared.trustFile);

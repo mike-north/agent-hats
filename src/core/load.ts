@@ -1,5 +1,5 @@
 import { access, readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
 import type {
@@ -221,6 +221,8 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
   if (!NAME_PATTERN.test(folderName)) {
     throw new HatsError('invalid-name', `${where}: names use lowercase letters, digits, ".", "_" and "-"`, dir);
   }
+  // Before reading: if a file changes meanwhile, the build looks out of date, not fresh.
+  const hash = await hashDir(dir);
   for (const key of ['hat', 'remoteControl', 'keepCodingInstructions']) {
     if (value[key] !== undefined && typeof value[key] !== 'boolean') throw new HatsError('invalid-definition', `${where}: ${key} must be true or false`, dir);
   }
@@ -335,7 +337,7 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     kind,
     name: folderName,
     dir,
-    hash: await hashDir(dir),
+    hash,
     plugins,
     instructions,
     settings: { 'claude-code': claudeSettings, codex: codexSettings },
@@ -458,16 +460,26 @@ function checkMarked(name: string, value: Record<string, unknown>, file: string)
   throw new HatsError('not-a-hat', `"${name}" is a layer that isn't marked as a hat, so it can't be launched. To launch it, add hat: true in ${file}.`, file);
 }
 
+const OLD_TO_NEW =
+  'defineHat and defineProfile are now defineLayer, and a hat you launch has hat: true and lists what it builds on in layers, not hats. ' +
+  "In a layer's files, ${HAT_ROOT} is now ${LAYER_ROOT}.";
+
 /** Before layers/, shared pieces were hats/<name>/hat.* and what you launch was profiles/<name>/profile.*. */
 async function refuseOldLayout(repoDir: string): Promise<void> {
+  for (const name of await listDirs(join(repoDir, 'layers'))) {
+    const dir = join(repoDir, 'layers', name);
+    // Several layer files are for the build that uses them to report.
+    if (await findDefinitionFile(dir, 'layer').catch(() => dir)) continue;
+    const old = (await findDefinitionFile(dir, 'profile')) ?? (await findDefinitionFile(dir, 'hat'));
+    if (old !== undefined) throw new HatsError('old-layout', `${old} uses the old layout. Rename it to layer${extname(old)}; ${OLD_TO_NEW}`, old);
+  }
   for (const [folder, base] of [['hats', 'hat'], ['profiles', 'profile']] as const) {
     for (const name of await listDirs(join(repoDir, folder))) {
       if ((await findDefinitionFile(join(repoDir, folder, name), base)) === undefined) continue;
       throw new HatsError(
         'old-layout',
         `${join(folder, name)} uses the old layout. Everything is a layer now, in layers/<name>/layer.*. ` +
-          'Move hats/<name>/hat.* there with defineLayer. Move profiles/<name>/profile.* there too, with its local files, ' +
-          "rename its hats field to layers, and add hat: true. If a hat and a profile share a name, rename one. In a layer's files, ${HAT_ROOT} is now ${LAYER_ROOT}.",
+          `Move hats/<name>/hat.* and profiles/<name>/profile.* there, each with the rest of its folder. If a hat and a profile share a name, rename one. ${OLD_TO_NEW}`,
         join(repoDir, folder, name),
       );
     }

@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { buildAll } from '../src/core/build.ts';
 import { compile } from '../src/core/compile.ts';
 import { listHats, listLayers, resolveHat } from '../src/core/load.ts';
 import type { BuildResult } from '../src/types.ts';
@@ -95,6 +96,7 @@ describe('a hat built on another hat', () => {
     const lead = await compiled(repo, 'lead');
     expect(JSON.parse(fileOf(lead, '.claude/settings.json'))).toMatchObject({ theme: 'dark', permissions: { allow: ['Bash(ls)', 'Bash(pwd)'] } });
     expect(fileOf(lead, '.codex/rules/agent-hats.rules')).toContain('"ls"');
+    expect(lead.changes).toContainEqual(expect.objectContaining({ path: '.codex/rules/agent-hats.rules', mode: 0o600 }));
     // The file Codex itself writes to holds only the worn hat's, so the next comparison sees no change.
     expect(fileOf(lead, '.codex/rules/default.rules')).toBe('prefix_rule(pattern=["pwd"], decision="allow")\n');
     expect(JSON.stringify((await compiled(repo, 'pm')).changes)).not.toContain('pwd');
@@ -140,6 +142,32 @@ describe('a hat built on another hat', () => {
     expect(JSON.stringify((await compiled(repo, 'lead')).build.findings)).toContain('in layers/pm.');
   });
 
+  it("leaves out efforts picked in a lower hat under a range this one replaces, and passes no null on", async () => {
+    const both = [{ model: 'claude-opus-5-5', effort: 'high' }, { model: 'claude-sonnet-5-5' }];
+    const efforts = (entry: object) => JSON.stringify({ modelSettings: { 'claude-sonnet-5-5': entry } });
+    const repo = await repoOf(
+      { pm: { hat: true, modelBand: both }, own: { hat: true, layers: ['pm'], modelBand: both }, lead: { hat: true, layers: ['pm'] }, base: { hat: true, modelBand: both }, top: { hat: true, layers: ['base'] } },
+      {
+        'layers/pm/settings.claude-code.local.json': efforts({ effortLevel: 'low' }),
+        'layers/base/settings.claude-code.local.json': efforts({ effortLevel: null }),
+        'layers/top/settings.claude-code.local.json': efforts({ other: 1 }),
+      },
+    );
+    const sonnet = async (hat: string) => JSON.parse(fileOf(await compiled(repo, hat), '.claude/settings.json')).modelSettings['claude-sonnet-5-5'];
+    expect(await sonnet('lead')).toEqual({ effortLevel: 'low' });
+    expect(await sonnet('own')).toBeUndefined();
+    expect(await sonnet('top')).toEqual({ other: 1 });
+  });
+
+  it('is built after the lower hat, so what was changed in that one is in both', async () => {
+    const repo = await repoOf({ pm: { hat: true }, lead: { hat: true, layers: ['pm'] } });
+    const all = async () => buildAll({ repoDir: repo, outDir: join(repo, 'out'), catalog: await testCatalog() });
+    expect((await all()).map((r) => r.hat)).toEqual(['pm', 'lead']);
+    await writeFile(join(repo, 'out/pm/.claude/settings.json'), JSON.stringify({ theme: 'dark' }));
+    await all();
+    expect(await readFile(join(repo, 'out/lead/.claude/settings.json'), 'utf8')).toContain('dark');
+  });
+
   it('takes keepCodingInstructions from the nearest layer that says', async () => {
     const pm = { hat: true, modelBand: BAND, keepCodingInstructions: false };
     const repo = await repoOf({ pm, lead: { hat: true, layers: ['pm'], modelBand: BAND }, own: { hat: true, layers: ['pm'], modelBand: BAND, keepCodingInstructions: true } });
@@ -156,9 +184,9 @@ describe('which layers are hats', () => {
     await expect(resolved(repo, 'baseline')).rejects.toMatchObject({ code: 'not-a-hat', message: expect.stringContaining('hat: true') });
   });
 
-  it.each(['hats/base/hat.ts', 'profiles/pm/profile.json'])('points a repo with %s to the new layout', async (file) => {
+  it.each(['hats/base/hat.ts', 'profiles/pm/profile.json', 'layers/half/profile.json'])('points a repo with %s to the new layout', async (file) => {
     const repo = await repoOf({ pm: { hat: true, modelBand: BAND } }, { [file]: '{}' });
     await expect(listHats(repo)).rejects.toMatchObject({ code: 'old-layout' });
-    await expect(resolved(repo, 'pm')).rejects.toMatchObject({ code: 'old-layout', message: expect.stringContaining('layers/<name>/layer.*') });
+    await expect(resolved(repo, 'pm')).rejects.toMatchObject({ code: 'old-layout', message: expect.stringContaining('${LAYER_ROOT}') });
   });
 });

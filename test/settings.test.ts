@@ -34,6 +34,17 @@ describe('mergeSettings', () => {
     expect(findings.map((f) => f.path)).toEqual(['y']);
   });
 
+  it('counts everyone whose part a replaced table or list held', () => {
+    const over = (...names: string[]) => new Set(names.map((name) => `layer ${name}`));
+    const paths = (...sources: Parameters<typeof mergeSettings>[1][number][]) => mergeSettings('codex', sources).findings.map((f) => f.path);
+    const a = { name: 'layer a', settings: { t: { x: 1 }, l: [1] }, over: over() };
+    const b = { name: 'layer b', settings: { t: { y: 1 }, l: [2] }, over: over() };
+    const flat = { t: 'flat', l: 'flat' };
+    expect(paths(a, { name: 'layer c', settings: flat, over: over() })).toEqual(['t', 'l']);
+    expect(paths(a, b, { name: 'layer c', settings: flat, over: over('b') })).toEqual(['t', 'l']);
+    expect(paths(a, b, { name: 'layer c', settings: flat, over: over('a', 'b') })).toEqual([]);
+  });
+
   it('flags a type clash (object replaced by a scalar)', () => {
     const { settings, findings } = mergeSettings('codex', [
       { name: 'layer a', settings: { x: { y: 1 } } },

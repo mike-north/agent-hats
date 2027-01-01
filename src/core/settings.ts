@@ -58,6 +58,8 @@ export function mergeSettings(
 ): { settings: Obj; findings: Finding[] } {
   const clashes: { finding: Finding; sides: string[] }[] = [];
   const setBy = new Map<string, string>();
+  /** Everyone whose part is in the value at a path: several for a table or a list. */
+  const partsOf = new Map<string, Set<string>>();
   const layerOf = new Map(sources.map((s) => [s.name, s.layer] as const));
   const replaces = new Map(sources.map((s) => [s.name, new Set(replacingLists(s.session))] as const));
   const merge = (base: Obj, overlay: Readonly<Obj>, source: string, prefix: string): Obj => {
@@ -68,13 +70,17 @@ export function mergeSettings(
       if (prior === undefined) {
         out[key] = isRecord(value) ? merge({}, value, source, path) : Array.isArray(value) ? [...value] : value;
         if (!isRecord(value) && !Array.isArray(value)) setBy.set(path, source);
+        partsOf.set(path, new Set([source]));
       } else if (isRecord(prior) && isRecord(value)) {
         out[key] = merge(prior, value, source, path);
+        partsOf.get(path)?.add(source);
       } else if (Array.isArray(prior) && Array.isArray(value)) {
         out[key] = replaces.get(source)?.has(path) ? [...value] : [...prior, ...value];
+        partsOf.get(path)?.add(source);
       } else {
         if (canonicalJson(prior) !== canonicalJson(value)) {
-          const earlier = setBy.get(path);
+          const parts = [...(partsOf.get(path) ?? [])];
+          const earlier = setBy.get(path) ?? parts.at(-1);
           const finding: Finding = {
             severity: 'soft',
             code: 'setting-conflict',
@@ -83,10 +89,11 @@ export function mergeSettings(
             ...(layerOf.get(source) === undefined ? {} : { layer: layerOf.get(source)! }),
             path,
           };
-          clashes.push({ finding, sides: earlier === undefined ? [source] : [source, earlier] });
+          clashes.push({ finding, sides: [source, ...parts] });
         }
         out[key] = isRecord(value) ? merge({}, value, source, path) : Array.isArray(value) ? [...value] : value;
         setBy.set(path, source);
+        partsOf.set(path, new Set([source]));
       }
     }
     return out;
@@ -113,9 +120,9 @@ const CLAUDE_SETTINGS_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
 /**
  * Writes the band's choice into the merged settings, first in the file. A layer that set the keys
  * the band owns gets a soft `model-set-in-settings` finding and its value is replaced. `pick` is what a
- * session chose instead (pickedModel in band.ts).
+ * session chose instead (pickedModel in band.ts), and `picked` the settings it is from (sessionPick there).
  */
-export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice, band: ModelBand = [choice]): Finding[] {
+export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice, band: ModelBand = [choice], picked: Readonly<Obj> = {}): Finding[] {
   const findings: Finding[] = [];
   const flag = (source: SettingsSource, path: string, why: string) =>
     findings.push({
@@ -144,15 +151,16 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   }
 
   // Claude keeps an effort for each model, so a session may have set some for models other than the pick.
-  const session = Object.assign({}, ...sources.map((s) => s.session?.modelSettings).filter(isRecord)) as Obj;
-  const sessionEffort = (model: string): unknown => (isRecord(session[model]) ? (session[model] as Obj).effortLevel : undefined);
+  const effortIn = (all: unknown, model: string): unknown => (isRecord(all) && isRecord(all[model]) ? all[model].effortLevel : undefined);
+  const sessionEffort = (model: string): unknown => effortIn(picked.modelSettings, model);
+  const inSessions = new Set(sources.flatMap(({ session }) => Object.keys(isRecord(session?.modelSettings) ? session.modelSettings : {}).filter((model) => effortIn(session?.modelSettings, model) !== undefined)));
   for (const source of sources) {
     if (source.settings.model !== undefined && source.session?.model === undefined) flag(source, 'model', "the hat's model band decides it, so that value is replaced.");
     if (source.settings.effortLevel !== undefined) {
       flag(source, 'effortLevel', "Claude ignores a top-level effortLevel in user settings for current models, and the band sets effort, so it is dropped.");
     }
     const ms = source.settings.modelSettings;
-    if (isRecord(ms) && isRecord(ms[choice.model]) && (ms[choice.model] as Obj).effortLevel !== undefined && sessionEffort(choice.model) === undefined) {
+    if (isRecord(ms) && isRecord(ms[choice.model]) && (ms[choice.model] as Obj).effortLevel !== undefined && effortIn(source.session?.modelSettings, choice.model) === undefined) {
       flag(source, `modelSettings.${choice.model}.effortLevel`, "the hat's model band decides it, so that value is replaced.");
     }
   }
@@ -173,9 +181,9 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
     if (Object.keys(all).length > 0) settings.modelSettings = all;
     else delete settings.modelSettings;
   };
-  for (const model of Object.keys(session)) {
+  for (const model of inSessions) {
     const effort = sessionEffort(model);
-    if (effort !== undefined) setEffort(model, typeof effort === 'string' && inBand({ model, effort }, band) ? effort : bandEffort(model, choice, band));
+    setEffort(model, typeof effort === 'string' && inBand({ model, effort }, band) ? effort : bandEffort(model, choice, band));
   }
   setEffort(choice.model, choice.effort);
   if (pick.effort !== undefined || sessionEffort(baseModel(pick.model)) !== undefined) setEffort(baseModel(pick.model), pick.effort);

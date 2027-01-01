@@ -124,7 +124,7 @@ Output, per hat: `out/<hat>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/,s
 
 Add a skill, install a plugin, save an approval or change a setting in Claude Code or Codex as you
 always do. It works right away, and agent-hats keeps it in the hat you are wearing: the next build
-has it, and no layer and no other hat does. Nothing asks you about it.
+has it, and hats built on this one get it too. No other hat or layer does, and nothing asks you about it.
 
 `hats run` finds these changes by comparing the config root with what the last build wrote, after the
 session and before each build. `hats build` does too.
@@ -208,8 +208,8 @@ hats from the pressure test, and a local aipm-shaped marketplace with two plugin
 hats build for both hosts:
 
 ```
-node src/cli.ts build --repo examples/pm-and-reviewer --out /tmp/layers-out
-node src/cli.ts run code-reviewer --host claude --repo examples/pm-and-reviewer --out /tmp/layers-out
+node src/cli.ts build --repo examples/pm-and-reviewer --out /tmp/hats-out
+node src/cli.ts run code-reviewer --host claude --repo examples/pm-and-reviewer --out /tmp/hats-out
 ```
 
 `test/e2e/hats.e2e.test.ts` launches each hat in real Claude Code and Codex against a

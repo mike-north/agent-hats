@@ -15,7 +15,7 @@ Wire it in with `createPluginsContributor({ cacheDir?, offline?, git? })` as a `
 | Enabled by | `launch.pluginDirs` (launcher passes each as `--plugin-dir`) | `[plugins."<plugin>@<marketplace>"] enabled = true` (contributed settings) |
 | Record | `.claude/agent-hats/plugins.lock.json` | `.codex/agent-hats/plugins.lock.json` |
 
-Marketplaces come from `hats.config` `marketplaces`: `{ kind: 'local', path }` (relative to the layers
+Marketplaces come from `hats.config` `marketplaces`: `{ kind: 'local', path }` (relative to the hats
 repo) or `{ kind: 'git', url, ref? }`, checked out under `$XDG_CACHE_HOME/agent-hats/marketplaces`.
 The lock records the commit. `offline: true` uses the cached checkout as it is.
 

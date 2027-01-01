@@ -171,6 +171,9 @@ describe('holding Codex to the model band', () => {
     const { args, notes } = await launch('codex', ['review', '--uncommitted']);
     expect(args).toEqual([...USUAL, ...review('gpt-6.1-sol')]);
     expect(notes).toEqual([expect.stringContaining('asks for in reviews; they use gpt-6.1-sol at medium')]);
+    await put('repo/.codex/config.toml', '');
+    await put('root/deep.config.toml', 'review_model = "gpt-6-luna"\n');
+    for (const named of [['--profile', 'deep'], ['--profile=deep'], ['-p', 'deep']]) expect((await launch('codex', named)).notes, named.join(' ')).toEqual([expect.stringContaining('deep.config.toml asks for in reviews')]);
     await expect(launch('codex', ['review', '-c', 'review_model="gpt-6-luna"'])).rejects.toThrow(/-c review_model.*Nothing was started/);
     await expect(launch('codex', ['exec', '--oss', 'hi'])).rejects.toThrow(/--oss.*Nothing was started/);
     expect((await launch('codex', ['exec', '--oss', '-m', 'gpt-6.1-sol', 'hi'])).args).toEqual(expect.arrayContaining(['-m', 'gpt-6.1-sol']));

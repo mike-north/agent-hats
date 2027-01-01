@@ -311,11 +311,11 @@ async function codexModelArgs(options: ModelArgsOptions, unchanged: ModelArgs): 
     { from: '-c model', model: config('model'), explicit: true },
     { from: '-c model_reasoning_effort', effort: config('model_reasoning_effort'), explicit: true },
   ];
-  const { values: places } = takeOptions(options.args, { '--cd': 'cd', '-C': 'cd', '--hat': 'hat', '-p': 'hat' });
+  const { values: places } = takeOptions(options.args, { '--cd': 'cd', '-C': 'cd', '--profile': 'profile', '-p': 'profile' });
   const at = resolve(cwd, last(places, 'cd') ?? '.');
   const files = (await projectFolders(await realpath(at).catch(() => at))).map((dir) => join(dir, '.codex', 'config.toml'));
-  const hat = last(places, 'hat');
-  if (hat !== undefined && /^[\w.-]+$/.test(hat)) files.push(join(options.root, `${hat}.config.toml`));
+  const profile = last(places, 'profile');
+  if (profile !== undefined && /^[\w.-]+$/.test(profile)) files.push(join(options.root, `${profile}.config.toml`));
   const review: { from: string; model: string; explicit?: boolean }[] = [];
   const reviewArg = config('review_model');
   if (reviewArg !== undefined) review.push({ from: '-c review_model', model: reviewArg, explicit: true });
