@@ -31,6 +31,7 @@ import type {
   LoadedLayer,
   PluginRef,
 } from '../types.ts';
+import type { Omits } from '../core/omit.ts';
 import { EMBEDDED_MARKETPLACE, buildEmbeddedPlugin, listEmbeddedPlugins } from './embedded.ts';
 import type { ProjectedPlugin } from './project.ts';
 import {
@@ -142,6 +143,7 @@ async function buildLayerPlugins(layer: LoadedLayer): Promise<readonly Projected
 export async function planPlugins(
   layers: readonly LoadedLayer[],
   layerPlugins: (layer: LoadedLayer) => Promise<readonly ProjectedPlugin[]>,
+  omits?: Omits,
 ): Promise<{ plan: PlannedPlugin[]; findings: Finding[] }> {
   const byName = new Map<string, PlannedPlugin>();
   const findings: Finding[] = [];
@@ -167,9 +169,11 @@ export async function planPlugins(
       add({ plugin: ref.plugin, marketplace: ref.marketplace, layer: layer.name, kind: 'marketplace', ref });
     }
     for (const built of await layerPlugins(layer)) {
+      if (omits?.dropsPlugin(layer.name, `${built.name}@${EMBEDDED_MARKETPLACE}`)) continue;
       add({ plugin: built.name, marketplace: EMBEDDED_MARKETPLACE, layer: layer.name, kind: 'embedded', built });
     }
   }
+  omits?.looked('plugins');
   return { plan: [...byName.values()], findings };
 }
 
@@ -182,7 +186,7 @@ async function contributePlugins(
   const { host } = ctx;
   // Every marketplace read for this host, for build.json inputs.marketplaces and checkFreshness().
   const sources = new Map<string, ExternalSource>();
-  const { plan, findings: planFindings } = await planPlugins(ctx.hat.layers, layerPlugins);
+  const { plan, findings: planFindings } = await planPlugins(ctx.hat.layers, layerPlugins, ctx.hat.omits);
   const findings: Finding[] = planFindings.map((f) => ({ ...f, host }));
   const changes: FileChange[] = [];
   const lock: PluginsLock = { schema: 1, host, plugins: [] };

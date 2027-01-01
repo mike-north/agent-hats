@@ -142,6 +142,8 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     });
   }
 
+  if (!hatError) findings.push(...(hat.omits?.findings() ?? []));
+
   const remoteControl = hat.layers.filter((l) => l.remoteControl).map((l) => l.name);
   const build: BuildJson = {
     schema: 2,

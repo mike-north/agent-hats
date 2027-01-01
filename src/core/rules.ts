@@ -9,7 +9,7 @@
  * Not to be confused with `rules.codex.rules`, which holds Codex approval rules.
  */
 import { access, lstat, readdir, readFile } from 'node:fs/promises';
-import { dirname, join, posix, sep } from 'node:path';
+import { dirname, join, posix, relative, sep } from 'node:path';
 import type { Finding, HostId, LoadedLayer, ResolvedHat, RuleFile } from '../types.ts';
 import { HOST_FILES, HOST_ROOT_DIR } from '../types.ts';
 import { HatsError } from './errors.ts';
@@ -37,8 +37,8 @@ export async function loadRules(layerDir: string, where: string): Promise<RuleFi
       else if (entry.isFile() && entry.name.endsWith('.md')) {
         const content = await readFile(join(layerDir, path), 'utf8');
         const parsed = parseRule(content, `${where}: ${path}`);
-        const imports = await relativeImports(parsed.body, join(layerDir, 'rules'), dirname(join(layerDir, path)));
-        rules.push({ path: path.slice('rules/'.length), content, ...parsed, ...(imports.length > 0 ? { imports } : {}) });
+        const { lost: imports, rules: importsRules } = await relativeImports(parsed.body, join(layerDir, 'rules'), dirname(join(layerDir, path)));
+        rules.push({ path: path.slice('rules/'.length), content, ...parsed, ...(imports.length > 0 ? { imports } : {}), ...(importsRules.length > 0 ? { importsRules } : {}) });
       }
     }
   }
@@ -48,17 +48,21 @@ export async function loadRules(layerDir: string, where: string): Promise<RuleFi
 
 /**
  * `@file` imports that name a real file beside the rule. Checking the file exists rules out
- * @mentions and package names. Another rule of the same layer is copied too, so it isn't listed.
+ * @mentions and package names. Another rule of the same layer is copied too, so it isn't lost.
  */
-async function relativeImports(body: string, rulesDir: string, dir: string): Promise<string[]> {
+async function relativeImports(body: string, rulesDir: string, dir: string): Promise<{ lost: string[]; rules: string[] }> {
   const found: string[] = [];
+  const rules: string[] = [];
   for (const [, target] of body.matchAll(/(?:^|\s)@([^\s`~/][^\s`]*)/g)) {
     const path = target!.replace(/[.,;:)]+$/, '');
     const full = join(dir, path);
-    if (full.endsWith('.md') && full.startsWith(rulesDir + sep)) continue;
+    if (full.endsWith('.md') && full.startsWith(rulesDir + sep)) {
+      rules.push(relative(rulesDir, full).split(sep).join('/'));
+      continue;
+    }
     if (path !== '' && (await access(full).then(() => true, () => false))) found.push(path);
   }
-  return [...new Set(found)];
+  return { lost: [...new Set(found)], rules: [...new Set(rules)] };
 }
 
 function parseRule(content: string, where: string): Pick<RuleFile, 'body' | 'scope'> {
@@ -112,6 +116,19 @@ export function codexRulesText(layer: LoadedLayer): string {
       return `### Rule: ${rule.path.replace(/\.md$/, '')}\n\n${scope}${rule.body}`;
     })
     .join('\n\n');
+}
+
+/** Rules files that import one of their own layer's that an omit or a replacement took out. `built` is what is left of `layers`. */
+export function lostRuleImports(layers: readonly LoadedLayer[], built: readonly LoadedLayer[]): Finding[] {
+  return built.flatMap((layer, i) => {
+    const has = (rules: LoadedLayer['rules'], path: string): boolean => rules?.some((rule) => rule.path === path) === true;
+    return (layer.rules ?? []).flatMap((rule) => {
+      const lost = (rule.importsRules ?? []).filter((path) => has(layers[i]!.rules, path) && !has(layer.rules, path));
+      if (lost.length === 0) return [];
+      const message = `${layer.name}: rules/${rule.path} imports ${lost.map((path) => `rules/${path}`).join(', ')}, which the hat leaves out or replaces, so nothing is imported there.`;
+      return [{ severity: 'soft' as const, code: 'rule-import-lost', message, layer: layer.name, path: `rules/${rule.path}` }];
+    });
+  });
 }
 
 /** Only rules files are copied, so any other file a rule imports by relative path isn't there to load. */

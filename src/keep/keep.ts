@@ -633,7 +633,8 @@ async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: strin
     if (rel.startsWith('rules/agent-hats/')) return undefined;
     const write: FileWrite = { content: file!.content };
     if (kind === 'subagent' && !isSubagent(file!.content)) return undefined; // A note, which the host ignores too.
-    return { entries: [{ host, kind, name, action: 'added', kept: true, in: rel }], writes: new Map([[rel, write]]), covers: [path], isNew: true };
+    const to = kind === 'rule' ? await freeRule(ctx, rel, file!.content) : rel;
+    return { entries: [{ host, kind, name, action: 'added', kept: true, in: to }], writes: new Map([[to, write]]), covers: [path], isNew: true };
   }
 
   let source: { file: string; rel: string; from?: string } | undefined;
@@ -648,10 +649,26 @@ async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: strin
     if (!source || source.from !== undefined || !ctx.added.has(`${kind}:${source.rel}`)) return refusal(host, kind, name, [path], REMOVED_INHERITED, 'removed');
     return { entries: [{ host, kind, name, action: 'removed', kept: true, in: source.rel }], writes: new Map([[source.rel, null]]), covers: [path], isNew: false };
   }
-  if (kind === 'rule' && source?.from !== undefined) return refusal(host, kind, name, [path], "a layer's rules load beside the hat's, so the hat can't replace one; edit it in the layer");
+  if (kind === 'rule' && source?.from !== undefined) return refusal(host, kind, name, [path], "an edit of a layer's rules file isn't carried over; edit it in the layer, or give the hat a file of the same path under rules/, which replaces it");
   if (source === undefined || sha256(await readFile(source.file)) !== was) return refusal(host, kind, name, [path], CONVERTED);
   const entry: NewEntry = { host, kind, name, action: 'changed', kept: true, in: source.rel, ...(source.from === undefined ? {} : { replaces: source.from }) };
   return { entries: [entry], writes: new Map([[source.rel, { content: file.content }]]), covers: [path], isNew: false };
+}
+
+/** Where a new rules file goes. In the session it loaded beside a layer's of the same path, and in the hat it would replace that one, so it gets another name. */
+async function freeRule(ctx: Ctx, rel: string, content: Uint8Array): Promise<string> {
+  const brought = new Set<string>();
+  for (const path of Object.keys(ctx.asBuilt.files)) {
+    const [, number, rule] = /^[^/]+\/rules\/agent-hats\/(\d+)-[^/]+\/(.+)$/.exec(path) ?? [];
+    if (rule !== undefined && ctx.layers[Number(number) - 1]?.kind !== 'hat') brought.add(`rules/${rule}`.toLowerCase());
+  }
+  if (!brought.has(rel.toLowerCase())) return rel;
+  for (let n = 2; ; n++) {
+    const to = rel.replace(/\.md$/, `-${n}.md`);
+    if (brought.has(to.toLowerCase())) continue;
+    const there = await readFile(join(ctx.hatDir, to)).catch(() => undefined);
+    if (there === undefined || sha256(there) === sha256(content)) return to;
+  }
 }
 
 async function findAgent(dir: string, name: string, rel = 'agents'): Promise<string | undefined> {

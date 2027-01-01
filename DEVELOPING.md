@@ -39,7 +39,9 @@ Core reads `instructions.md`, `instructions.<host>.md`, `system-prompt.md`, `sys
 `rules/**/*.md` and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/content/ reads
 `skills/`, `agents/`, `commands/`, `hooks/`, `scripts/` and `.mcp.json`; src/plugins/ reads `plugins/<name>/`. Every file in the folder counts
 toward the layer's hash, except `.gitignore` and `changes.local.json`. Core also reads what sessions
-changed: `settings.claude-code.local.json`, `settings.codex.local.toml` and `rules.codex.local.rules`, each last in its kind.
+changed: `settings.claude-code.local.json`, `settings.codex.local.toml` and `rules.codex.local.rules`, each last in its kind,
+and `omit.local.json`. `src/core/omit.ts` applies omits: core to what a `LoadedLayer` holds, and a contributor asks
+`ctx.hat.omits` about what it reads from the layer's folder itself.
 
 ## Contributors
 

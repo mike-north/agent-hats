@@ -11,6 +11,8 @@
  * - agent: a compiled hat running in a session (launcher's concern).
  */
 
+import type { Omits } from './core/omit.ts';
+
 // ---------------------------------------------------------------------------
 // Hosts
 // ---------------------------------------------------------------------------
@@ -183,6 +185,32 @@ export interface LayerContent {
   keepCodingInstructions?: boolean;
 }
 
+/** One entry of a list in a host's settings, such as a hook: where the list is, and the entry as it is written. */
+export interface OmitEntry {
+  at: readonly string[];
+  value: unknown;
+}
+
+/**
+ * What a layer leaves out of the layers it builds on. Each item is named as the host names it; a rules
+ * file by its path under rules/, a plugin or marketplace as in settings (`name@marketplace`, `marketplace`).
+ */
+export interface OmitInput {
+  skills?: readonly string[];
+  agents?: readonly string[];
+  commands?: readonly string[];
+  mcpServers?: readonly string[];
+  plugins?: readonly string[];
+  marketplaces?: readonly string[];
+  rules?: readonly string[];
+  /** Rules as they are written. */
+  permissions?: { 'claude-code'?: ClaudePermissions; codex?: readonly string[] };
+  /** Paths of keys, such as `['env', 'NAME']`. */
+  settings?: Readonly<Partial<Record<HostId, readonly (readonly string[])[]>>>;
+  /** Hooks, and entries of any other list. */
+  entries?: Readonly<Partial<Record<HostId, readonly OmitEntry[]>>>;
+}
+
 export interface LayerDefinition extends LayerContent {
   /** Must equal the layer's folder name under layers/. */
   name: string;
@@ -194,6 +222,8 @@ export interface LayerDefinition extends LayerContent {
    * in turn, and is put on once. Convention: `baseline` first.
    */
   layers?: readonly string[];
+  /** What to leave out of those layers. What sessions removed is in omit.local.json beside it, in the same form. */
+  omit?: OmitInput;
 }
 
 /** Optional repo-level config: `hats.config.{ts,mjs,js,json}` at the hats repo root. */
@@ -228,6 +258,8 @@ export interface RuleFile {
   path: string;
   /** The file as written. */
   content: string;
+  /** Other rules files of the layer that it imports, by path. */
+  importsRules?: readonly string[];
   /** The text after any frontmatter, trimmed. */
   body: string;
   /** The `paths` patterns that scope it. Absent means it always applies. */
@@ -269,6 +301,8 @@ export interface LoadedLayer {
   codexSessionRules?: string;
   /** Settings that came from a session, per host. `settings` has them merged in already. */
   sessionSettings?: Readonly<Partial<Record<HostId, Readonly<Record<string, unknown>>>>>;
+  /** What it leaves out of the layers below it: the definition's `omit`, then omit.local.json. */
+  omits?: readonly OmitInput[];
   /** Set only when the layer needs Remote Control. */
   remoteControl?: true;
   keepCodingInstructions?: boolean;
@@ -278,6 +312,8 @@ export interface ResolvedHat {
   name: string;
   /** In wearing order: each after everything it builds on, and the hat last. */
   layers: readonly LoadedLayer[];
+  /** What layers left out. Core has applied it to what a LoadedLayer holds; a contributor asks about what it reads itself. */
+  omits?: Omits;
   /** Absent means true. */
   keepCodingInstructions?: boolean;
   /** sha256 over: compiler version, catalog hash, every layer hash in order. */

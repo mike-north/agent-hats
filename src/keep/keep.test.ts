@@ -218,6 +218,14 @@ describe('a model or effort picked in a session', () => {
   });
 });
 
+it("keeps a new rules file beside a layer's of the same path", async () => {
+  await put(join(out, 'pm/.claude/rules/style.md'), 'My style.');
+  await buildOne();
+  expect(await inRepo('layers/pm/rules/style-2.md')).toBe('My style.');
+  expect(await inOut('pm/.claude/rules/agent-hats/01-base/style.md')).toBe('Base rule.');
+  expect(await inOut('pm/.claude/rules/agent-hats/02-pm/style-2.md')).toBe('My style.');
+});
+
 describe('what a session cannot change in the hat', () => {
   it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
     await editJson('pm/.claude/settings.json', (s) => {

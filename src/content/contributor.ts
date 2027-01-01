@@ -15,7 +15,9 @@
  * layer wins, whole item, with a soft finding unless the winner builds on the other. Hooks add up.
  */
 import { join } from 'node:path';
-import type { BuildContributor, ContributorContext, ContributorResult, FileChange, Finding, LoadedLayer } from '../types.ts';
+import type { BuildContributor, ContributorContext, ContributorResult, FileChange, Finding, HostId, LoadedLayer } from '../types.ts';
+import { HOST_ROOT_ENV } from '../types.ts';
+import type { Omits } from '../core/omit.ts';
 import { settles } from '../core/load.ts';
 import { codexAgentToml, codexHooks, codexMcpServer } from './codex.ts';
 import { isRecord, readLayerItems, type AgentItem, type LayerItems, type LayerItemsByHost, type NamedItem } from './items.ts';
@@ -38,12 +40,38 @@ export function createContentContributor(): BuildContributor {
         const items = await pending;
         findings.push(...(items?.findings ?? []).filter((f) => f.host === ctx.host));
         const own = items?.hosts[ctx.host];
-        if (own !== undefined) layers.push(own);
+        if (own !== undefined) layers.push(ctx.hat.omits?.any ? leaveOut(own, ctx.hat.omits, ctx.host) : own);
       }
+      ctx.hat.omits?.looked('skills', 'agents', 'commands', 'mcpServers', `hooks:${ctx.host}`);
       const result = placeContent(ctx, layers);
       return { ...result, findings: [...findings, ...(result.findings ?? [])] };
     },
   };
+}
+
+/** A layer's items without those that a layer above it omits. */
+function leaveOut(items: LayerItems, omits: Omits, host: HostId): LayerItems {
+  const { name } = items.layer;
+  return {
+    ...items,
+    skills: items.skills.filter((s) => !omits.drops(name, 'skills', ...new Set([s.name, s.alias ?? s.name, s.folder ?? s.name]))),
+    commands: items.commands.filter((c) => !omits.drops(name, 'commands', c.name)),
+    agents: items.agents.filter((a) => !omits.drops(name, 'agents', a.name)),
+    mcpServers: Object.fromEntries(Object.entries(items.mcpServers).filter(([server]) => !omits.drops(name, 'mcpServers', server))),
+    hooks: withoutHooks(items.hooks, items.layer, omits, host),
+  };
+}
+
+/** A hook is named by its entry, as the layer has it or as the built settings do. */
+function withoutHooks(hooks: LayerItems['hooks'], layer: LoadedLayer, omits: Omits | undefined, host: HostId): LayerItems['hooks'] {
+  if (!omits?.any) return hooks;
+  const placed = `\${${HOST_ROOT_ENV[host]}}/${contentDir(layer)}`;
+  const asWritten = (group: unknown): unknown => JSON.parse(JSON.stringify(group).replaceAll(placed, '${LAYER_ROOT}'));
+  return Object.fromEntries(
+    Object.entries(hooks)
+      .map(([event, groups]) => [event, groups.filter((group) => ![group, asWritten(group)].map((g) => omits.dropsEntry(layer.name, host, ['hooks', event], g)).includes(true))] as const)
+      .filter(([, groups]) => groups.length > 0),
+  );
 }
 
 interface Worn<T> {
@@ -116,7 +144,7 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
     }
     for (const agent of items.agents) agents.add('subagent', agent, layer);
     for (const [name, server] of Object.entries(items.mcpServers)) servers.add('MCP server', { name, server }, layer);
-    const own = host === 'codex' ? codexHooks(items.hooks, soft(layer, 'hooks')) : items.hooks;
+    const own = host === 'codex' ? withoutHooks(codexHooks(items.hooks, soft(layer, 'hooks')), layer, ctx.hat.omits, host) : items.hooks;
     for (const [event, groups] of Object.entries(own)) (hooks[event] ??= []).push(...groups);
     for (const file of items.support) write(`${contentDir(layer)}/${file.path}`, file.content, file.mode);
   }

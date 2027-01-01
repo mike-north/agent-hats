@@ -17,6 +17,8 @@ export interface NamedItem {
   name: string;
   /** A second name the host answers to (Claude Code: a skill's frontmatter name, when its folder has another). */
   alias?: string;
+  /** A skill's folder, when that isn't its name. */
+  folder?: string;
   /** Files, with paths relative to the item's own folder (skills) or its kind's folder (the rest). */
   files: Tree;
 }
@@ -187,7 +189,7 @@ function skillItems(tree: Tree, host: HostId, soft: (code: string, message: stri
     } else if ([...declared].length > CODEX_SKILL_NAME_LIMIT) {
       soft('codex-skill-not-loaded', `Codex won't load ${path}, because its name is longer than ${CODEX_SKILL_NAME_LIMIT} characters`, path);
     }
-    return { name: declared, files };
+    return { name: declared, ...(declared === folder ? {} : { folder }), files };
   });
 }
 
