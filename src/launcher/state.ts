@@ -11,13 +11,13 @@ export interface SessionRecord {
   schema: 1;
   /** The launcher's id. For Claude it is also the host session id (passed as --session-id). */
   id: string;
-  profile: string;
+  hat: string;
   host: HostId;
   cwd: string;
   repoDir: string;
   /** Output folder as given; an account's builds sit in a folder below it. */
   outDir: string;
-  /** Account name (accounts.ts); absent when the profile's own login was used. */
+  /** Account name (accounts.ts); absent when the hat's own login was used. */
   account?: string;
   startedAt: string;
   endedAt?: string;
@@ -57,7 +57,9 @@ export async function listSessions(state: string): Promise<SessionRecord[]> {
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     try {
-      const record = JSON.parse(await readFile(join(sessionsDir(state), name), 'utf8')) as SessionRecord;
+      const { profile, ...rest } = JSON.parse(await readFile(join(sessionsDir(state), name), 'utf8')) as SessionRecord & { profile?: string };
+      // Older records call the hat `profile`.
+      const record: SessionRecord = { ...rest, hat: rest.hat ?? profile };
       if (record.schema === 1 && record.id) out.push(record);
     } catch {
       // skip

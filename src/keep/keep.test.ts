@@ -23,31 +23,31 @@ const put = async (file: string, content: string) => {
 const inRepo = (path: string) => readFile(join(repo, path), 'utf8');
 const inOut = (path: string) => readFile(join(out, path), 'utf8');
 const exists = (path: string) => access(path).then(() => true, () => false);
-const buildOne = (profile = 'pm', to = out) => build({ repoDir: repo, outDir: to, profile, contributors: [createContentContributor()] });
+const buildOne = (hat = 'pm', to = out) => build({ repoDir: repo, outDir: to, hat, contributors: [createContentContributor()] });
 const editJson = async (path: string, edit: (json: any) => void) => {
   const json = JSON.parse(await inOut(path));
   edit(json);
   await writeFile(join(out, path), JSON.stringify(json));
 };
 /** Changes a layer, so the next build has other inputs. */
-const touchLayer = () => put(join(repo, 'hats/base/instructions.md'), `Base text ${Math.random()}.`);
-const entry = async (name: string) => (await readChanges(join(repo, 'profiles/pm'))).find((e) => e.name === name);
+const touchLayer = () => put(join(repo, 'layers/base/instructions.md'), `Base text ${Math.random()}.`);
+const entry = async (name: string) => (await readChanges(join(repo, 'layers/pm'))).find((e) => e.name === name);
 
 beforeEach(async () => {
   repo = await tempDir('hats-keep-');
   out = join(repo, 'out');
-  await put(join(repo, 'hats/base/hat.json'), JSON.stringify({ name: 'base', settings: { 'claude-code': { theme: 'dark', permissions: { allow: ['Read'] } }, codex: { tui: { theme: 'x' } } } }));
-  await put(join(repo, 'hats/base/instructions.md'), 'Base text.');
-  await put(join(repo, 'hats/base/skills/review/SKILL.md'), skill('review', 'base review'));
-  await put(join(repo, 'hats/base/skills/review/notes.txt'), 'notes');
-  await put(join(repo, 'hats/base/agents/helper.md'), agent('helper', 'base helper'));
-  await put(join(repo, 'hats/base/rules/style.md'), 'Base rule.');
-  for (const name of ['pm', 'dev']) await put(join(repo, `profiles/${name}/profile.json`), JSON.stringify({ name, hats: ['base'], modelBand: BAND, instructions: `You are ${name}.` }));
+  await put(join(repo, 'layers/base/layer.json'), JSON.stringify({ name: 'base', settings: { 'claude-code': { theme: 'dark', permissions: { allow: ['Read'] } }, codex: { tui: { theme: 'x' } } } }));
+  await put(join(repo, 'layers/base/instructions.md'), 'Base text.');
+  await put(join(repo, 'layers/base/skills/review/SKILL.md'), skill('review', 'base review'));
+  await put(join(repo, 'layers/base/skills/review/notes.txt'), 'notes');
+  await put(join(repo, 'layers/base/agents/helper.md'), agent('helper', 'base helper'));
+  await put(join(repo, 'layers/base/rules/style.md'), 'Base rule.');
+  for (const name of ['pm', 'dev']) await put(join(repo, `layers/${name}/layer.json`), JSON.stringify({ name, hat: true, layers: ['base'], modelBand: BAND, instructions: `You are ${name}.` }));
   await buildOne();
 });
 
 describe('a change made in a session', () => {
-  it('lands in the worn profile, survives builds, and reaches no hat and no other profile', async () => {
+  it('lands in the worn hat, survives builds, and reaches no layer and no other hat', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       s.permissions.allow.push('Bash(ls:*)');
       s.enabledPlugins = { 'x@market': true };
@@ -61,7 +61,7 @@ describe('a change made in a session', () => {
     await writeFile(join(out, 'pm/.codex/config.toml'), `${await inOut('pm/.codex/config.toml')}\n[mcp_servers.bar]\ncommand = "node"\n\n[mcp_servers.bar.env]\nT = "secret"\n`);
     await put(join(out, 'pm/.codex/rules/default.rules'), 'prefix_rule(pattern=["ls"], decision="allow")\n');
     await put(join(out, 'pm/.codex/skills/cx/SKILL.md'), skill('cx', 'codex-made'));
-    const hatBefore = await inRepo('hats/base/hat.json');
+    const layerBefore = await inRepo('layers/base/layer.json');
 
     for (let i = 0; i < 3; i++) {
       await touchLayer();
@@ -83,8 +83,8 @@ describe('a change made in a session', () => {
       expect(await inOut('pm/.codex/rules/default.rules')).toContain('"ls"');
       expect(await inOut('pm/.codex/skills/cx/SKILL.md')).toContain('codex-made');
     }
-    expect(await inRepo('hats/base/hat.json')).toBe(hatBefore);
-    expect(await exists(join(repo, 'hats/base/skills/mine'))).toBe(false);
+    expect(await inRepo('layers/base/layer.json')).toBe(layerBefore);
+    expect(await exists(join(repo, 'layers/base/skills/mine'))).toBe(false);
     await buildOne('dev');
     expect(await inOut('dev/.claude/settings.json')).not.toContain('x@market');
     expect(await exists(join(out, 'dev/.claude/skills/mine'))).toBe(false);
@@ -98,25 +98,25 @@ describe('a change made in a session', () => {
     expect(kept?.join('\n')).not.toContain('hunter2');
     expect(await entry('mine')).toMatchObject({ host: 'claude-code', kind: 'skill', action: 'added', kept: true, in: 'skills/mine', layers: ['base'] });
     expect(await entry('allow')).toMatchObject({ kind: 'permission', action: 'added', in: 'settings.claude-code.local.json' });
-    expect(await inRepo('profiles/pm/.gitignore')).toContain('/*.local.json\n/*.local.toml\n/*.local.rules\n');
-    for (const file of ['settings.claude-code.local.json', 'changes.local.json']) expect((await stat(join(repo, 'profiles/pm', file))).mode & 0o077).toBe(0);
+    expect(await inRepo('layers/pm/.gitignore')).toContain('/*.local.json\n/*.local.toml\n/*.local.rules\n');
+    for (const file of ['settings.claude-code.local.json', 'changes.local.json']) expect((await stat(join(repo, 'layers/pm', file))).mode & 0o077).toBe(0);
   });
 
-  it('can be undone the same way, which takes it out of the profile and the record', async () => {
+  it('can be undone the same way, which takes it out of the hat and the record', async () => {
     await put(join(out, 'pm/.claude/skills/mine/SKILL.md'), skill('mine', 'x'));
     await editJson('pm/.claude/settings.json', (s) => s.permissions.allow.push('Bash'));
     await buildOne();
     await rm(join(out, 'pm/.claude/skills/mine'), { recursive: true });
     await editJson('pm/.claude/settings.json', (s) => s.permissions.allow.pop());
     await buildOne();
-    expect(await exists(join(repo, 'profiles/pm/skills'))).toBe(false);
-    expect(await exists(join(repo, 'profiles/pm/settings.claude-code.local.json'))).toBe(false);
-    expect(await readChanges(join(repo, 'profiles/pm'))).toEqual([]);
-    expect(await inOut('pm/replaced/profile/skills/mine/SKILL.md')).toContain('mine'); // Moved, not deleted.
+    expect(await exists(join(repo, 'layers/pm/skills'))).toBe(false);
+    expect(await exists(join(repo, 'layers/pm/settings.claude-code.local.json'))).toBe(false);
+    expect(await readChanges(join(repo, 'layers/pm'))).toEqual([]);
+    expect(await inOut('pm/replaced/hat/skills/mine/SKILL.md')).toContain('mine'); // Moved, not deleted.
     expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.allow).toEqual(['Read']);
   });
 
-  it("to a hat's skill or subagent gives the profile a version of its own", async () => {
+  it("to a layer's skill or subagent gives the hat a version of its own", async () => {
     await writeFile(join(out, 'pm/.claude/skills/review/SKILL.md'), skill('review', 'my review'));
     await writeFile(join(out, 'pm/.claude/agents/helper.md'), agent('helper', 'my helper'));
     await touchLayer();
@@ -124,7 +124,7 @@ describe('a change made in a session', () => {
     expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('my review');
     expect(await inOut('pm/.claude/skills/review/notes.txt')).toBe('notes');
     expect(await inOut('pm/.claude/agents/helper.md')).toContain('my helper');
-    expect(await inRepo('hats/base/skills/review/SKILL.md')).toContain('base review');
+    expect(await inRepo('layers/base/skills/review/SKILL.md')).toContain('base review');
     expect(await entry('review')).toMatchObject({ action: 'changed', replaces: 'base', in: 'skills/review' });
   });
 
@@ -148,37 +148,37 @@ describe('a model or effort picked in a session', () => {
     return buildOne();
   };
 
-  /** Changes the profile, so the next build has other inputs. */
+  /** Changes the hat, so the next build has other inputs. */
   const accept = async (modelBand: unknown) => {
-    await put(join(repo, 'profiles/pm/profile.json'), JSON.stringify({ name: 'pm', hats: ['base'], modelBand }));
+    await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base'], modelBand }));
     return buildOne();
   };
   const WIDE = [{ model: 'claude-sonnet-5-5', effort: 'medium' }, { model: 'claude-sonnet-5-5', effort: 'high' }, { model: 'claude-opus-5-5', effort: 'max' }, { model: 'gpt-6.1-sol', effort: 'medium' }, { model: 'gpt-6.2-sol' }];
   const codes = (result: Awaited<ReturnType<typeof buildOne>>) => result.build.findings.map((f) => f.code);
 
-  it('stays picked when the profile accepts it', async () => {
+  it('stays picked when the hat accepts it', async () => {
     await accept(WIDE);
     let result = await pick((s) => (s.modelSettings['claude-sonnet-5-5'].effortLevel = 'high'));
     expect((await claude()).modelSettings).toEqual({ 'claude-sonnet-5-5': { effortLevel: 'high' } });
     expect(codes(result)).toContain('model-picked-in-session');
     result = await pick((s) => (s.model = 'opus'));
-    expect(await claude()).toMatchObject({ model: 'claude-opus-5-5' }); // Of the family, the one the profile accepts.
+    expect(await claude()).toMatchObject({ model: 'claude-opus-5-5' }); // Of the family, the one the hat accepts.
     expect(result.build.hosts['claude-code']).toMatchObject({ model: { model: 'claude-opus-5-5', effort: 'max' } });
     expect((await buildOne()).kept).toBeUndefined();
   });
 
-  it("isn't saved when the profile doesn't accept it, and that is said once", async () => {
+  it("isn't saved when the hat doesn't accept it, and that is said once", async () => {
     const result = await pick((s) => Object.assign(s, { model: 'haiku', theme: 'light', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'low' }, 'claude-haiku-5-5': { effortLevel: 'low' } } }));
-    expect(result.kept!.join('\n')).toMatch(/not kept.*setting model.*setting modelSettings\.claude-sonnet-5-5\.effortLevel.*the profile's model band doesn't accept it/);
+    expect(result.kept!.join('\n')).toMatch(/not kept.*setting model.*setting modelSettings\.claude-sonnet-5-5\.effortLevel.*the hat's model band doesn't accept it/);
     expect(await claude()).toMatchObject({ model: 'claude-sonnet-5-5', theme: 'light', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'medium' } } });
-    expect(await inRepo('profiles/pm/settings.claude-code.local.json')).not.toMatch(/haiku|low/);
+    expect(await inRepo('layers/pm/settings.claude-code.local.json')).not.toMatch(/haiku|low/);
     expect((await buildOne()).kept).toBeUndefined();
     // Claude's "Default" could be any model.
     await pick((s) => delete s.model);
     expect((await claude()).model).toBe('claude-sonnet-5-5');
   });
 
-  it('is passed over, and said, once the profile no longer accepts it', async () => {
+  it('is passed over, and said, once the hat no longer accepts it', async () => {
     await accept(WIDE);
     await pick((s) => Object.assign(s, { model: 'claude-opus-5-5' }));
     const result = await accept(BAND);
@@ -186,12 +186,12 @@ describe('a model or effort picked in a session', () => {
     expect(codes(result)).toContain('picked-model-not-accepted');
   });
 
-  it("goes with what a hat accepts when the profile doesn't say, and with anything when none does", async () => {
+  it("goes with what a layer accepts when the hat doesn't say, and with anything when none does", async () => {
     await accept(undefined);
     expect(await claude()).not.toHaveProperty('model');
     await pick((s) => Object.assign(s, { model: 'haiku', modelSettings: { 'claude-haiku-5-5': { effortLevel: 'low' } } }));
     expect(await claude()).toMatchObject({ model: 'haiku', modelSettings: { 'claude-haiku-5-5': { effortLevel: 'low' } } });
-    await put(join(repo, 'hats/base/settings.claude-code.json'), '{"model":"opus"}');
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"model":"opus"}');
     await pick((s) => {
       delete s.model;
       s.modelSettings['claude-haiku-5-5'] = {};
@@ -199,7 +199,7 @@ describe('a model or effort picked in a session', () => {
     await buildOne();
     expect(await claude()).not.toHaveProperty('model');
     expect(await claude()).not.toHaveProperty('modelSettings');
-    await put(join(repo, 'hats/base/hat.json'), JSON.stringify({ name: 'base', modelBand: BAND }));
+    await put(join(repo, 'layers/base/layer.json'), JSON.stringify({ name: 'base', modelBand: BAND }));
     await buildOne();
     expect((await claude()).model).toBe('claude-sonnet-5-5');
   });
@@ -218,7 +218,7 @@ describe('a model or effort picked in a session', () => {
   });
 });
 
-describe('what a session cannot change in the profile', () => {
+describe('what a session cannot change in the hat', () => {
   it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       s.permissions.allow = [];
@@ -238,16 +238,16 @@ describe('what a session cannot change in the profile', () => {
     expect((await buildOne()).kept).toBeUndefined(); // Said once.
   });
 
-  it("is never deleted from the profile when a person wrote it there", async () => {
-    await put(join(repo, 'profiles/pm/skills/own/SKILL.md'), skill('own', 'by hand'));
+  it("is never deleted from the hat when a person wrote it there", async () => {
+    await put(join(repo, 'layers/pm/skills/own/SKILL.md'), skill('own', 'by hand'));
     await buildOne();
     await rm(join(out, 'pm/.claude/skills/own'), { recursive: true });
     await buildOne();
-    expect(await inRepo('profiles/pm/skills/own/SKILL.md')).toContain('by hand');
+    expect(await inRepo('layers/pm/skills/own/SKILL.md')).toContain('by hand');
   });
 
-  it("does not run an edited hook of a hat's beside the original", async () => {
-    await put(join(repo, 'hats/base/settings.claude-code.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'a', timeout: 5 }] }] } }));
+  it("does not run an edited hook of a layer's beside the original", async () => {
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'a', timeout: 5 }] }] } }));
     await buildOne();
     await editJson('pm/.claude/settings.json', (s) => (s.hooks.Stop[0].hooks[0].timeout = 9));
     await buildOne();
@@ -268,7 +268,7 @@ describe('safety', () => {
     expect(await inOut('pm/.claude/rules/broken.md')).toContain('unclosed');
     expect(await inOut('pm/.claude/agents/note.md')).toBe('just a note');
     expect(await inOut('pm/.claude/skills/linked/SKILL.md')).toContain('linked');
-    expect(await exists(join(repo, 'profiles/pm/rules'))).toBe(false);
+    expect(await exists(join(repo, 'layers/pm/rules'))).toBe(false);
   });
 
   it('takes nothing from a root that is gone or from a build cut short, and copies broken settings', async () => {
@@ -278,22 +278,22 @@ describe('safety', () => {
     await rm(join(out, 'pm/as-built.json'));
     await buildOne();
     expect(await inOut('pm/replaced/.claude/settings.json')).toBe('{"half":');
-    expect(await exists(join(repo, 'profiles/pm/changes.local.json'))).toBe(false);
+    expect(await exists(join(repo, 'layers/pm/changes.local.json'))).toBe(false);
   });
 
-  it("copies the edit aside when the profile can't take it", async () => {
-    await writeFile(join(repo, 'profiles/pm/skills'), 'a file, not a folder');
+  it("copies the edit aside when the hat can't take it", async () => {
+    await writeFile(join(repo, 'layers/pm/skills'), 'a file, not a folder');
     await writeFile(join(out, 'pm/.claude/skills/review/SKILL.md'), skill('review', 'my review'));
     const { kept } = await buildOne();
     expect(kept?.join('\n')).toContain('not kept');
     expect(await inOut('pm/replaced/.claude/skills/review/SKILL.md')).toContain('my review');
   });
 
-  it.skipIf(process.getuid?.() === 0)('copies the edit aside when the profile folder is read-only', async () => {
+  it.skipIf(process.getuid?.() === 0)('copies the edit aside when the hat folder is read-only', async () => {
     await writeFile(join(out, 'pm/.claude/skills/review/SKILL.md'), skill('review', 'my review'));
-    await chmod(join(repo, 'profiles/pm'), 0o555);
+    await chmod(join(repo, 'layers/pm'), 0o555);
     await buildOne();
-    await chmod(join(repo, 'profiles/pm'), 0o755);
+    await chmod(join(repo, 'layers/pm'), 0o755);
     expect(await inOut('pm/replaced/.claude/skills/review/SKILL.md')).toContain('my review');
   });
 });
@@ -315,28 +315,28 @@ describe('cases that lost or broke something once', () => {
     expect((await codex()).mcp_servers.gh.args).toEqual(['-y', ...args]);
   });
 
-  it("replaces a hat's list that is one value instead of adding to it", async () => {
-    await put(join(repo, 'hats/base/settings.codex.toml'), 'notify = ["a", "b"]\n');
+  it("replaces a layer's list that is one value instead of adding to it", async () => {
+    await put(join(repo, 'layers/base/settings.codex.toml'), 'notify = ["a", "b"]\n');
     await buildOne();
     await editToml(/notify = .*/, 'notify = ["a", "c"]');
     await buildOne();
     expect((await codex()).notify).toEqual(['a', 'c']);
   });
 
-  it("doesn't take files a hat's skill writes for an edit of it", async () => {
+  it("doesn't take files a layer's skill writes for an edit of it", async () => {
     await put(join(out, 'pm/.claude/skills/review/__pycache__/a.pyc'), 'x');
     await put(join(out, 'pm/.claude/skills/review/out.log'), 'x');
     expect((await buildOne()).kept).toBeUndefined();
-    await put(join(repo, 'hats/base/skills/review/SKILL.md'), skill('review', 'v2'));
+    await put(join(repo, 'layers/base/skills/review/SKILL.md'), skill('review', 'v2'));
     await buildOne();
     expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('v2');
     expect(await inOut('pm/.claude/skills/review/out.log')).toBe('x');
   });
 
   it('refuses only the setting that would stop the build', async () => {
-    await put(join(repo, 'hats/base/subagents.json'), await readFile(new URL('../../examples/pm-and-reviewer/hats/code-review/subagents.json', import.meta.url), 'utf8'));
-    await put(join(repo, 'hats/base/agents/reviewer.md'), agent('reviewer', 'r'));
-    const all = { repoDir: repo, outDir: out, profile: 'pm', contributors: await defaultContributors() };
+    await put(join(repo, 'layers/base/subagents.json'), await readFile(new URL('../../examples/pm-and-reviewer/layers/code-review/subagents.json', import.meta.url), 'utf8'));
+    await put(join(repo, 'layers/base/agents/reviewer.md'), agent('reviewer', 'r'));
+    const all = { repoDir: repo, outDir: out, hat: 'pm', contributors: await defaultContributors() };
     expect((await build(all)).build.findings.filter((f) => f.severity === 'hard')).toEqual([]);
     await editJson('pm/.claude/settings.json', (s) => Object.assign(s, { disableAllHooks: true, theme: 'light' }));
     const result = await build(all);
@@ -347,8 +347,8 @@ describe('cases that lost or broke something once', () => {
     expect(await entry('disableAllHooks')).toMatchObject({ kept: false });
   });
 
-  it("keeps all of a change to a hat's server or none, and drops what is left when the hat drops it", async () => {
-    await put(join(repo, 'hats/base/settings.codex.toml'), '[mcp_servers.foo]\ncommand = "node"\nargs = ["a"]\n');
+  it("keeps all of a change to a layer's server or none, and drops what is left when the layer drops it", async () => {
+    await put(join(repo, 'layers/base/settings.codex.toml'), '[mcp_servers.foo]\ncommand = "node"\nargs = ["a"]\n');
     await buildOne();
     await editToml(/command = "node"\nargs = .*/, 'url = "https://x.test/mcp"');
     await buildOne();
@@ -356,49 +356,49 @@ describe('cases that lost or broke something once', () => {
     await editToml('command = "node"', 'enabled = false\ncommand = "node"');
     await buildOne();
     expect((await codex()).mcp_servers.foo.enabled).toBe(false);
-    await rm(join(repo, 'hats/base/settings.codex.toml'));
+    await rm(join(repo, 'layers/base/settings.codex.toml'));
     const result = await buildOne();
     expect((await codex()).mcp_servers).toBeUndefined();
     expect(result.build.findings.map((f) => f.code)).toContain('session-setting-unused');
   });
 
-  it("leaves out what a session set on a server or provider the hat later changes or drops", async () => {
-    await put(join(repo, 'hats/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { command: 'node' } } }));
-    await put(join(repo, 'hats/base/settings.codex.toml'), '[model_providers.p]\nname = "P"\nbase_url = "https://a.test"\n');
+  it("leaves out what a session set on a server or provider the layer later changes or drops", async () => {
+    await put(join(repo, 'layers/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { command: 'node' } } }));
+    await put(join(repo, 'layers/base/settings.codex.toml'), '[model_providers.p]\nname = "P"\nbase_url = "https://a.test"\n');
     await buildOne();
     await editToml('command = "node"', 'enabled = false\ncommand = "node"');
     await editToml('https://a.test', 'https://b.test');
     await buildOne();
     expect((await codex()).mcp_servers.foo.enabled).toBe(false);
     expect((await codex()).model_providers.p).toEqual({ name: 'P', base_url: 'https://b.test' });
-    await put(join(repo, 'hats/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { type: 'sse', url: 'https://x.test' } } }));
-    await rm(join(repo, 'hats/base/settings.codex.toml'));
+    await put(join(repo, 'layers/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { type: 'sse', url: 'https://x.test' } } }));
+    await rm(join(repo, 'layers/base/settings.codex.toml'));
     expect((await buildOne()).failed).toBe(false);
     expect(await codex()).not.toHaveProperty('mcp_servers');
     expect(await codex()).not.toHaveProperty('model_providers');
   });
 
-  it('finds a skill that would stop the build also when the profile has links inside it', async () => {
-    await put(join(repo, 'profiles/pm/skills/b/SKILL.md'), skill('b', 'b'));
-    await put(join(repo, 'profiles/pm/skills/b/docs/r.md'), 'r');
-    await symlink('docs/r.md', join(repo, 'profiles/pm/skills/b/ref.md'));
-    await symlink(join(repo, 'profiles/pm/skills/b/docs/r.md'), join(repo, 'profiles/pm/skills/b/abs.md'));
-    await put(join(repo, 'profiles/pm/skills/b/node_modules/p/doc.md'), 'doc');
-    await symlink('node_modules/p/doc.md', join(repo, 'profiles/pm/skills/b/skipped.md'));
-    await put(join(repo, 'profiles/pm/skills/b/deep/er/x.md'), 'x');
-    await symlink('profile.json/x', join(repo, 'profiles/pm/weird'));
-    await symlink('deep/er', join(repo, 'profiles/pm/skills/b/short'));
-    await symlink('short/../../docs/r.md', join(repo, 'profiles/pm/skills/b/up.md'));
+  it('finds a skill that would stop the build also when the hat has links inside it', async () => {
+    await put(join(repo, 'layers/pm/skills/b/SKILL.md'), skill('b', 'b'));
+    await put(join(repo, 'layers/pm/skills/b/docs/r.md'), 'r');
+    await symlink('docs/r.md', join(repo, 'layers/pm/skills/b/ref.md'));
+    await symlink(join(repo, 'layers/pm/skills/b/docs/r.md'), join(repo, 'layers/pm/skills/b/abs.md'));
+    await put(join(repo, 'layers/pm/skills/b/node_modules/p/doc.md'), 'doc');
+    await symlink('node_modules/p/doc.md', join(repo, 'layers/pm/skills/b/skipped.md'));
+    await put(join(repo, 'layers/pm/skills/b/deep/er/x.md'), 'x');
+    await symlink('layer.json/x', join(repo, 'layers/pm/weird'));
+    await symlink('deep/er', join(repo, 'layers/pm/skills/b/short'));
+    await symlink('short/../../docs/r.md', join(repo, 'layers/pm/skills/b/up.md'));
     expect((await buildOne()).failed).toBe(false);
     await put(join(out, 'pm/.claude/skills/n/SKILL.md'), '---\nname: n\ndescription: Use when: the user asks\n---\nx\n');
     await put(join(out, 'pm/.claude/skills/ok/SKILL.md'), skill('ok', 'x'));
     for (let i = 0; i < 2; i++) expect((await buildOne()).failed).toBe(false);
     expect(await inOut('pm/.claude/skills/n/SKILL.md')).toContain('name: n');
-    expect(await exists(join(repo, 'profiles/pm/skills/ok/SKILL.md'))).toBe(true);
+    expect(await exists(join(repo, 'layers/pm/skills/ok/SKILL.md'))).toBe(true);
   });
 
-  it("doesn't hide what a hat adds later to a list of what is blocked", async () => {
-    const deny = (...names: string[]) => put(join(repo, 'hats/base/settings.claude-code.json'), JSON.stringify({ deniedMcpServers: names.map((serverName) => ({ serverName })) }));
+  it("doesn't hide what a layer adds later to a list of what is blocked", async () => {
+    const deny = (...names: string[]) => put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ deniedMcpServers: names.map((serverName) => ({ serverName })) }));
     await deny('evil');
     await buildOne();
     await editJson('pm/.claude/settings.json', (s) => s.deniedMcpServers.push({ serverName: 'mine' }));
@@ -408,11 +408,11 @@ describe('cases that lost or broke something once', () => {
     expect(JSON.parse(await inOut('pm/.claude/settings.json')).deniedMcpServers.map((s: any) => s.serverName)).toEqual(['evil', 'evil2', 'mine']);
   });
 
-  it('sees a linked file that leads out of the profile when it tries a change out', async () => {
+  it('sees a linked file that leads out of the hat when it tries a change out', async () => {
     await put(join(repo, 'shared/subagents.json'), JSON.stringify({ types: { reviewer: { 'claude-code': { deny: ['Bash'] } } } }));
-    await symlink('../../shared/subagents.json', join(repo, 'profiles/pm/subagents.json'));
+    await symlink('../../shared/subagents.json', join(repo, 'layers/pm/subagents.json'));
     const contributors = await defaultContributors({ offline: true });
-    const all = () => build({ repoDir: repo, outDir: out, profile: 'pm', contributors });
+    const all = () => build({ repoDir: repo, outDir: out, hat: 'pm', contributors });
     expect((await all()).failed).toBe(false);
     await editJson('pm/.claude/settings.json', (s) => (s.disableAllHooks = true));
     expect((await all()).failed).toBe(false);
@@ -460,7 +460,7 @@ describe('cases that lost or broke something once', () => {
       late = false;
       return content.contribute(ctx);
     } };
-    await build({ repoDir: repo, outDir: out, profile: 'pm', contributors: [contributor] });
+    await build({ repoDir: repo, outDir: out, hat: 'pm', contributors: [contributor] });
     expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.allow).toEqual(expect.arrayContaining(['Bash(one)', 'Bash(two)']));
   });
 
@@ -470,10 +470,10 @@ describe('cases that lost or broke something once', () => {
     const rule = (name: string) => `prefix_rule(pattern=["${name}"], decision="allow")\n`;
     await put(approvals, rule('ls'));
     await buildOne();
-    await rm(join(repo, 'profiles/pm/rules.codex.local.rules'));
+    await rm(join(repo, 'layers/pm/rules.codex.local.rules'));
     await put(approvals, rule('ls') + rule('pwd'));
     await buildOne();
-    const kept = await inRepo('profiles/pm/rules.codex.local.rules');
+    const kept = await inRepo('layers/pm/rules.codex.local.rules');
     expect(kept).toContain('"pwd"');
     expect(kept).not.toContain('"ls"');
   });
@@ -489,7 +489,7 @@ describe('cases that lost or broke something once', () => {
     await Promise.all([buildOne(), buildOne('pm', other)]);
     await buildOne();
     expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.allow.sort()).toEqual(['Read', 'one', 'two']);
-    expect((await inRepo('profiles/pm/rules.codex.local.rules')).split('\n').filter(Boolean).sort()).toEqual(['one', 'two']);
+    expect((await inRepo('layers/pm/rules.codex.local.rules')).split('\n').filter(Boolean).sort()).toEqual(['one', 'two']);
   });
 
   it.each([0, 5, 15, 30, 60])('loses nothing a session saves %dms into a build', async (ms) => {
@@ -530,9 +530,9 @@ describe('cases that lost or broke something once', () => {
     const copy = await tempDir('hats-moved-');
     await cp(repo, copy, { recursive: true });
     await editJson('pm/.claude/settings.json', (s) => s.permissions.allow.push('B'));
-    await build({ repoDir: copy, outDir: out, profile: 'pm' });
-    expect(await readFile(join(copy, 'profiles/pm/settings.claude-code.local.json'), 'utf8')).toContain('"B"');
-    expect(await exists(join(repo, 'profiles/pm/settings.claude-code.local.json'))).toBe(false);
+    await build({ repoDir: copy, outDir: out, hat: 'pm' });
+    expect(await readFile(join(copy, 'layers/pm/settings.claude-code.local.json'), 'utf8')).toContain('"B"');
+    expect(await exists(join(repo, 'layers/pm/settings.claude-code.local.json'))).toBe(false);
   });
 });
 

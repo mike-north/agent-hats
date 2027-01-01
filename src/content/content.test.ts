@@ -18,7 +18,7 @@ afterEach(async () => {
 
 const md = (name: string, body = 'Do it.', extra = ''): string => `---\nname: ${name}\ndescription: Does ${name}.\n${extra}---\n\n${body}\n`;
 
-async function layer(name: string, files: Record<string, string>, definition: object = {}, kind: 'hat' | 'profile' = 'hat'): Promise<LoadedLayer> {
+async function layer(name: string, files: Record<string, string>, definition: object = {}, kind: 'layer' | 'hat' = 'layer'): Promise<LoadedLayer> {
   const dir = join(repo, `${kind}s`, name);
   await mkdir(dir, { recursive: true });
   for (const [path, content] of Object.entries(files)) {
@@ -31,9 +31,9 @@ async function layer(name: string, files: Record<string, string>, definition: ob
 async function place(host: HostId, ...layers: LoadedLayer[]) {
   const result: ContributorResult = await createContentContributor().contribute({
     host,
-    profile: { name: 'p', layers, declaredBand: [], inputsHash: 'x', repoDir: repo, repoConfig: {} },
+    hat: { name: 'p', layers, inputsHash: 'x', repoDir: repo, repoConfig: {} },
     model: { model: 'm' },
-    profileOutDir: '/out/p',
+    hatOutDir: '/out/p',
     rootDir: host === 'claude-code' ? '.claude' : '.codex',
   });
   const files: Record<string, string> = {};
@@ -43,24 +43,24 @@ async function place(host: HostId, ...layers: LoadedLayer[]) {
   return { files, settings: result.settings ?? {}, codes: (result.findings ?? []).map((f) => `${f.severity} ${f.code}`), findings: result.findings ?? [] };
 }
 
-describe("a hat's own content", () => {
+describe("a layer's own content", () => {
   const everything = {
-    'skills/review/SKILL.md': md('review', 'Run ${HAT_ROOT}/scripts/x.sh.', 'disable-model-invocation: true\n'),
+    'skills/review/SKILL.md': md('review', 'Run ${LAYER_ROOT}/scripts/x.sh.', 'disable-model-invocation: true\n'),
     'skills/review/notes.md': 'More.\n',
     'agents/deep/reader.md': md('reader', 'Read closely.'),
     'commands/git/tidy.md': 'Tidy up.\n',
     'scripts/x.sh': 'echo x\n',
-    'hooks/claude.yaml': 'hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: sh "${HAT_ROOT}/scripts/x.sh"\n',
-    '.mcp.json': JSON.stringify({ mcpServers: { files: { command: 'node', args: ['$HAT_ROOT/scripts/s.mjs'], env: { TOKEN: '${TOKEN}' } } } }),
+    'hooks/claude.yaml': 'hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: sh "${LAYER_ROOT}/scripts/x.sh"\n',
+    '.mcp.json': JSON.stringify({ mcpServers: { files: { command: 'node', args: ['$LAYER_ROOT/scripts/s.mjs'], env: { TOKEN: '${TOKEN}' } } } }),
   };
 
   it('goes where a user would keep it in Claude Code', async () => {
     const { files, settings, codes } = await place('claude-code', await layer('kit', everything));
-    const root = '${CLAUDE_CONFIG_DIR}/agent-hats/content/hat-kit';
+    const root = '${CLAUDE_CONFIG_DIR}/agent-hats/content/kit';
     expect(codes).toEqual([]);
     expect(Object.keys(files).sort()).toEqual([
-      '.claude/agent-hats/content/hat-kit/hooks/payload-adapter',
-      '.claude/agent-hats/content/hat-kit/scripts/x.sh',
+      '.claude/agent-hats/content/kit/hooks/payload-adapter',
+      '.claude/agent-hats/content/kit/scripts/x.sh',
       '.claude/agent-hats/mcp-servers.json',
       '.claude/agents/reader.md',
       '.claude/commands/git/tidy.md',
@@ -81,9 +81,9 @@ describe("a hat's own content", () => {
     expect(files['.codex/skills/review/agents/openai.yaml']).toContain('allow_implicit_invocation: false');
     expect(files['.codex/agents/reader.toml']).toBe('name = "reader"\ndescription = "Does reader."\ndeveloper_instructions = "Read closely."\n\n');
     expect(settings).toEqual({
-      hooks: { Stop: [{ hooks: [{ type: 'command', command: 'sh "${CODEX_HOME}/agent-hats/content/hat-kit/scripts/x.sh"' }] }] },
+      hooks: { Stop: [{ hooks: [{ type: 'command', command: 'sh "${CODEX_HOME}/agent-hats/content/kit/scripts/x.sh"' }] }] },
       // Codex expands no variables here, so the path is absolute and the token is passed by name.
-      mcp_servers: { files: { command: 'node', args: ['/out/p/.codex/agent-hats/content/hat-kit/scripts/s.mjs'], env_vars: ['TOKEN'] } },
+      mcp_servers: { files: { command: 'node', args: ['/out/p/.codex/agent-hats/content/kit/scripts/s.mjs'], env_vars: ['TOKEN'] } },
     });
   });
 });
@@ -96,17 +96,17 @@ describe('the same name in two layers', () => {
     'hooks/hooks.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: text }] }] } }),
   });
 
-  it.each(['claude-code', 'codex'] as const)('goes to the later hat as a whole, hooks add up, and the build says so (%s)', async (host) => {
+  it.each(['claude-code', 'codex'] as const)('goes to the later layer as a whole, hooks add up, and the build says so (%s)', async (host) => {
     const { files, settings, findings } = await place(host, await layer('one', { ...kit('first'), 'skills/s/extra.md': 'only in one\n' }), await layer('two', kit('second')));
     const all = JSON.stringify(files) + JSON.stringify({ ...settings, hooks: undefined });
     expect(all).toContain('second');
     expect(all).not.toMatch(/first|only in one/);
     expect(JSON.stringify(settings['hooks'])).toMatch(/first.*second/);
-    expect(findings.map((f) => [f.severity, f.code, f.layer, f.path])).toEqual(['s', 'a', 'm'].map((n) => ['soft', 'hat-content-replaced', 'two', n]));
+    expect(findings.map((f) => [f.severity, f.code, f.layer, f.path])).toEqual(['s', 'a', 'm'].map((n) => ['soft', 'layer-content-replaced', 'two', n]));
   });
 
-  it("is settled without a note by the profile's own folder", async () => {
-    const { files, codes } = await place('claude-code', await layer('one', kit('first')), await layer('one', kit('second'), { hats: [], modelBand: [] }, 'profile'));
+  it("is settled without a note by the hat's own folder", async () => {
+    const { files, codes } = await place('claude-code', await layer('one', kit('first')), await layer('one', kit('second'), { hat: true, layers: [], modelBand: [] }, 'hat'));
     expect(files['.claude/agents/a.md']).toContain('second');
     expect(codes).toEqual([]);
   });
@@ -116,15 +116,15 @@ describe('the same name in two layers', () => {
     expect(Object.keys(files)).toEqual(['.claude/commands/go.md']);
   });
 
-  it("is settled by the profile's folder even when two hats clash first", async () => {
-    const { codes } = await place('claude-code', await layer('one', kit('1')), await layer('two', kit('2')), await layer('p', kit('3'), { hats: [], modelBand: [] }, 'profile'));
+  it("is settled by the hat's folder even when two layers clash first", async () => {
+    const { codes } = await place('claude-code', await layer('one', kit('1')), await layer('two', kit('2')), await layer('p', kit('3'), { hat: true, layers: [], modelBand: [] }, 'hat'));
     expect(codes).toEqual([]);
   });
 
   it('means what each host means by a name: a skill is its folder in Claude Code and its frontmatter name in Codex', async () => {
     const layers = [await layer('one', { 'skills/x/SKILL.md': md('first'), 'agents/x.md': md('ana') }), await layer('two', { 'skills/x/SKILL.md': md('second'), 'agents/x.md': md('bo/b') })];
     const claude = await place('claude-code', ...layers);
-    expect(claude.codes).toEqual(['soft hat-content-replaced']);
+    expect(claude.codes).toEqual(['soft layer-content-replaced']);
     expect(Object.keys(claude.files).sort()).toEqual(['.claude/agents/ana.md', '.claude/agents/bo%2Fb.md', '.claude/skills/x/SKILL.md']);
     const codex = await place('codex', ...layers);
     expect(codex.codes).toEqual([]);
@@ -140,13 +140,13 @@ describe('the same name in two layers', () => {
 
 describe('what a host cannot take', () => {
   it('accepts a comma-separated tools list, and tells Codex users it is dropped', async () => {
-    const hat = await layer('kit', { 'agents/a.md': md('a', 'x', 'tools: Read, Grep\npermissionMode: plan\n'), 'agents/README.md': 'Notes.\n' });
-    expect((await place('claude-code', hat)).codes).toEqual([]);
-    const { findings } = await place('codex', hat);
+    const own = await layer('kit', { 'agents/a.md': md('a', 'x', 'tools: Read, Grep\npermissionMode: plan\n'), 'agents/README.md': 'Notes.\n' });
+    expect((await place('claude-code', own)).codes).toEqual([]);
+    const { findings } = await place('codex', own);
     expect(findings).toEqual([expect.objectContaining({ code: 'codex-agent-fields-dropped', message: expect.stringContaining('tools, permissionMode') })]);
   });
 
-  it('leaves a whole table written for Codex in place of its own, and says so when a later hat had the item', async () => {
+  it('leaves a whole table written for Codex in place of its own, and says so when a later layer had the item', async () => {
     const content = { 'agents/a.md': md('a'), '.mcp.json': '{"mcpServers":{"m":{"command":"shared"}}}' };
     const settings = { settings: { codex: { agents: { a: { config_file: 'x' } }, mcp_servers: { m: { command: 'own' } } } } };
     const same = await place('codex', await layer('kit', content, settings));
@@ -156,15 +156,15 @@ describe('what a host cannot take', () => {
   });
 
   it('adds to a partial Codex table without overriding it', async () => {
-    const hat = await layer('kit', { 'agents/a.md': md('a'), '.mcp.json': '{"mcpServers":{"m":{"command":"c","args":["x"],"env":{"A":"1","B":"2"}}}}' }, { settings: { codex: { agents: { a: { description: 'x' } }, mcp_servers: { m: { startup_timeout_sec: 20, args: ['y'], env: { A: '3' } } } } } });
-    const { files, settings } = await place('codex', hat);
+    const own = await layer('kit', { 'agents/a.md': md('a'), '.mcp.json': '{"mcpServers":{"m":{"command":"c","args":["x"],"env":{"A":"1","B":"2"}}}}' }, { settings: { codex: { agents: { a: { description: 'x' } }, mcp_servers: { m: { startup_timeout_sec: 20, args: ['y'], env: { A: '3' } } } } } });
+    const { files, settings } = await place('codex', own);
     expect(files['.codex/agents/a.toml']).toContain('description = "x"');
     expect(settings).toEqual({ agents: { a: { config_file: 'agents/a.toml' } }, mcp_servers: { m: { command: 'c', env: { B: '2' } } } });
   });
 
   it('refuses a partial Codex table for a server Codex cannot have, which would stop it from starting', async () => {
-    const hat = await layer('kit', { '.mcp.json': '{"mcpServers":{"old":{"type":"sse","url":"https://y"}}}' }, { settings: { codex: { mcp_servers: { old: { enabled: false } } } } });
-    expect((await place('codex', hat)).codes).toEqual(['soft codex-mcp-unsupported', 'hard codex-mcp-incomplete']);
+    const own = await layer('kit', { '.mcp.json': '{"mcpServers":{"old":{"type":"sse","url":"https://y"}}}' }, { settings: { codex: { mcp_servers: { old: { enabled: false } } } } });
+    expect((await place('codex', own)).codes).toEqual(['soft codex-mcp-unsupported', 'hard codex-mcp-incomplete']);
   });
 
   it('keeps fields of the other transport out of a Codex server, which would stop Codex from starting', async () => {
@@ -182,7 +182,7 @@ describe('what a host cannot take', () => {
   });
 
   it('reports skills Codex would skip, and files no host loads', async () => {
-    const hat = await layer('kit', {
+    const own = await layer('kit', {
       'skills/plain/SKILL.md': 'No frontmatter.\n',
       'skills/long/SKILL.md': md('n'.repeat(65)),
       'skills/empty/x.txt': 'x',
@@ -192,16 +192,16 @@ describe('what a host cannot take', () => {
       'agents/README.md': 'x',
       'scripts/node_modules/z/index.js': 'x',
     });
-    const shared = ['hat-dependencies-not-installed', 'hat-content-ignored', 'hat-content-ignored', 'hat-content-ignored', 'hat-skill-incomplete'];
+    const shared = ['layer-dependencies-not-installed', 'layer-content-ignored', 'layer-content-ignored', 'layer-content-ignored', 'layer-skill-incomplete'];
     const sorted = (codes: string[]) => codes.map((c) => c.replace('soft ', '')).sort();
-    expect(sorted((await place('claude-code', hat)).codes)).toEqual([...shared].sort());
-    expect(sorted((await place('codex', hat)).codes)).toEqual([...shared, 'codex-skill-not-loaded', 'codex-skill-not-loaded'].sort());
+    expect(sorted((await place('claude-code', own)).codes)).toEqual([...shared].sort());
+    expect(sorted((await place('codex', own)).codes)).toEqual([...shared, 'codex-skill-not-loaded', 'codex-skill-not-loaded'].sort());
   });
 
-  it('says that HAT_ROOT stays as it is in settings', async () => {
-    const hat = await layer('kit', { 'scripts/s.sh': 'x' }, { settings: { 'claude-code': { statusLine: { type: 'command', command: '${HAT_ROOT}/scripts/s.sh' } } } });
-    const { findings } = await place('claude-code', hat);
-    expect(findings).toEqual([expect.objectContaining({ code: 'hat-root-in-settings', message: expect.stringContaining('${CLAUDE_CONFIG_DIR}/agent-hats/content/hat-kit') })]);
+  it('says that LAYER_ROOT stays as it is in settings', async () => {
+    const own = await layer('kit', { 'scripts/s.sh': 'x' }, { settings: { 'claude-code': { statusLine: { type: 'command', command: '${LAYER_ROOT}/scripts/s.sh' } } } });
+    const { findings } = await place('claude-code', own);
+    expect(findings).toEqual([expect.objectContaining({ code: 'layer-root-in-settings', message: expect.stringContaining('${CLAUDE_CONFIG_DIR}/agent-hats/content/kit') })]);
   });
 
   it('translates HTTP servers for Codex and reports what has no equivalent', async () => {
@@ -221,7 +221,7 @@ describe('what a host cannot take', () => {
   it('says so when it cannot check a hook field', async () => {
     const { settings, codes } = await place('claude-code', await layer('kit', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"y","brandNew":1}]}]}}' }));
     expect(settings).toMatchObject({ hooks: { Stop: [{ hooks: [{ brandNew: 1 }] }] } });
-    expect(codes).toEqual(['soft hat-hook-field-unknown']);
+    expect(codes).toEqual(['soft layer-hook-field-unknown']);
   });
 
   it('drops a hook type that would stop Codex from starting', async () => {
@@ -232,16 +232,16 @@ describe('what a host cannot take', () => {
   });
 
   it.each([
-    ['a subagent without a description', { 'agents/a.md': '---\nname: a\n---\nx\n' }, 'hat-agent-invalid'],
-    ['a broken .mcp.json', { '.mcp.json': '{"mcpServers": SECRET' }, 'hat-mcp-invalid'],
-    ['a number where a server needs text', { '.mcp.json': '{"mcpServers":{"m":{"command":"x","env":{"PORT":3000}}}}' }, 'hat-mcp-invalid'],
-    ['a hook without its command', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command"}]}]}}' }, 'hat-hooks-invalid'],
-    ['a hook type Claude Code lacks', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"Command","command":"x"}]}]}}' }, 'hat-hooks-invalid'],
-    ['a hook URL that is only a variable', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"http","url":"${HOOK_URL}"}]}]}}' }, 'hat-hooks-invalid'],
-    ['a text continueOnBlock', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","prompt":"p","continueOnBlock":"yes"}]}]}}' }, 'hat-hooks-invalid'],
-    ['a hook timeout of 0', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","timeout":0}]}]}}' }, 'hat-hooks-invalid'],
-    ['a name too long for a file', { 'agents/a.md': md('n'.repeat(300)) }, 'hat-content-name-too-long'],
-    ['CLAUDE_PLUGIN_ROOT in a hook', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"$CLAUDE_PLUGIN_ROOT/x"}]}]}}' }, 'plugin-root-in-hat'],
+    ['a subagent without a description', { 'agents/a.md': '---\nname: a\n---\nx\n' }, 'layer-agent-invalid'],
+    ['a broken .mcp.json', { '.mcp.json': '{"mcpServers": SECRET' }, 'layer-mcp-invalid'],
+    ['a number where a server needs text', { '.mcp.json': '{"mcpServers":{"m":{"command":"x","env":{"PORT":3000}}}}' }, 'layer-mcp-invalid'],
+    ['a hook without its command', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command"}]}]}}' }, 'layer-hooks-invalid'],
+    ['a hook type Claude Code lacks', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"Command","command":"x"}]}]}}' }, 'layer-hooks-invalid'],
+    ['a hook URL that is only a variable', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"http","url":"${HOOK_URL}"}]}]}}' }, 'layer-hooks-invalid'],
+    ['a text continueOnBlock', { 'hooks/hooks.json': '{"hooks":{"PreToolUse":[{"hooks":[{"type":"prompt","prompt":"p","continueOnBlock":"yes"}]}]}}' }, 'layer-hooks-invalid'],
+    ['a hook timeout of 0', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x","timeout":0}]}]}}' }, 'layer-hooks-invalid'],
+    ['a name too long for a file', { 'agents/a.md': md('n'.repeat(300)) }, 'layer-content-name-too-long'],
+    ['CLAUDE_PLUGIN_ROOT in a hook', { 'hooks/hooks.json': '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"$CLAUDE_PLUGIN_ROOT/x"}]}]}}' }, 'plugin-root-in-layer'],
   ])('refuses %s', async (_, files, code) => {
     const { findings } = await place('claude-code', await layer('kit', files));
     expect(findings).toEqual([expect.objectContaining({ severity: 'hard', code, layer: 'kit' })]);

@@ -19,13 +19,13 @@ async function home(config?: unknown): Promise<Record<string, string>> {
   return env;
 }
 
-const CONFIG = { accounts: ['work', 'personal', 'client'], default: 'personal', profiles: { pm: 'work' } };
+const CONFIG = { accounts: ['work', 'personal', 'client'], default: 'personal', hats: { pm: 'work' } };
 
 describe('accounts.json', () => {
   it('sits in XDG_CONFIG_HOME, and no file means no accounts', async () => {
     expect(accountsFile({ HOME: '/h', XDG_CONFIG_HOME: '/x' })).toBe('/x/agent-hats/accounts.json');
     expect(accountsFile({ HOME: '/h' })).toBe('/h/.config/agent-hats/accounts.json');
-    expect(await chooseAccount({ profile: 'pm', env: await home() })).toBeUndefined();
+    expect(await chooseAccount({ hat: 'pm', env: await home() })).toBeUndefined();
   });
 
   it.each([
@@ -35,8 +35,9 @@ describe('accounts.json', () => {
     [{ accounts: ['../work'] }, "isn't an account name"],
     [{ accounts: ['Work'] }, "isn't an account name"],
     [{ accounts: ['work'], default: 'home' }, '"default" names "home"'],
-    [{ accounts: ['work'], profiles: { pm: 'home' } }, '"profiles.pm" names "home"'],
-    [{ accounts: ['work'], profile: {} }, 'unknown key "profile"'],
+    [{ accounts: ['work'], hats: { pm: 'home' } }, '"hats.pm" names "home"'],
+    [{ accounts: ['work'], hat: {} }, 'unknown key "hat"'],
+    [{ accounts: ['work'], profiles: { pm: 'work' } }, '"profiles" is called "hats" now'],
   ])('refuses %j', async (config, message) => {
     await expect(readAccounts(accountsFile(await home(config)))).rejects.toThrow(message);
   });
@@ -66,26 +67,26 @@ describe('what replaces the sign-in or turns Remote Control off', () => {
 });
 
 describe('chooseAccount', () => {
-  it('takes --account, then AGENT_HATS_ACCOUNT, then the profile default, then the overall default', async () => {
+  it('takes --account, then AGENT_HATS_ACCOUNT, then the hat default, then the overall default', async () => {
     const env = await home(CONFIG);
     const inShell = { ...env, AGENT_HATS_ACCOUNT: 'client' };
-    expect(await chooseAccount({ requested: 'personal', profile: 'pm', env: inShell })).toBe('personal');
-    expect(await chooseAccount({ profile: 'pm', env: inShell })).toBe('client');
-    expect(await chooseAccount({ profile: 'pm', env })).toBe('work');
-    expect(await chooseAccount({ profile: 'reviewer', env })).toBe('personal');
-    expect(await chooseAccount({ profile: 'constructor', env })).toBe('personal');
+    expect(await chooseAccount({ requested: 'personal', hat: 'pm', env: inShell })).toBe('personal');
+    expect(await chooseAccount({ hat: 'pm', env: inShell })).toBe('client');
+    expect(await chooseAccount({ hat: 'pm', env })).toBe('work');
+    expect(await chooseAccount({ hat: 'reviewer', env })).toBe('personal');
+    expect(await chooseAccount({ hat: 'constructor', env })).toBe('personal');
   });
 
   it('refuses a name the file does not list', async () => {
     const env = await home(CONFIG);
-    await expect(chooseAccount({ requested: 'wrok', profile: 'pm', env })).rejects.toThrow(/Unknown account "wrok"\. .*work, personal, client/);
-    await expect(chooseAccount({ profile: 'pm', env: { ...env, AGENT_HATS_ACCOUNT: 'x' } })).rejects.toThrow('(from AGENT_HATS_ACCOUNT)');
+    await expect(chooseAccount({ requested: 'wrok', hat: 'pm', env })).rejects.toThrow(/Unknown account "wrok"\. .*work, personal, client/);
+    await expect(chooseAccount({ hat: 'pm', env: { ...env, AGENT_HATS_ACCOUNT: 'x' } })).rejects.toThrow('(from AGENT_HATS_ACCOUNT)');
   });
 });
 
-/** Turns the option on in the code-reviewer profile's own layer. */
+/** Turns the option on in the code-reviewer hat. */
 async function needRemoteControl(repo: string): Promise<void> {
-  const file = join(repo, 'profiles', 'code-reviewer', 'profile.json');
+  const file = join(repo, 'layers', 'code-reviewer', 'layer.json');
   await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: true }));
 }
 
@@ -118,7 +119,7 @@ describe('hats run --account', () => {
 
   const RUN = ['run', 'code-reviewer', '--host', 'claude'];
 
-  it('keeps a root and a login per profile and account, next to the plain login', async () => {
+  it('keeps a root and a login per hat and account, next to the plain login', async () => {
     const w = await world();
     expect(await w.hats([...RUN, '--account', 'work'], 'me@work.example')).toBe(0);
     expect(w.logs.join('\n')).toContain('code-reviewer on account work (no sign-in recorded yet');
@@ -150,7 +151,7 @@ describe('hats run --account', () => {
 
   it('says what the option costs until there is a sign-in, and what still turns Remote Control off', async () => {
     const w = await world();
-    const cost = 'takes a separate /login sign-in for each profile, account and machine';
+    const cost = 'takes a separate /login sign-in for each hat, account and machine';
     await w.hats(RUN, 'a@b.example', { ANTHROPIC_BASE_URL: 'https://gateway.example' });
     expect(w.logs.join('\n')).toContain('needs Remote Control (set by code-reviewer)');
     expect(w.logs.join('\n')).toContain(cost);
@@ -161,11 +162,11 @@ describe('hats run --account', () => {
     expect(w.logs.join('\n')).toContain(cost);
   });
 
-  it('keeps one sign-in, and the shell credentials, for a profile without the option', async () => {
+  it('keeps one sign-in, and the shell credentials, for a hat without the option', async () => {
     const w = await world({ accounts: ['work'], default: 'work' }, false);
     const run = () => w.hats(RUN, 'a@b.example', { ANTHROPIC_API_KEY: 'k', AGENT_HATS_ACCOUNT: 'gone' });
     expect(await w.hats([...RUN, '--account', 'work'])).toBe(1);
-    expect(w.logs.join('\n')).toContain('set remoteControl: true in one of its hats');
+    expect(w.logs.join('\n')).toContain('set remoteControl: true in one of its layers');
     expect(w.seen).toHaveLength(0);
 
     expect(await run()).toBe(0);
@@ -177,8 +178,8 @@ describe('hats run --account', () => {
     expect(await run()).toBe(0);
   });
 
-  it("doesn't pass the account on, so a profile launched inside a session keeps its own default", async () => {
-    const w = await world({ accounts: ['work', 'personal'], profiles: { 'code-reviewer': 'work' } });
+  it("doesn't pass the account on, so a hat launched inside a session keeps its own default", async () => {
+    const w = await world({ accounts: ['work', 'personal'], hats: { 'code-reviewer': 'work' } });
     await w.hats([...RUN, '--account', 'personal']);
     await w.hats(RUN, 'x@example.com', w.seen[0]?.env);
     expect(w.seen[1]?.root).toContain(join('.accounts', 'work'));
@@ -195,7 +196,7 @@ describe('hats run --account', () => {
     await w.hats(['resume']);
     expect(w.logs.join('\n')).toContain(warning);
     await w.hats([...RUN, '--', ...flags]);
-    expect(w.logs.join('\n')).toContain("goes to the profile's own sign-in whichever account it began on");
+    expect(w.logs.join('\n')).toContain("goes to the hat's own sign-in whichever account it began on");
   });
 
   it('refuses --no-rebuild when the account has no build, or not the plain one', async () => {
@@ -205,7 +206,7 @@ describe('hats run --account', () => {
     expect(await w.hats(asIs)).toBe(3);
     await w.hats([...RUN, '--account', 'work']);
     expect(await w.hats(asIs)).toBe(0);
-    await writeFile(join(w.repo, 'hats', 'baseline', 'instructions.md'), 'A new rule.');
+    await writeFile(join(w.repo, 'layers', 'baseline', 'instructions.md'), 'A new rule.');
     await w.hats(RUN);
     expect(await w.hats(asIs)).toBe(3);
     expect(w.logs.join('\n')).toContain('Launch it on work once without --no-rebuild');
@@ -232,7 +233,7 @@ describe('hats run --account', () => {
   it("won't resume an account's session on another sign-in after the option is turned off", async () => {
     const w = await world();
     await w.hats([...RUN, '--account', 'work']);
-    const file = join(w.repo, 'profiles', 'code-reviewer', 'profile.json');
+    const file = join(w.repo, 'layers', 'code-reviewer', 'layer.json');
     await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: false }));
     expect(await w.hats(['resume'])).toBe(1);
     expect(w.logs.join('\n')).toContain("Can't use account work");

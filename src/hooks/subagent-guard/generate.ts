@@ -31,7 +31,7 @@ export function captureRuntimeSource(): string {
 
 /**
  * Agent types each host ships with. When the guard is on, these are blocked like any other
- * undeclared type, so a profile that wants them lists them (the baseline hat is the natural
+ * undeclared type, so a hat that wants them lists them (the baseline layer is the natural
  * place). Used only for a soft finding; not a source of truth.
  */
 export const HOST_BUILTIN_AGENT_TYPES: Readonly<Record<HostId, readonly { type: string; evidence: string }[]>> = {
@@ -84,12 +84,12 @@ export function guardHookSettings(host: HostId): Record<string, unknown> {
   return { hooks };
 }
 
-export function buildRules(host: HostId, profile: string, inputsHash: string | undefined, merged: MergedSubagentLimits): GuardRules {
+export function buildRules(host: HostId, hat: string, inputsHash: string | undefined, merged: MergedSubagentLimits): GuardRules {
   const types: GuardRules['types'] = {};
   for (const [type, deny] of Object.entries(merged.types[host])) {
     Object.defineProperty(types, type, { value: { deny: [...deny] }, enumerable: true, writable: true, configurable: true });
   }
-  const rules: GuardRules = { schema: 1, host, profile, types, canary: { ...CANARY_DEFAULTS } };
+  const rules: GuardRules = { schema: 1, host, hat, types, canary: { ...CANARY_DEFAULTS } };
   if (inputsHash !== undefined) rules.inputsHash = inputsHash;
   return rules;
 }
@@ -109,7 +109,7 @@ export function hooksDisabledFindings(host: HostId, layers: readonly Pick<Loaded
       findings.push({
         severity: 'hard',
         code: 'subagent-guard-hooks-disabled',
-        message: `${layer.name} sets disableAllHooks${fromSession(layer, host, (s) => s.disableAllHooks)}, which would switch off the subagent tool limits this profile declares.`,
+        message: `${layer.name} sets disableAllHooks${fromSession(layer, host, (s) => s.disableAllHooks)}, which would switch off the subagent tool limits this hat declares.`,
         host,
         layer: layer.name,
         path: 'disableAllHooks',
@@ -122,7 +122,7 @@ export function hooksDisabledFindings(host: HostId, layers: readonly Pick<Loaded
           findings.push({
             severity: 'hard',
             code: 'subagent-guard-hooks-disabled',
-            message: `${layer.name} sets features.${key} = false${fromSession(layer, host, (s) => (s.features as Record<string, unknown> | undefined)?.[key])}, which would switch off the subagent tool limits this profile declares.`,
+            message: `${layer.name} sets features.${key} = false${fromSession(layer, host, (s) => (s.features as Record<string, unknown> | undefined)?.[key])}, which would switch off the subagent tool limits this hat declares.`,
             host,
             layer: layer.name,
             path: `features.${key}`,
@@ -136,7 +136,7 @@ export function hooksDisabledFindings(host: HostId, layers: readonly Pick<Loaded
 
 export interface GenerateGuardInput {
   host: HostId;
-  profile: string;
+  hat: string;
   inputsHash?: string;
   merged: MergedSubagentLimits;
   layers: readonly Pick<LoadedLayer, 'name' | 'settings' | 'sessionSettings'>[];
@@ -151,7 +151,7 @@ export function generateSubagentGuard(input: GenerateGuardInput): ContributorRes
   const captureResult = input.capture ? generateCaptureHook(host) : undefined;
   if (input.merged.declaredBy.length === 0) return captureResult ?? {};
 
-  const rules = buildRules(host, input.profile, input.inputsHash, input.merged);
+  const rules = buildRules(host, input.hat, input.inputsHash, input.merged);
   const findings: Finding[] = [...hooksDisabledFindings(host, input.layers)];
 
   const undeclared = HOST_BUILTIN_AGENT_TYPES[host].filter((b) => !Object.hasOwn(rules.types, b.type)).map((b) => b.type);

@@ -1,5 +1,5 @@
 /**
- * Seats for blind subjects: blind/<profile>/slot-<n>/, each held by one running session through a
+ * Seats for blind subjects: blind/<hat>/slot-<n>/, each held by one running session through a
  * lock file. Several subjects can run at once, one per seat, and a seat keeps its path (and so its
  * login) from one launch to the next.
  */

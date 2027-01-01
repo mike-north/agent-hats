@@ -28,15 +28,15 @@ function repo(files: Record<string, unknown>): string {
 
 const band = [{ model: 'claude-model', effort: 'high' }, { model: 'codex-model', effort: 'high' }];
 const baseRepo = {
-  'hats/baseline/hat.json': { name: 'baseline' },
-  'hats/baseline/subagents.json': { types: { default: {}, 'general-purpose': {}, Explore: {}, Plan: {}, 'statusline-setup': {}, claude: {}, explorer: {}, worker: {} } },
-  'hats/code-reviewer/hat.json': { name: 'code-reviewer' },
-  'hats/code-reviewer/subagents.json': {
+  'layers/baseline/layer.json': { name: 'baseline' },
+  'layers/baseline/subagents.json': { types: { default: {}, 'general-purpose': {}, Explore: {}, Plan: {}, 'statusline-setup': {}, claude: {}, explorer: {}, worker: {} } },
+  'layers/review-duty/layer.json': { name: 'review-duty' },
+  'layers/review-duty/subagents.json': {
     types: { reviewer: { 'claude-code': { deny: ['Bash'] }, codex: { deny: ['Bash', 'apply_patch'] } } },
   },
-  'hats/plain/hat.json': { name: 'plain', settings: { 'claude-code': { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'true' }] }] } } } },
-  'profiles/code-reviewer/profile.json': { name: 'code-reviewer', hats: ['baseline', 'plain', 'code-reviewer'], modelBand: band },
-  'profiles/pm/profile.json': { name: 'pm', hats: ['plain'], modelBand: band },
+  'layers/plain/layer.json': { name: 'plain', settings: { 'claude-code': { hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'true' }] }] } } } },
+  'layers/code-reviewer/layer.json': { name: 'code-reviewer', hat: true, layers: ['baseline', 'plain', 'review-duty'], modelBand: band },
+  'layers/pm/layer.json': { name: 'pm', hat: true, layers: ['plain'], modelBand: band },
 };
 
 function file(result: Awaited<ReturnType<typeof compile>>, path: string): string {
@@ -49,7 +49,7 @@ describe('subagent guard contributor in compile()', () => {
   it('adds the guard to both roots and keeps the layers own hooks', async () => {
     const result = await compile({
       repoDir: repo(baseRepo),
-      profile: 'code-reviewer',
+      hat: 'code-reviewer',
       outDir: mkdtempSync(join(tmpdir(), 'guard-out-')),
       catalog,
       contributors: [createSubagentGuardContributor()],
@@ -75,10 +75,10 @@ describe('subagent guard contributor in compile()', () => {
     expect(codes).toContain('subagent-guard-needs-codex-trust');
   });
 
-  it('changes nothing for a profile that declares no subagent types', async () => {
+  it('changes nothing for a hat that declares no subagent types', async () => {
     const result = await compile({
       repoDir: repo(baseRepo),
-      profile: 'pm',
+      hat: 'pm',
       outDir: mkdtempSync(join(tmpdir(), 'guard-out-')),
       catalog,
       contributors: [createSubagentGuardContributor()],
@@ -91,10 +91,10 @@ describe('subagent guard contributor in compile()', () => {
     const result = await compile({
       repoDir: repo({
         ...baseRepo,
-        'hats/quiet/hat.json': { name: 'quiet', settings: { 'claude-code': { disableAllHooks: true } } },
-        'profiles/code-reviewer/profile.json': { name: 'code-reviewer', hats: ['baseline', 'code-reviewer', 'quiet'], modelBand: band },
+        'layers/quiet/layer.json': { name: 'quiet', settings: { 'claude-code': { disableAllHooks: true } } },
+        'layers/code-reviewer/layer.json': { name: 'code-reviewer', hat: true, layers: ['baseline', 'review-duty', 'quiet'], modelBand: band },
       }),
-      profile: 'code-reviewer',
+      hat: 'code-reviewer',
       outDir: mkdtempSync(join(tmpdir(), 'guard-out-')),
       catalog,
       contributors: [createSubagentGuardContributor()],
@@ -105,8 +105,8 @@ describe('subagent guard contributor in compile()', () => {
 
   it('does not build a host with an invalid declaration', async () => {
     const result = await compile({
-      repoDir: repo({ ...baseRepo, 'hats/code-reviewer/subagents.json': { types: { reviewer: { claude: { deny: ['Bash'] } } } } }),
-      profile: 'code-reviewer',
+      repoDir: repo({ ...baseRepo, 'layers/review-duty/subagents.json': { types: { reviewer: { claude: { deny: ['Bash'] } } } } }),
+      hat: 'code-reviewer',
       outDir: mkdtempSync(join(tmpdir(), 'guard-out-')),
       catalog,
       contributors: [createSubagentGuardContributor()],

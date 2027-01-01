@@ -5,7 +5,7 @@ closed.
 
 ## Declaring limits
 
-A hat or profile adds `subagents.json` to its folder:
+A layer adds `subagents.json` to its folder:
 
 ```json
 {
@@ -20,16 +20,16 @@ A hat or profile adds `subagents.json` to its folder:
 }
 ```
 
-- Keys are agent types as the host reports them in `agent_type` (a hat's own `agents/reviewer.md` is `reviewer`; Claude plugin agents look like
+- Keys are agent types as the host reports them in `agent_type` (a layer's own `agents/reviewer.md` is `reviewer`; Claude plugin agents look like
   `my-plugin:reviewer`). An empty entry means "allowed, no limits".
 - Tool names are each host's own. `*` is a wildcard (`mcp__github__*`, or `*` for everything). In
   Codex, `Edit`/`Write` also cover `apply_patch` and `Agent` covers `spawn_agent`, like Codex matchers.
-- Hats only add: types and deny lists are unions in wearing order.
+- Types and deny lists are unions across the hat's layers, in wearing order.
 - **Once any layer declares a type, every undeclared type is blocked outright.** The build gives a
   soft `subagent-guard-builtins-blocked` finding naming host built-ins (`general-purpose`, `Explore`,
-  `Plan`, `statusline-setup`; Codex `default`) the profile left out. The baseline hat is the place
-  to list the ones every profile should keep.
-- A profile with no `subagents.json` anywhere gets no guard at all.
+  `Plan`, `statusline-setup`; Codex `default`) the hat left out. The baseline layer is the place
+  to list the ones every hat should keep.
+- A hat with no `subagents.json` anywhere gets no guard at all.
 
 ## What gets built
 
@@ -115,7 +115,7 @@ In Codex the canary runs after the transcript check, as a second independent sig
 `contract.test.ts` checks the fixtures in `fixtures/` (synthetic, shaped from the experiment) and,
 when `AGENT_HATS_HOOK_CAPTURES` is set, real captured payloads. After a Claude Code or Codex upgrade:
 
-1. Build a probe profile with `createSubagentGuardContributor({ capture: true })`. It needs a
+1. Build a probe hat with `createSubagentGuardContributor({ capture: true })`. It needs a
    subagent type named `contract-probe` defined for each host and declared in `subagents.json`.
 2. Run a session with `AGENT_HATS_HOOK_CAPTURE_DIR=<dir>` set. Have the main agent run one shell
    command, then spawn a `contract-probe` subagent that runs one.

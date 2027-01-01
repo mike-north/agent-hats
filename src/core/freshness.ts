@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import type { BuildJson, ExternalSource, HarnessCatalog } from '../types.ts';
 import { BUILD_JSON } from '../types.ts';
 import { DEFAULT_CATALOG } from './catalog.ts';
-import { resolveProfile } from './load.ts';
+import { resolveHat } from './load.ts';
 
 /** Runs git with args (and an optional cwd) and returns stdout. Injectable for tests. */
 export type GitRunner = (args: readonly string[], cwd?: string) => Promise<string>;
@@ -38,7 +38,7 @@ export interface Freshness {
   fresh: boolean;
   /** The inputs hash a build made now would record. */
   current: string;
-  /** The inputs hash in out/<profile>/build.json, if any. */
+  /** The inputs hash in out/<hat>/build.json, if any. */
   recorded: string | undefined;
   marketplaces: MarketplaceCheck[];
   /** One line per reason the build is stale, for the launcher's message. */
@@ -112,40 +112,54 @@ export async function checkMarketplaces(
   return checks;
 }
 
-/** For the launcher: is out/<profile>/build.json built from the hats repo and marketplaces as they are now? */
+/** For the launcher: is out/<hat>/build.json built from the hats repo and marketplaces as they are now? */
 export async function checkFreshness(options: {
   repoDir: string;
-  profile: string;
+  hat: string;
   outDir: string;
   catalog?: HarnessCatalog;
   git?: GitRunner;
   /** Skip marketplace lookups (they are reported as unverified). */
   offline?: boolean;
 }): Promise<Freshness> {
-  const { profile } = await resolveProfile({
+  const { hat } = await resolveHat({
     repoDir: options.repoDir,
-    profile: options.profile,
+    hat: options.hat,
     catalog: options.catalog ?? DEFAULT_CATALOG,
   });
-  const build = await readBuildJson(join(resolve(options.outDir), profile.name));
+  const build = await readBuildJson(join(resolve(options.outDir), hat.name));
   const reasons: string[] = [];
-  if (!build) reasons.push(`${profile.name} has never been built.`);
-  else if (build.inputsHash !== profile.inputsHash) {
-    reasons.push(`${profile.name}'s hats, profile, repo config, catalog or compiler changed since the last build.`);
+  if (!build) reasons.push(`${hat.name} has never been built.`);
+  else if (build.inputsHash !== hat.inputsHash) {
+    reasons.push(`${hat.name}'s layers, repo config, catalog or compiler changed since the last build.`);
   }
   const marketplaces = build
-    ? await checkMarketplaces(build, profile.repoDir, {
+    ? await checkMarketplaces(build, hat.repoDir, {
         ...(options.git === undefined ? {} : { git: options.git }),
         ...(options.offline === undefined ? {} : { offline: options.offline }),
       })
     : [];
   for (const check of marketplaces) if (check.status === 'moved') reasons.push(`Marketplace ${check.detail}`);
-  return { fresh: reasons.length === 0, current: profile.inputsHash, recorded: build?.inputsHash, marketplaces, reasons };
+  return { fresh: reasons.length === 0, current: hat.inputsHash, recorded: build?.inputsHash, marketplaces, reasons };
 }
 
-export async function readBuildJson(profileOutDir: string): Promise<BuildJson | undefined> {
+/** build.json before layers: a shared piece was a `hat`, and what you launched a `profile`. */
+type Schema1 = Omit<BuildJson, 'schema' | 'hat' | 'inputs'> & {
+  schema: 1;
+  profile: string;
+  inputs: Omit<BuildJson['inputs'], 'layers'> & { layers: readonly { kind: 'hat' | 'profile'; name: string; hash: string }[] };
+};
+
+/** So that what was changed in a root since an older version built it is still found and kept. */
+function fromSchema1(build: BuildJson | Schema1): BuildJson {
+  if (build.schema !== 1) return build;
+  const { profile, inputs, ...rest } = build;
+  return { ...rest, schema: 2, hat: profile, inputs: { ...inputs, layers: inputs.layers.map((l) => ({ ...l, kind: l.kind === 'profile' ? 'hat' : 'layer' })) } };
+}
+
+export async function readBuildJson(hatOutDir: string): Promise<BuildJson | undefined> {
   try {
-    return JSON.parse(await readFile(join(profileOutDir, BUILD_JSON), 'utf8')) as BuildJson;
+    return fromSchema1(JSON.parse(await readFile(join(hatOutDir, BUILD_JSON), 'utf8')) as BuildJson | Schema1);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;

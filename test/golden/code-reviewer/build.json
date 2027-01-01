@@ -1,28 +1,28 @@
 {
-  "schema": 1,
+  "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.2"
+    "version": "0.0.3"
   },
-  "profile": "code-reviewer",
-  "inputsHash": "dbddb51f80969ca6abca57390b0ff35b4c9c1d395961ced9f279b474180d6849",
+  "hat": "code-reviewer",
+  "inputsHash": "f0fec3560bd11f17bf5c98b2153acb5892252deac46a71ecb5121fab7ba25a63",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
       {
-        "kind": "hat",
+        "kind": "layer",
         "name": "baseline",
-        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+        "hash": "0c16f090b6d8a2e4e9630a4dd755e9226f3fb1d678f4b2025e9f1960e0c4d855"
+      },
+      {
+        "kind": "layer",
+        "name": "review-duty",
+        "hash": "3986ecb41827ddedd38a61b0aaf1ac2b05122047de54f0e47e5f86866e49bd12"
       },
       {
         "kind": "hat",
         "name": "code-reviewer",
-        "hash": "fbf53f691a5bcb1392215991bfc1e67372a72e2dfb7655811fa812d64281a202"
-      },
-      {
-        "kind": "profile",
-        "name": "code-reviewer",
-        "hash": "48014fa7bf726d69e7083f5bac8b7a8374d9dead17b76b3a720a7dfcb736e870"
+        "hash": "1b6790844cd33749e18b5ad5771889a97737f1acaa70756859960c35fc9bec8f"
       }
     ],
     "marketplaces": {}
@@ -75,12 +75,12 @@
       {
         "list": "allow",
         "rule": "Bash(git diff:*)",
-        "layer": "code-reviewer"
+        "layer": "review-duty"
       },
       {
         "list": "allow",
         "rule": "Bash(git log:*)",
-        "layer": "code-reviewer"
+        "layer": "review-duty"
       },
       {
         "list": "deny",
@@ -99,7 +99,7 @@
         "lines": 1
       },
       {
-        "layer": "code-reviewer",
+        "layer": "review-duty",
         "lines": 2
       }
     ]

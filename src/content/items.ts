@@ -1,8 +1,8 @@
 /**
  * A layer's own content, one item at a time: which skills, commands, subagents, hooks, MCP servers and
- * supporting files a hat or profile folder holds, in one host's form.
+ * supporting files a layer folder holds, in one host's form.
  */
-import { HAT_ROOT_REF, PLUGIN_ROOT_REF, contentDir } from './paths.ts';
+import { LAYER_ROOT_REF, PLUGIN_ROOT_REF, contentDir } from './paths.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { projectPlugin } from '../plugins/project.ts';
 import { readTree, TreeError, treeText, type Tree, type TreeFile } from '../plugins/tree.ts';
@@ -65,17 +65,17 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
   try {
     tree = await readTree(layer.dir, {
       onSkipDir: (rel) => {
-        if (rel.endsWith('/node_modules')) soft('hat-dependencies-not-installed', `${rel} is not installed; bundle what needs it into one file`, rel);
+        if (rel.endsWith('/node_modules')) soft('layer-dependencies-not-installed', `${rel} is not installed; bundle what needs it into one file`, rel);
       },
       skip: (rel) => !CONTENT_ENTRIES.some((top) => rel === top || rel.startsWith(`${top}/`)),
     });
   } catch (error) {
     if (!(error instanceof TreeError)) throw error;
-    hard('hat-content-unreadable', error.message, error.path);
+    hard('layer-content-unreadable', error.message, error.path);
     return { hosts, findings };
   }
   if (tree.length === 0) return findings.length > 0 ? { hosts, findings } : undefined;
-  for (const path of ignoredFiles(tree)) soft('hat-content-ignored', `${path} is not something either host loads from there, so it is left out`, path);
+  for (const path of ignoredFiles(tree)) soft('layer-content-ignored', `${path} is not something either host loads from there, so it is left out`, path);
 
   const projected = await projectPlugin({
     name: layer.name,
@@ -91,17 +91,17 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     const files = projected.hosts[host];
     if (files === undefined) continue;
     const problem = (code: string, message: string, path: string): void => hard(code, message, path, [host]);
-    const placed = files.map((file) => resolveHatRoot(file, layer, host));
+    const placed = files.map((file) => resolveLayerRoot(file, layer, host));
     for (const file of placed) {
       if (!isTextFile(file.path) || !PLUGIN_ROOT_REF.test(decode(file.content))) continue;
       const runs = file.path === 'hooks/hooks.json' || file.path === '.mcp.json';
-      const message = `${file.path} uses CLAUDE_PLUGIN_ROOT, which isn't set for a hat's own content; use \${HAT_ROOT}, the folder that holds this hat's hooks/ and scripts/`;
-      if (runs) problem('plugin-root-in-hat', message, file.path);
-      else soft('plugin-root-in-hat', message, file.path, [host]);
+      const message = `${file.path} uses CLAUDE_PLUGIN_ROOT, which isn't set for a layer's own content; use \${LAYER_ROOT}, the folder that holds this layer's hooks/ and scripts/`;
+      if (runs) problem('plugin-root-in-layer', message, file.path);
+      else soft('plugin-root-in-layer', message, file.path, [host]);
     }
-    if (JSON.stringify(layer.settings[host]).search(HAT_ROOT_REF) >= 0) {
+    if (JSON.stringify(layer.settings[host]).search(LAYER_ROOT_REF) >= 0) {
       const instead = host === 'claude-code' ? `\${CLAUDE_CONFIG_DIR}/${contentDir(layer)}` : `\${CODEX_HOME}/${contentDir(layer)}`;
-      soft('hat-root-in-settings', `HAT_ROOT isn't replaced in settings; in a command, write ${instead}`, 'settings', [host]);
+      soft('layer-root-in-settings', `LAYER_ROOT isn't replaced in settings; in a command, write ${instead}`, 'settings', [host]);
     }
     hosts[host] = {
       layer,
@@ -118,11 +118,11 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
   return { hosts, findings };
 }
 
-/** `${HAT_ROOT}` becomes the folder that holds the layer's hooks/ and scripts/ in the compiled root. */
-function resolveHatRoot(file: TreeFile, layer: LoadedLayer, host: HostId): TreeFile {
+/** `${LAYER_ROOT}` becomes the folder that holds the layer's hooks/ and scripts/ in the compiled root. */
+function resolveLayerRoot(file: TreeFile, layer: LoadedLayer, host: HostId): TreeFile {
   if (!isTextFile(file.path)) return file;
   const text = decode(file.content);
-  const next = text.replace(HAT_ROOT_REF, () => `\${${HOST_ROOT_ENV[host]}}/${contentDir(layer)}`);
+  const next = text.replace(LAYER_ROOT_REF, () => `\${${HOST_ROOT_ENV[host]}}/${contentDir(layer)}`);
   return next === text ? file : { ...file, content: new TextEncoder().encode(next) };
 }
 
@@ -171,7 +171,7 @@ function skillItems(tree: Tree, host: HostId, soft: (code: string, message: stri
   return [...folders].map(([folder, files]) => {
     const text = treeText(files, 'SKILL.md');
     const path = `skills/${folder}`;
-    if (text === undefined) soft('hat-skill-incomplete', `${path} has no SKILL.md, so it isn't a skill`, path);
+    if (text === undefined) soft('layer-skill-incomplete', `${path} has no SKILL.md, so it isn't a skill`, path);
     let data: Record<string, unknown> = {};
     try {
       data = frontmatterOf(text ?? '')?.data ?? {};
@@ -200,13 +200,13 @@ function agentItems(tree: Tree, problem: (code: string, message: string, path: s
     try {
       parsed = frontmatterOf(decode(file.content));
     } catch (error) {
-      problem('hat-agent-invalid', `${path}: frontmatter is not valid YAML (${(error as Error).message.split('\n')[0]})`, path);
+      problem('layer-agent-invalid', `${path}: frontmatter is not valid YAML (${(error as Error).message.split('\n')[0]})`, path);
       continue;
     }
     if (parsed === undefined) continue; // Notes beside the agents, which both hosts ignore.
     const { name, description } = parsed.data;
     if (typeof name !== 'string' || name.trim() === '' || typeof description !== 'string' || description.trim() === '') {
-      problem('hat-agent-invalid', `${path} needs a name and a description in its frontmatter`, path);
+      problem('layer-agent-invalid', `${path} needs a name and a description in its frontmatter`, path);
       continue;
     }
     items.push({ name: name.trim(), files: [file], frontmatter: parsed.data, body: parsed.body });
@@ -220,18 +220,18 @@ function hookGroups(tree: Tree, problem: (code: string, message: string, path: s
   if (parsed === undefined) return {};
   const hooks = parsed['hooks'] ?? {};
   if (!isRecord(hooks) || Object.values(hooks).some((groups) => !Array.isArray(groups))) {
-    problem('hat-hooks-invalid', `${path}: "hooks" must map each event to a list`, path);
+    problem('layer-hooks-invalid', `${path}: "hooks" must map each event to a list`, path);
     return {};
   }
   for (const [event, groups] of Object.entries(hooks as Record<string, unknown[]>)) {
     const wrong = groups.map(hookGroupProblem).find((message) => message !== undefined);
     if (wrong !== undefined) {
-      problem('hat-hooks-invalid', `${path}: a ${event} entry ${wrong}`, path);
+      problem('layer-hooks-invalid', `${path}: a ${event} entry ${wrong}`, path);
       return {};
     }
     const handlers = (groups as { hooks: Record<string, unknown>[] }[]).flatMap((group) => group.hooks);
     const unknown = new Set(handlers.flatMap((handler) => Object.keys(handler).filter((key) => !KNOWN_HOOK_FIELDS.has(key))));
-    if (unknown.size > 0) soft('hat-hook-field-unknown', `${path}: a ${event} hook sets ${[...unknown].join(', ')}, which agent-hats can't check. If the host rejects it, the hook or the host's whole settings file is ignored`, path);
+    if (unknown.size > 0) soft('layer-hook-field-unknown', `${path}: a ${event} hook sets ${[...unknown].join(', ')}, which agent-hats can't check. If the host rejects it, the hook or the host's whole settings file is ignored`, path);
   }
   return hooks as Record<string, readonly unknown[]>;
 }
@@ -317,13 +317,13 @@ function mcpServers(tree: Tree, problem: (code: string, message: string, path: s
   if (parsed === undefined) return {};
   const servers = parsed['mcpServers'];
   if (!isRecord(servers) || Object.values(servers).some((server) => !isRecord(server))) {
-    problem('hat-mcp-invalid', `${path} must hold {"mcpServers": {"<name>": {...}}}`, path);
+    problem('layer-mcp-invalid', `${path} must hold {"mcpServers": {"<name>": {...}}}`, path);
     return {};
   }
   for (const [name, server] of Object.entries(servers as Record<string, Record<string, unknown>>)) {
     const wrong = serverProblem(name, server);
     if (wrong !== undefined) {
-      problem('hat-mcp-invalid', `${path}: server ${name} ${wrong}`, path);
+      problem('layer-mcp-invalid', `${path}: server ${name} ${wrong}`, path);
       return {};
     }
   }
@@ -339,7 +339,7 @@ function parseObject(tree: Tree, path: string, problem: (code: string, message: 
   } catch {
     // Reported below. The parser's own message can quote a secret from the file.
   }
-  problem(path === '.mcp.json' ? 'hat-mcp-invalid' : 'hat-hooks-invalid', `${path} is not a JSON object`, path);
+  problem(path === '.mcp.json' ? 'layer-mcp-invalid' : 'layer-hooks-invalid', `${path} is not a JSON object`, path);
   return undefined;
 }
 

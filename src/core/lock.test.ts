@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { tempDir } from '../../test/helpers.ts';
-import { ProfileBusyError, withProfileLock } from './lock.ts';
+import { HatBusyError, withHatLock } from './lock.ts';
 
 const locks = () => readdir(join(tmpdir(), `agent-hats-locks-${process.getuid?.() ?? 'user'}`));
 
@@ -16,18 +16,18 @@ it('lets one in at a time, gives up after the wait, and takes over from a holder
     await new Promise((done) => setTimeout(done, 5));
     inside--;
   };
-  await Promise.all(Array.from({ length: 10 }, () => withProfileLock(repo, 'p', task)));
+  await Promise.all(Array.from({ length: 10 }, () => withHatLock(repo, 'p', task)));
   expect(most).toBe(1);
 
   const before = new Set(await locks());
   let file = '';
-  await withProfileLock(repo, 'p', async () => {
+  await withHatLock(repo, 'p', async () => {
     file = join(tmpdir(), `agent-hats-locks-${process.getuid?.() ?? 'user'}`, (await locks()).find((name) => !before.has(name))!);
-    await expect(withProfileLock(repo, 'p', task, 60)).rejects.toThrow(ProfileBusyError);
+    await expect(withHatLock(repo, 'p', task, 60)).rejects.toThrow(HatBusyError);
   });
   await writeFile(file, JSON.stringify({ pid: 2 ** 30 }));
-  await withProfileLock(repo, 'p', task, 1000);
+  await withHatLock(repo, 'p', task, 1000);
   await writeFile(file, JSON.stringify({ pid: process.pid })); // A process id that was given out again.
   await utimes(file, 0, 0);
-  await withProfileLock(repo, 'p', task, 1000);
+  await withHatLock(repo, 'p', task, 1000);
 });

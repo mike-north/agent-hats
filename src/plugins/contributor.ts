@@ -1,8 +1,8 @@
 /**
- * The plugins contributor: installs every plugin a profile's hats name, plus each layer's embedded
+ * The plugins contributor: installs every plugin a hat's layers name, plus each layer's embedded
  * plugins (embedded.ts), into the compiled Claude Code and Codex roots.
  *
- * Merge rule: hats only add, and the config nearest to execution wins. Plugins are a
+ * Merge rule: the config nearest to execution wins. Plugins are a
  * union in layer order. When two layers bring a plugin of the same name (from two marketplaces, or an
  * embedded one), the later layer's wins and a soft finding names the
  * one it replaced, since both would claim the same skill namespace.
@@ -57,7 +57,7 @@ export interface PluginsContributorOptions {
 /** Where a plugin comes from: a marketplace reference, or the layer's plugins/ folder. */
 export type PluginKind = 'marketplace' | 'embedded';
 
-/** One plugin as a profile wears it, after the merge rule. */
+/** One plugin as a hat wears it, after the merge rule. */
 export interface PlannedPlugin {
   plugin: string;
   marketplace: string;
@@ -74,7 +74,7 @@ export interface LockEntry {
   marketplace: string;
   kind: PluginKind;
   layer: string;
-  /** Where it was installed, relative to out/<profile>/. */
+  /** Where it was installed, relative to out/<hat>/. */
   installedAt: string;
   /** sha256 over the installed files (sorted path, mode, bytes). */
   contentHash: string;
@@ -97,16 +97,16 @@ export function createPluginsContributor(options: PluginsContributorOptions = {}
   const built = new Map<string, Promise<readonly ProjectedPlugin[]>>();
 
   const resolverFor = (ctx: ContributorContext): MarketplaceResolver => {
-    let resolver = resolvers.get(ctx.profile);
+    let resolver = resolvers.get(ctx.hat);
     if (resolver === undefined) {
       resolver = new MarketplaceResolver({
-        repoDir: ctx.profile.repoDir,
-        marketplaces: ctx.profile.repoConfig.marketplaces ?? {},
+        repoDir: ctx.hat.repoDir,
+        marketplaces: ctx.hat.repoConfig.marketplaces ?? {},
         ...(options.cacheDir === undefined ? {} : { cacheDir: options.cacheDir }),
         ...(options.offline === undefined ? {} : { offline: options.offline }),
         ...(options.git === undefined ? {} : { git: options.git }),
       });
-      resolvers.set(ctx.profile, resolver);
+      resolvers.set(ctx.hat, resolver);
     }
     return resolver;
   };
@@ -147,7 +147,7 @@ export async function planPlugins(
   const findings: Finding[] = [];
   const add = (next: PlannedPlugin): void => {
     const previous = byName.get(next.plugin);
-    // The same reference in two hats is one plugin. Two embedded plugins never are, though they
+    // The same reference in two layers is one plugin. Two embedded plugins never are, though they
     // share a marketplace name.
     if (previous !== undefined && (previous.marketplace !== next.marketplace || previous.kind !== 'marketplace' || next.kind !== 'marketplace')) {
       findings.push({
@@ -182,7 +182,7 @@ async function contributePlugins(
   const { host } = ctx;
   // Every marketplace read for this host, for build.json inputs.marketplaces and checkFreshness().
   const sources = new Map<string, ExternalSource>();
-  const { plan, findings: planFindings } = await planPlugins(ctx.profile.layers, layerPlugins);
+  const { plan, findings: planFindings } = await planPlugins(ctx.hat.layers, layerPlugins);
   const findings: Finding[] = planFindings.map((f) => ({ ...f, host }));
   const changes: FileChange[] = [];
   const lock: PluginsLock = { schema: 1, host, plugins: [] };
@@ -285,7 +285,7 @@ async function contributePlugins(
         continue;
       }
       checkCodexFormat(tree, manifest.manifest.format, manifest.manifest.json, (code, message) => soft(planned, code, `${id}: ${message}`));
-      checkCodexAgents(tree, ctx.profile.layers, (code, message) => soft(planned, code, `${id}: ${message}`));
+      checkCodexAgents(tree, ctx.hat.layers, (code, message) => soft(planned, code, `${id}: ${message}`));
       version = manifest.manifest.version;
       const base = `${CODEX_CACHE_DIR}/${planned.marketplace}/${planned.plugin}`;
       installedAt = `${base}/${version}`;

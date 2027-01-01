@@ -1,23 +1,23 @@
 {
-  "schema": 1,
+  "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.2"
+    "version": "0.0.3"
   },
-  "profile": "security-reviewer",
-  "inputsHash": "1ed5fe86398d07244c1a8a576957faa683925a5d6fb226671e056edd90c72121",
+  "hat": "security-reviewer",
+  "inputsHash": "7e202d330298ebcac23d69c4579236e389e388016f32d410041a4d3ceabc35c8",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
       {
-        "kind": "hat",
+        "kind": "layer",
         "name": "baseline",
-        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+        "hash": "0c16f090b6d8a2e4e9630a4dd755e9226f3fb1d678f4b2025e9f1960e0c4d855"
       },
       {
-        "kind": "profile",
+        "kind": "hat",
         "name": "security-reviewer",
-        "hash": "48451f984c5451c1a93d1109339679f8f582caf6117d558dc2b836172900ea1f"
+        "hash": "b81c7bd772a939b7e175512a6aeeb013a795deedb80c651468717ddf18de0437"
       }
     ],
     "marketplaces": {}
@@ -32,7 +32,7 @@
     "claude-code": {
       "status": "skipped",
       "reason": "no-acceptable-model",
-      "detail": "claude-code offers none of the profile's band (gpt-6.1-sol at xhigh); it offers claude-opus-5-5, claude-sonnet-5-5."
+      "detail": "claude-code offers none of the hat's band (gpt-6.1-sol at xhigh); it offers claude-opus-5-5, claude-sonnet-5-5."
     },
     "codex": {
       "status": "built",

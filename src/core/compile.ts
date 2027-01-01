@@ -13,14 +13,14 @@ import type {
   LaunchHints,
   ModelBand,
   ModelChoice,
-  ResolvedProfile,
+  ResolvedHat,
 } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
-import { acceptedBand, chooseModel, describeEntry, pickedModel } from './band.ts';
+import { acceptedBand, chooseModel, describeEntry, pickedModel, sessionPick } from './band.ts';
 import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
 import { composeInstructions } from './instructions.ts';
 import { applySystemPrompt } from './system-prompt.ts';
-import { LOCAL_FILES, resolveProfile } from './load.ts';
+import { LOCAL_FILES, resolveHat, settles } from './load.ts';
 import { claudeRuleFiles, codexRuleFindings, ruleImportFindings } from './rules.ts';
 import {
   applyModel,
@@ -35,56 +35,56 @@ import {
 import { COMPILER_NAME, COMPILER_VERSION } from './version.ts';
 
 export interface CompileOptions {
-  /** The hats repo (holds hats/ and profiles/). */
+  /** The hats repo (holds layers/). */
   repoDir: string;
-  /** Profile name (folder under profiles/). */
-  profile: string;
-  /** Base output folder; the profile is written to <outDir>/<profile>/. */
+  /** Hat name (folder under layers/). */
+  hat: string;
+  /** Base output folder; the hat is written to <outDir>/<hat>/. */
   outDir: string;
   catalog?: HarnessCatalog;
   /** See ResolveOptions. */
-  profileFrom?: string;
+  hatFrom?: string;
   /** Sibling modules (plugins, hooks) that add to each built host. Run in order. */
   contributors?: readonly BuildContributor[];
 }
 
 /**
- * Pure compile: resolves the profile and returns build.json plus the files to write.
+ * Pure compile: resolves the hat and returns build.json plus the files to write.
  * Nothing touches disk except reading the hats repo. Apply with writeBuild().
  */
 export async function compile(options: CompileOptions): Promise<BuildResult> {
   const catalog = options.catalog ?? DEFAULT_CATALOG;
-  const { profile, findings: resolveFindings } = await resolveProfile({
+  const { hat, findings: resolveFindings } = await resolveHat({
     repoDir: options.repoDir,
-    profile: options.profile,
+    hat: options.hat,
     catalog,
-    ...(options.profileFrom === undefined ? {} : { profileFrom: options.profileFrom }),
+    ...(options.hatFrom === undefined ? {} : { hatFrom: options.hatFrom }),
   });
-  const profileOutDir = join(resolve(options.outDir), profile.name);
+  const hatOutDir = join(resolve(options.outDir), hat.name);
   const findings: Finding[] = [...resolveFindings];
-  const band = acceptedBand(profile);
+  const band = acceptedBand(hat);
   const changes: FileChange[] = [];
   const hosts = {} as Record<HostId, HostBuildStatus>;
   const permissionSources: BuildJson['permissionSources'] = { 'claude-code': [], codex: [] };
   const marketplaces: Record<string, ExternalSource> = {};
 
-  const profileError = findings.find((f) => f.severity === 'hard' && f.host === undefined);
-  if (!profileError && band?.length === 0) {
+  const hatError = findings.find((f) => f.severity === 'hard' && f.host === undefined);
+  if (!hatError && band?.length === 0) {
     findings.push({
       severity: 'hard',
       code: 'empty-model-band',
-      message: `The profile's model band is an empty list, so it accepts no model and nothing is built. Leave modelBand out to accept any.`,
-      layer: profile.name,
+      message: `The hat's model band is an empty list, so it accepts no model and nothing is built. Leave modelBand out to accept any.`,
+      layer: hat.name,
     });
   }
 
   for (const host of HOST_IDS) {
-    if (profileError) {
-      hosts[host] = { status: 'skipped', reason: 'profile-error', detail: profileError.message };
+    if (hatError) {
+      hosts[host] = { status: 'skipped', reason: 'hat-error', detail: hatError.message };
       continue;
     }
     if (band?.length === 0) {
-      hosts[host] = { status: 'skipped', reason: 'empty-model-band', detail: "The profile's model band is empty." };
+      hosts[host] = { status: 'skipped', reason: 'empty-model-band', detail: "The hat's model band is empty." };
       continue;
     }
     let model: { choice: ModelChoice; pick: ModelChoice; band: ModelBand } | undefined;
@@ -94,13 +94,16 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
         hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: chosen.detail };
         continue;
       }
-      const { pick, refused } = pickedModel(host, profile.layers.at(-1)?.sessionSettings?.[host], chosen.choice, band);
+      const session = sessionPick(hat, host);
+      const { pick, refused } = pickedModel(host, session.settings, chosen.choice, band);
+      const from = session.from(pick.model);
+      const file = `${LOCAL_FILES[host].settings}${from === undefined || from.kind === 'hat' ? '' : ` in layers/${from.name}`}`;
       model = { choice: chosen.choice, pick, band };
-      const found = (code: string, message: string) => findings.push({ severity: 'soft', code, message: `${message} It is in ${LOCAL_FILES[host].settings}.`, host, layer: profile.name });
+      const found = (code: string, message: string) => findings.push({ severity: 'soft', code, message: `${message} It is in ${file}.`, host, layer: hat.name });
       if (describeEntry(pick) !== describeEntry(chosen.choice)) found('model-picked-in-session', `${describeEntry(pick)} was picked in a session and is used instead of ${describeEntry(chosen.choice)}.`);
-      if (refused.length > 0) found('picked-model-not-accepted', `${refused.join(' and ')} was picked in a session, but the profile's model band doesn't accept it, so ${describeEntry(pick)} is used.`);
+      if (refused.length > 0) found('picked-model-not-accepted', `${refused.join(' and ')} was picked in a session, but the hat's model band doesn't accept it, so ${describeEntry(pick)} is used.`);
     }
-    const built = await buildHost(host, profile, model, profileOutDir, options.contributors ?? []);
+    const built = await buildHost(host, hat, model, hatOutDir, options.contributors ?? []);
     findings.push(...built.findings);
     const hard = built.findings.find((f) => f.severity === 'hard');
     if (hard) {
@@ -134,20 +137,20 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     findings.push({
       severity: 'hard',
       code: 'no-host-built',
-      message: 'No harness offers a model in this profile\'s band, so the profile has no build at all.',
-      layer: profile.name,
+      message: 'No harness offers a model in this hat\'s band, so the hat has no build at all.',
+      layer: hat.name,
     });
   }
 
-  const remoteControl = profile.layers.filter((l) => l.remoteControl).map((l) => l.name);
+  const remoteControl = hat.layers.filter((l) => l.remoteControl).map((l) => l.name);
   const build: BuildJson = {
-    schema: 1,
+    schema: 2,
     compiler: { name: COMPILER_NAME, version: COMPILER_VERSION },
-    profile: profile.name,
-    inputsHash: profile.inputsHash,
+    hat: hat.name,
+    inputsHash: hat.inputsHash,
     inputs: {
       catalog: catalogHash(catalog),
-      layers: profile.layers.map((l) => ({ kind: l.kind, name: l.name, hash: l.hash })),
+      layers: hat.layers.map((l) => ({ kind: l.kind, name: l.name, hash: l.hash })),
       marketplaces: Object.fromEntries(Object.entries(marketplaces).sort(([a], [b]) => a.localeCompare(b))),
     },
     ...(band === undefined ? {} : { effectiveBand: band }),
@@ -157,8 +160,8 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     findings,
   };
   return {
-    profile: profile.name,
-    outDir: profileOutDir,
+    hat: hat.name,
+    outDir: hatOutDir,
     build,
     changes,
     failed: findings.some((f) => f.severity === 'hard'),
@@ -175,9 +178,9 @@ interface HostBuild {
 
 async function buildHost(
   host: HostId,
-  profile: ResolvedProfile,
+  hat: ResolvedHat,
   model: { choice: ModelChoice; pick: ModelChoice; band: ModelBand } | undefined,
-  profileOutDir: string,
+  hatOutDir: string,
   contributors: readonly BuildContributor[],
 ): Promise<HostBuild> {
   const rootDir = HOST_ROOT_DIR[host];
@@ -191,7 +194,7 @@ async function buildHost(
   for (const contributor of contributors) {
     let result: ContributorResult;
     try {
-      result = await contributor.contribute({ host, profile, ...(model === undefined ? {} : { model: model.pick }), profileOutDir, rootDir });
+      result = await contributor.contribute({ host, hat, ...(model === undefined ? {} : { model: model.pick }), hatOutDir, rootDir });
     } catch (error) {
       findings.push({
         severity: 'hard',
@@ -215,25 +218,34 @@ async function buildHost(
     Object.assign(launch.env, result.launch?.env ?? {});
   }
 
-  // Settings: contributors, then layers in wearing order (profile top layer last).
+  // Settings: contributors, then layers in wearing order (the hat last).
   const settingsSources: SettingsSource[] = [
     ...contributed.filter((c) => c.result.settings).map((c) => ({ name: `contributor ${c.name}`, settings: c.result.settings! })),
-    ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, settings: l.settings[host], ...(l.sessionSettings?.[host] === undefined ? {} : { session: l.sessionSettings[host] }) })),
+    ...hat.layers.map((l) => ({
+      name: `${l.kind} ${l.name}`,
+      layer: l.name,
+      settings: l.settings[host],
+      over: new Set([
+        ...hat.layers.filter((other) => other !== l && settles(l, other)).map((other) => `${other.kind} ${other.name}`),
+        ...(l.kind === 'hat' ? contributed.map((c) => `contributor ${c.name}`) : []),
+      ]),
+      ...(l.sessionSettings?.[host] === undefined ? {} : { session: l.sessionSettings[host] }),
+    })),
   ];
-  const merged = mergeSettings(host, settingsSources, { settledBy: `profile ${profile.name}` });
+  const merged = mergeSettings(host, settingsSources);
   findings.push(...merged.findings);
   const settings = merged.settings;
-  if (host === 'codex') findings.push(...dropStranded(profile, settings));
+  if (host === 'codex') findings.push(...dropStranded(hat, settings));
   if (model === undefined) dropPickedDefaults(settings);
-  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band));
-  const prompt = applySystemPrompt(host, profile, settings, settingsSources);
+  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band, sessionPick(hat, host).near));
+  const prompt = applySystemPrompt(host, hat, settings, settingsSources);
   findings.push(...prompt.findings);
   if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });
 
   let permissionSources: unknown;
   if (host === 'claude-code') {
     const perms = concatClaudePermissions([
-      ...profile.layers.map((l) => ({ name: l.name, permissions: l.permissions['claude-code'] })),
+      ...hat.layers.map((l) => ({ name: l.name, permissions: l.permissions['claude-code'] })),
       ...contributed.map((c) => ({ name: `contributor ${c.name}`, permissions: c.result.permissions?.['claude-code'] })),
     ]);
     const existing = (settings.permissions ?? {}) as Record<string, unknown>;
@@ -243,26 +255,26 @@ async function buildHost(
     permissionSources = perms.provenance;
     changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES['claude-code'].settings), content: renderClaudeSettings(settings), mode: 0o600 });
   } else {
-    const rules = concatCodexRules(profile, [
-      ...profile.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, rules: l.permissions.codex })),
+    const rules = concatCodexRules(hat, [
+      ...hat.layers.map((l) => ({ name: `${l.kind} ${l.name}`, layer: l.name, rules: l.permissions.codex })),
       ...contributed.map((c) => ({ name: `contributor ${c.name}`, rules: c.result.permissions?.codex ?? '' })),
     ]);
     permissionSources = rules.provenance;
-    if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text });
-    const session = profile.layers.at(-1)?.codexSessionRules;
+    if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text, mode: 0o600 });
+    const session = hat.layers.at(-1)?.codexSessionRules;
     if (session !== undefined) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.sessionRules), content: session, mode: 0o600 });
-    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings), mode: 0o600 });
+    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(hat, settings), mode: 0o600 });
   }
 
-  const instructions = composeInstructions(profile, host);
+  const instructions = composeInstructions(hat, host);
   if (instructions !== undefined) {
     changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES[host].instructions), content: instructions });
   }
 
-  findings.push(...ruleImportFindings(profile, host));
+  findings.push(...ruleImportFindings(hat, host));
   if (host === 'claude-code') {
-    for (const file of claudeRuleFiles(profile)) changes.push({ type: 'write', ...file });
-  } else findings.push(...codexRuleFindings(profile));
+    for (const file of claudeRuleFiles(hat)) changes.push({ type: 'write', ...file });
+  } else findings.push(...codexRuleFindings(hat));
 
   // Two writers of one path: the later wins, flagged.
   const byPath = new Map<string, FileChange>();
@@ -287,24 +299,25 @@ async function buildHost(
 const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['command', 'url'], model_providers: ['name'], marketplaces: ['source'] };
 
 /**
- * A session can turn off or adjust a hat's MCP server. When the hat later drops the server, only what the
+ * A session can turn off or adjust a layer's MCP server. When the layer later drops the server, only what the
  * session set is left, which Codex can't use. The same goes for the other tables in NEEDED.
  */
-function dropStranded(profile: ResolvedProfile, settings: Record<string, unknown>): Finding[] {
-  const session = profile.layers.at(-1)?.sessionSettings?.codex;
+function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Finding[] {
   const findings: Finding[] = [];
-  for (const [table, needed] of Object.entries(NEEDED)) {
-    const [set, all] = [session?.[table], settings[table]];
-    if (!isObject(set) || !isObject(all)) continue;
-    const kept = { ...all };
-    for (const name of Object.keys(set)) {
-      const entry = kept[name];
-      if (!isObject(entry) || (table === 'model_providers' && name === 'amazon-bedrock') || needed.some((key) => entry[key] !== undefined)) continue;
-      delete kept[name];
-      findings.push({ severity: 'soft', code: 'session-setting-unused', message: `A session changed ${table}.${name}, which no hat brings to Codex any more, so that change is left out.`, host: 'codex', layer: profile.name, path: `${table}.${name}` });
+  for (const layer of hat.layers) {
+    for (const [table, needed] of Object.entries(NEEDED)) {
+      const [set, all] = [layer.sessionSettings?.codex?.[table], settings[table]];
+      if (!isObject(set) || !isObject(all)) continue;
+      const kept = { ...all };
+      for (const name of Object.keys(set)) {
+        const entry = kept[name];
+        if (!isObject(entry) || (table === 'model_providers' && name === 'amazon-bedrock') || needed.some((key) => entry[key] !== undefined)) continue;
+        delete kept[name];
+        findings.push({ severity: 'soft', code: 'session-setting-unused', message: `A session changed ${table}.${name}, which no layer brings to Codex any more, so that change is left out.`, host: 'codex', layer: layer.name, path: `${table}.${name}` });
+      }
+      if (Object.keys(kept).length > 0) settings[table] = kept;
+      else delete settings[table];
     }
-    if (Object.keys(kept).length > 0) settings[table] = kept;
-    else delete settings[table];
   }
   return findings;
 }
@@ -314,7 +327,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => value !==
 /** A contributor's file must sit inside this host's root, with a clean relative POSIX path. */
 function checkChangePath(path: string, rootDir: string): string | undefined {
   if (path.includes('\\')) return `path "${path}" must use "/"`;
-  if (posix.isAbsolute(path)) return `path "${path}" must be relative to the profile folder`;
+  if (posix.isAbsolute(path)) return `path "${path}" must be relative to the hat folder`;
   const normal = posix.normalize(path);
   if (normal !== path || path.split('/').includes('..')) return `path "${path}" must be normalized with no ".."`;
   if (!path.startsWith(`${rootDir}/`)) return `path "${path}" must be inside ${rootDir}/`;

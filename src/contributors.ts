@@ -9,7 +9,7 @@ import type { BuildContributor } from './types.ts';
 const KNOWN: readonly { file: string; exports: readonly string[] }[] = [
   { file: './plugins/index.ts', exports: ['createPluginsContributor', 'pluginsContributor'] },
   { file: './hooks/subagent-guard/index.ts', exports: ['createSubagentGuardContributor', 'subagentGuardContributor'] },
-  // After the guard, so hats' own hooks don't move the guard's place in the hook list, which Codex's trust may be tied to.
+  // After the guard, so layers' own hooks don't move the guard's place in the hook list, which Codex's trust may be tied to.
   { file: './content/index.ts', exports: ['createContentContributor', 'contentContributor'] },
 ];
 

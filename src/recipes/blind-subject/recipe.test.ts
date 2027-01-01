@@ -110,7 +110,7 @@ describe('hats blind --host claude', () => {
       return 0;
     };
 
-    const result = await runBlindSubject({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost });
+    const result = await runBlindSubject({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost });
     expect(result.exitCode).toBe(0);
     expect(result.slot).toBe(1);
     if (!seen) throw new Error('host never started');
@@ -139,7 +139,7 @@ describe('hats blind --host claude', () => {
     const runDir = result.runDir as string;
     expect(await readFile(join(runDir, 'root', 'projects', 'ws', 'session.jsonl'), 'utf8')).toContain('confusing');
     expect(await readFile(join(runDir, 'home', 'notes.txt'), 'utf8')).toBe('subject scratch');
-    expect(JSON.parse(await readFile(join(runDir, 'session.json'), 'utf8')).profile).toBe('code-reviewer');
+    expect(JSON.parse(await readFile(join(runDir, 'session.json'), 'utf8')).hat).toBe('code-reviewer');
     expect((await readdir(join(runDir, 'root'))).includes('.credentials.json')).toBe(false); // login links dropped
     expect(await readFile(join(w.home, '.claude.json'), 'utf8')).toBe(w.realClaudeJson);
     expect(await readFile(join(w.home, '.claude', '.credentials.json'), 'utf8')).toBe('{"real":"token"}');
@@ -156,7 +156,7 @@ describe('hats blind --host claude', () => {
       };
       return 0;
     };
-    const again = await runBlindSubject({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost: spawnAgain });
+    const again = await runBlindSubject({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: spawnAgain });
     expect(again.slot).toBe(1);
     if (!second) throw new Error('host never started');
     expect(second.credentials).toBe('{"seat":"token"}');
@@ -174,7 +174,7 @@ describe('hats blind --host claude', () => {
     let env: Record<string, string> | undefined;
     const result = await runBlindSubject({
       ...options(w),
-      profile: 'code-reviewer',
+      hat: 'code-reviewer',
       host: 'claude-code',
       passEnv: ['ANTHROPIC_API_KEY'],
       spawnHost: async (_c, _a, o) => {
@@ -190,14 +190,14 @@ describe('hats blind --host claude', () => {
 
   it('ignores a need for Remote Control, so a key passed by name still works', async () => {
     const w = await world();
-    const file = join(w.repo, 'profiles', 'code-reviewer', 'profile.json');
+    const file = join(w.repo, 'layers', 'code-reviewer', 'layer.json');
     await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: true }));
     let key: string | undefined;
     const spawnHost: SpawnHost = async (_command, _args, { env }) => {
       key = env.ANTHROPIC_API_KEY;
       return 0;
     };
-    await runBlindSubject(options(w, { profile: 'code-reviewer', host: 'claude-code', passEnv: ['ANTHROPIC_API_KEY'], spawnHost }) as never);
+    await runBlindSubject(options(w, { hat: 'code-reviewer', host: 'claude-code', passEnv: ['ANTHROPIC_API_KEY'], spawnHost }) as never);
     expect(key).toBe('sk-test');
     expect(w.logs.join('\n')).not.toContain('Remote Control');
   });
@@ -207,13 +207,13 @@ describe('hats blind --host claude', () => {
     const seatDir = join(w.blindDir, 'code-reviewer', 'slot-1');
     await mkdir(seatDir, { recursive: true });
     await writeFile(join(seatDir, 'lock'), JSON.stringify({ pid: 2 ** 22 + 17, startedAt: 'long ago' }));
-    const result = await runBlindSubject({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost: async () => 0 });
+    const result = await runBlindSubject({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: async () => 0 });
     expect(result.slot).toBe(1);
   });
 
   it('refuses link-real, which would share the real login', async () => {
     const w = await world();
-    await expect(runBlindSubject({ ...options(w), profile: 'code-reviewer', host: 'claude-code', login: 'link-real', spawnHost: async () => 0 })).rejects.toThrow(/never links your real login/);
+    await expect(runBlindSubject({ ...options(w), hat: 'code-reviewer', host: 'claude-code', login: 'link-real', spawnHost: async () => 0 })).rejects.toThrow(/never links your real login/);
   });
 
   it('trusts the workspace in the fresh root only with --trust-cwd', async () => {
@@ -221,7 +221,7 @@ describe('hats blind --host claude', () => {
     let claudeJson: any;
     await runBlindSubject({
       ...options(w),
-      profile: 'code-reviewer',
+      hat: 'code-reviewer',
       host: 'claude-code',
       trustCwd: true,
       spawnHost: async (_c, _a, { env }) => {
@@ -237,13 +237,13 @@ describe('hats blind --host claude', () => {
 describe('hats blind --host codex', () => {
   it('turns Codex memories off, keeps SQLite state in the fresh root and links nothing', async () => {
     const w = await world();
-    await mkdir(join(w.repo, 'profiles', 'security-reviewer', 'scripts'), { recursive: true });
-    await writeFile(join(w.repo, 'profiles', 'security-reviewer', 'scripts', 's.mjs'), '');
-    await writeFile(join(w.repo, 'profiles', 'security-reviewer', '.mcp.json'), '{"mcpServers":{"m":{"command":"node","args":["${HAT_ROOT}/scripts/s.mjs"]}}}');
+    await mkdir(join(w.repo, 'layers', 'security-reviewer', 'scripts'), { recursive: true });
+    await writeFile(join(w.repo, 'layers', 'security-reviewer', 'scripts', 's.mjs'), '');
+    await writeFile(join(w.repo, 'layers', 'security-reviewer', '.mcp.json'), '{"mcpServers":{"m":{"command":"node","args":["${LAYER_ROOT}/scripts/s.mjs"]}}}');
     let seen: { env: Record<string, string>; config: any; text: string; rootFiles: string[] } | undefined;
     const result = await runBlindSubject({
       ...options(w, { contributors: [createContentContributor()] }),
-      profile: 'security-reviewer',
+      hat: 'security-reviewer',
       host: 'codex',
       trustCwd: true,
       spawnHost: async (_c, _a, { env }) => {
@@ -260,7 +260,7 @@ describe('hats blind --host codex', () => {
     expect(seen.config.memories).toEqual({ generate_memories: false, use_memories: false });
     expect(readTrust(seen.text).get(w.work)).toBe('trusted');
     expect(readTrust(seen.text).has('/x')).toBe(false); // no trust from the real config
-    expect(seen.text).not.toContain(w.out); // a hat's server runs from the seat's copy
+    expect(seen.text).not.toContain(w.out); // a layer's server runs from the seat's copy
     expect(seen.rootFiles.some((f) => seen!.config.mcp_servers.m.args[0] === join(seen!.env.CODEX_HOME as string, f))).toBe(true);
     expect(seen.env.CODEX_SQLITE_HOME).toBeUndefined();
     expect(seen.rootFiles).toContain('AGENTS.md');
@@ -290,7 +290,7 @@ describe('pieces', () => {
 
   it('names a corrupted config file without quoting it', async () => {
     const w = await world();
-    const run = { ...options(w), profile: 'code-reviewer', spawnHost: async () => 0 };
+    const run = { ...options(w), hat: 'code-reviewer', spawnHost: async () => 0 };
     const cases = [
       { host: 'codex' as const, file: join('.codex', 'config.toml'), text: 'token = hunter2\n', says: /config\.toml is not valid TOML$/ },
       { host: 'claude-code' as const, file: join('.claude', 'settings.json'), text: '{"env": hunter2}', says: /settings\.json is not valid JSON$/ },

@@ -1,16 +1,16 @@
 /**
  * Keeps what a session changed in a compiled root: compares the root with what the last build wrote
- * and puts the difference in the profile's own folder, the layer nearest to the session, so the next
- * build has it and no hat or other profile does. README.md here has the table of what lands where.
+ * and puts the difference in the hat's own folder, the layer nearest to the session, so the next
+ * build has it, and of the others only hats built on this one do. README.md here has the table of what lands where.
  *
  * Nothing here asks a question or stops a launch. What can't be kept is named in one line, and an edited
- * file is copied to out/<profile>/replaced/ before a build can overwrite it.
+ * file is copied to out/<hat>/replaced/ before a build can overwrite it.
  */
 import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
-import { HAT_ROOT_REF, segment } from '../content/paths.ts';
+import { LAYER_ROOT_REF, segment } from '../content/paths.ts';
 import { readLayerItems } from '../content/items.ts';
 import { AS_BUILT, type AsBuilt, comparedPaths, comparedText, readAsBuilt } from '../core/as-built.ts';
 import { DEFAULT_CATALOG } from '../core/catalog.ts';
@@ -19,7 +19,7 @@ import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
-import { findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
+import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
 import type { BuildJson, HarnessCatalog, HostId, ModelBand } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
@@ -29,13 +29,13 @@ import { CHANGES_FILE, type ChangeKind, type NewEntry, readChanges, recordChange
 import { applyChange, canApply, diffSettings, isObj, type Obj, type SettingChange, valueAt } from './settings-diff.ts';
 
 export interface KeepOptions {
-  /** The hats repo: changes go to profiles/<profile>/ there. */
+  /** The hats repo: changes go to layers/<hat>/ there. */
   repoDir: string;
-  profile: string;
-  /** out/<profile>/, or an account's. */
-  profileOutDir: string;
+  hat: string;
+  /** out/<hat>/, or an account's. */
+  hatOutDir: string;
   now?: Date;
-  /** For checking that the profile still builds. Default: the built-in one. */
+  /** For checking that the hat still builds. Default: the built-in one. */
   catalog?: HarnessCatalog;
 }
 
@@ -47,9 +47,9 @@ interface FileWrite {
 /** Changes that are kept or not as one: a skill, a subagent, the settings file. */
 interface Group {
   entries: NewEntry[];
-  /** What to write in the profile's folder, by path there; null takes the file out. */
+  /** What to write in the hat's folder, by path there; null takes the file out. */
   writes: Map<string, FileWrite | null>;
-  /** The files of the root this accounts for, relative to out/<profile>/. */
+  /** The files of the root this accounts for, relative to out/<hat>/. */
   covers: string[];
   /** Nothing in the root came from a build, so if it can't be kept it can stay where it is. */
   isNew: boolean;
@@ -61,7 +61,7 @@ interface Group {
 
 interface Ctx {
   out: string;
-  profileDir: string;
+  hatDir: string;
   repoDir: string;
   asBuilt: AsBuilt;
   band: ModelBand | undefined;
@@ -79,27 +79,29 @@ const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
 const errorLine = (error: unknown): string => (error as Error).message.split('\n')[0] ?? '';
 
-/** True when this profile was built by a version that keeps changes, and the build finished. */
-export async function canCompare(profileOutDir: string): Promise<boolean> {
-  return (await readAsBuilt(profileOutDir)) !== undefined;
+/** True when this hat was built by a version that keeps changes, and the build finished. */
+export async function canCompare(hatOutDir: string): Promise<boolean> {
+  return (await readAsBuilt(hatOutDir)) !== undefined;
 }
 
-/** For a caller that holds the profile's lock (core/lock.ts). `lines` are to be shown; `landed` says whether the profile now has something its last compile didn't. Throws only when files can't be read or the comparison can't be saved; then no build should replace the root. */
+/** For a caller that holds the hat's lock (core/lock.ts). `lines` are to be shown; `landed` says whether the hat now has something its last compile didn't. Throws only when files can't be read or the comparison can't be saved; then no build should replace the root. */
 export async function keepChanges(options: KeepOptions): Promise<{ lines: string[]; landed: boolean }> {
-  const out = options.profileOutDir;
+  const out = options.hatOutDir;
   const asBuilt = await readAsBuilt(out);
   const build = await readBuildJson(out).catch(() => undefined);
   if (asBuilt === undefined || build === undefined) return { lines: [], landed: false };
   const { repoDir } = options;
-  const profileDir = join(repoDir, 'profiles', options.profile);
+  // Nothing could be kept there, and saying so would mark the changes as dealt with.
+  await assertIsHat(repoDir, options.hat);
+  const hatDir = join(repoDir, 'layers', options.hat);
   const ctx: Ctx = {
     out,
-    profileDir,
+    hatDir,
     repoDir,
     asBuilt,
     band: build.effectiveBand,
     layers: build.inputs.layers,
-    added: new Set((await readChanges(profileDir)).filter((e) => e.kept && e.action === 'added').map((e) => `${e.kind}:${e.in}`)),
+    added: new Set((await readChanges(hatDir)).filter((e) => e.kept && e.action === 'added').map((e) => `${e.kind}:${e.in}`)),
     seen: new Map(),
   };
 
@@ -117,7 +119,7 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
   const servers = await ownMcpServers(ctx);
   if (groups.length === 0 && servers.entries.length === 0) return { lines: [], landed: false };
 
-  const { kept, refused } = await settle(ctx, groups, { profile: options.profile, catalog: options.catalog ?? DEFAULT_CATALOG });
+  const { kept, refused } = await settle(ctx, groups, { hat: options.hat, catalog: options.catalog ?? DEFAULT_CATALOG });
   const lines: string[] = [];
   const entries: NewEntry[] = [];
   const done: string[] = [];
@@ -141,7 +143,7 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
       entries.push(...group.entries);
       done.push(...group.covers);
     } catch (error) {
-      const reason = `couldn't write to ${profileDir} (${errorLine(error)})`;
+      const reason = `couldn't write to ${hatDir} (${errorLine(error)})`;
       if (!group.isNew) await notKept({ ...group, copyAside: true }, reason);
       else lines.push(`${describe(group.entries)} stays only in this build: ${reason}`);
     }
@@ -153,16 +155,16 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
   if (servers.now) asBuilt.mcpServers = servers.now;
   await atomicWriteFollowingLinks(join(out, AS_BUILT), `${JSON.stringify(asBuilt, null, 2)}\n`);
   if (entries.length > 0) {
-    await ensureIgnored(profileDir)
-      .then(() => recordChanges(profileDir, entries, ctx.layers.filter((l) => l.kind === 'hat').map((l) => l.name), options.now ?? new Date()))
-      .catch((error: unknown) => lines.push(`couldn't record the changes in ${join(profileDir, CHANGES_FILE)} (${errorLine(error)})`));
+    await ensureIgnored(hatDir)
+      .then(() => recordChanges(hatDir, entries, ctx.layers.filter((l) => l.kind === 'layer').map((l) => l.name), options.now ?? new Date()))
+      .catch((error: unknown) => lines.push(`couldn't record the changes in ${join(hatDir, CHANGES_FILE)} (${errorLine(error)})`));
   }
 
   const landed = entries.filter((e) => e.kept && e.in !== 'host');
-  if (landed.length > 0) lines.unshift(`kept in profile "${options.profile}": ${describe(landed)} (in ${profileDir})`);
+  if (landed.length > 0) lines.unshift(`kept in hat "${options.hat}": ${describe(landed)} (in ${hatDir})`);
   for (const reason of new Set(entries.filter((e) => !e.kept).map((e) => e.reason))) {
     const where = copies.get(reason ?? '') ?? [];
-    lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
+    lines.push(`not kept past the next rebuild of "${options.hat}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
   }
   return { lines, landed: landed.length > 0 };
 }
@@ -195,9 +197,9 @@ function isModelPick(host: HostId, path: readonly string[]): boolean {
 }
 const CODEX_PICK = ['model', 'model_reasoning_effort'];
 
-const OUTSIDE_BAND = "the profile's model band doesn't accept it";
+const OUTSIDE_BAND = "the hat's model band doesn't accept it";
 
-/** Whether the profile accepts a model or effort that was picked. True for every other change. */
+/** Whether the hat accepts a model or effort that was picked. True for every other change. */
 function acceptsPick(host: HostId, change: SettingChange, after: Obj, band: ModelBand | undefined): boolean {
   if (band === undefined || !isModelPick(host, change.path) || change.type !== 'set') return true;
   const [top, second] = change.path as [string, string | undefined];
@@ -221,15 +223,15 @@ function pickChanges(host: HostId, changes: readonly SettingChange[], after: Obj
   return [...changes, ...same.map((key): SettingChange => ({ path: [key], type: 'set', value: after[key], had: true })).filter((c) => acceptsPick(host, c, after, band))];
 }
 
-/** Settings that aren't the session's to change: written by the launcher (nothing said), or decided elsewhere in the profile. */
+/** Settings that aren't the session's to change: written by the launcher (nothing said), or decided elsewhere in the hat. */
 function settingOwner(host: HostId, path: readonly string[], before: Obj): { silent: true } | { reason: string } | undefined {
   const [top] = path;
   if (host === 'claude-code') {
     if (top === 'cleanupPeriodDays') return { silent: true };
-    if (top === 'outputStyle' && String(before['outputStyle'] ?? '').startsWith('agent-hats-')) return { reason: "the profile's system prompt uses this setting" };
+    if (top === 'outputStyle' && String(before['outputStyle'] ?? '').startsWith('agent-hats-')) return { reason: "the hat's system prompt uses this setting" };
   } else {
     if (top === 'projects') return { silent: true }; // Folder trust, which the launcher syncs.
-    if (top === 'developer_instructions' && before['developer_instructions'] !== undefined) return { reason: "the profile's system prompt uses this setting" };
+    if (top === 'developer_instructions' && before['developer_instructions'] !== undefined) return { reason: "the hat's system prompt uses this setting" };
   }
   return undefined;
 }
@@ -262,11 +264,11 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
     return undefined; // Broken, maybe half written. The launcher says so, and a build copies it aside first.
   }
   const local = LOCAL_FILES[host].settings;
-  const own = (await readTextIfExists(join(ctx.profileDir, local))) ?? '';
+  const own = (await readTextIfExists(join(ctx.hatDir, local))) ?? '';
   try {
     parseSettings(host, own);
   } catch {
-    return refusal(host, 'setting', path, [path], `${join(ctx.profileDir, local)} can't be read`);
+    return refusal(host, 'setting', path, [path], `${join(ctx.hatDir, local)} can't be read`);
   }
 
   const items = new Map<string, { entry: NewEntry; changes: SettingChange[] }>();
@@ -296,8 +298,8 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
       else if (!changes.every((change) => canApply(target, change))) {
         // All of a server or none of it: half of one can keep the host from starting.
         if (gone || named.action === 'removed') refuse({ ...named, action: 'removed' }, REMOVED_INHERITED);
-        else refuse(named, "part of it comes from one of the hats, and a session can't take that away", true);
-      } else if (changes.some((change) => editsTheirs(change, items, target))) refuse(named, 'it edits an entry one of the hats brings, and a profile can only add to those', true);
+        else refuse(named, "part of it comes from one of the layers, and a session can't take that away", true);
+      } else if (changes.some((change) => editsTheirs(change, items, target))) refuse(named, 'it edits an entry one of the layers brings, and a hat can only add to those', true);
       else {
         for (const change of changes) applyChange(target, change);
         wrote = true;
@@ -325,8 +327,8 @@ function editsTheirs(change: SettingChange, items: ReadonlyMap<string, { changes
   return [...items.values()].some((item) => item.changes.some((c) => c.type === 'drop' && c.path.join('\0') === change.path.join('\0') && !canApply(own, c)));
 }
 
-const LOCAL_TOML_HEADER = '# Settings Codex sessions on this profile changed. agent-hats rewrites this file.\n';
-const REMOVED_INHERITED = 'it comes from one of the hats or from the profile as written, and a session can add to those but not take away';
+const LOCAL_TOML_HEADER = '# Settings Codex sessions on this hat changed. agent-hats rewrites this file.\n';
+const REMOVED_INHERITED = 'it comes from one of the layers or from the hat as written, and a session can add to those but not take away';
 
 // ---------------------------------------------------------------------------
 // Instructions
@@ -346,16 +348,16 @@ async function changedInstructions(ctx: Ctx, host: HostId): Promise<Group | unde
     Object.assign(entry, { action: 'removed', kept: false, reason: REMOVED_INHERITED });
     return group;
   }
-  const own = ((await readTextIfExists(join(ctx.profileDir, file))) ?? '').trim();
+  const own = ((await readTextIfExists(join(ctx.hatDir, file))) ?? '').trim();
   const next = ownInstructions(was, is, own);
-  if (next === undefined) Object.assign(entry, { kept: false, reason: "it edits text from the hats or the profile as written; only added text and edits to the profile's own last part are kept" });
+  if (next === undefined) Object.assign(entry, { kept: false, reason: "it edits text from the layers or the hat as written; only added text and edits to the hat's own last part are kept" });
   else if (next !== own) group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
   return group;
 }
 
 /**
- * The profile's own text after an edit to the composed file, or undefined when other layers' text was
- * edited. The profile's host-specific text is the end of the file, so what follows the rest is its own.
+ * The hat's own text after an edit to the composed file, or undefined when other layers' text was
+ * edited. The hat's host-specific text is the end of the file, so what follows the rest is its own.
  */
 export function ownInstructions(was: string, is: string, own: string): string | undefined {
   const built = was.trimEnd();
@@ -379,7 +381,7 @@ export function ownInstructions(was: string, is: string, own: string): string | 
 // ---------------------------------------------------------------------------
 
 interface RootFile {
-  /** Relative to out/<profile>/. */
+  /** Relative to out/<hat>/. */
   path: string;
   content: Uint8Array;
   mode?: number;
@@ -467,12 +469,12 @@ async function changedFiles(ctx: Ctx, host: HostId): Promise<Group[]> {
     if (approvals) groups.push(approvals);
   }
 
-  // Anything else a build wrote has no place of its own in a profile's folder.
+  // Anything else a build wrote has no place of its own in a hat's folder.
   for (const path of known) {
     if (handled.has(path)) continue;
     const now = await rootBytes(ctx, path);
     if (now === undefined || sha256(now) === ctx.asBuilt.files[path]) continue;
-    groups.push(refusal(host, 'other', path.slice(root.length + 1), [path], 'it is generated from the hats, so edit it there'));
+    groups.push(refusal(host, 'other', path.slice(root.length + 1), [path], 'it is generated from the layers, so edit it there'));
   }
   return groups;
 }
@@ -486,10 +488,10 @@ async function changedApprovals(ctx: Ctx): Promise<Group | undefined> {
   const now = bytesNow === undefined ? undefined : text(bytesNow);
   if (now === was) return undefined;
   const file = LOCAL_FILES.codex.rules;
-  const own = await readTextIfExists(join(ctx.profileDir, file));
+  const own = await readTextIfExists(join(ctx.hatDir, file));
   let next = now ?? '';
   if (own !== was) {
-    // Another output folder of this profile, or a person, changed it since: take over only what changed here.
+    // Another output folder of this hat, or a person, changed it since: take over only what changed here.
     const lines = (value: string): string[] => value.split('\n').filter((line) => line.trim() !== '');
     const [before, after, theirs] = [lines(was ?? ''), lines(now ?? ''), lines(own ?? '')];
     const merged = [...theirs.filter((line) => after.includes(line) || !before.includes(line)), ...after.filter((line) => !before.includes(line) && !theirs.includes(line))];
@@ -519,8 +521,8 @@ function refusal(host: HostId, kind: ChangeKind, name: string, covers: string[],
 const CONVERTED = "the file it was made from has another form, or changed since the build, so the edit can't be carried over";
 
 /** A layer's folder, the nearest to the session first. */
-function layerDirs(ctx: Ctx): { dir: string; hat?: string }[] {
-  return [...ctx.layers].reverse().map((l) => (l.kind === 'profile' ? { dir: ctx.profileDir } : { dir: join(ctx.repoDir, 'hats', l.name), hat: l.name }));
+function layerDirs(ctx: Ctx): { dir: string; from?: string }[] {
+  return [...ctx.layers].reverse().map((l) => (l.kind === 'hat' ? { dir: ctx.hatDir } : { dir: join(ctx.repoDir, 'layers', l.name), from: l.name }));
 }
 
 async function frontmatterName(file: string): Promise<string | undefined> {
@@ -542,13 +544,13 @@ function frontmatterText(content: string, field: string): string | undefined {
 const isSubagent = (content: Uint8Array): boolean => ['name', 'description'].every((field) => frontmatterText(text(content), field) !== undefined);
 
 /** The layer folder a compiled skill was made from. */
-async function findSkill(ctx: Ctx, host: HostId, name: string): Promise<{ folder: string; rel: string; hat?: string } | undefined> {
-  for (const { dir, hat } of layerDirs(ctx)) {
+async function findSkill(ctx: Ctx, host: HostId, name: string): Promise<{ folder: string; rel: string; from?: string } | undefined> {
+  for (const { dir, from } of layerDirs(ctx)) {
     for (const entry of await readdir(join(dir, 'skills'), { withFileTypes: true }).catch(() => [])) {
       if (!entry.isDirectory()) continue;
       const folder = join(dir, 'skills', entry.name);
       const called = host === 'claude-code' ? entry.name : segment((await frontmatterName(join(folder, 'SKILL.md'))) ?? entry.name);
-      if (called.toLowerCase() === name.toLowerCase()) return { folder, rel: `skills/${entry.name}`, ...(hat === undefined ? {} : { hat }) };
+      if (called.toLowerCase() === name.toLowerCase()) return { folder, rel: `skills/${entry.name}`, ...(from === undefined ? {} : { from }) };
     }
   }
   return undefined;
@@ -583,19 +585,19 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
   const source = await findSkill(ctx, host, name);
   const removed = gone.includes(`${base}SKILL.md`);
   if (removed) {
-    if (source === undefined || source.hat !== undefined || !ctx.added.has(`skill:${source.rel}`)) return refusal(host, 'skill', name, covers, REMOVED_INHERITED, 'removed');
+    if (source === undefined || source.from !== undefined || !ctx.added.has(`skill:${source.rel}`)) return refusal(host, 'skill', name, covers, REMOVED_INHERITED, 'removed');
     const writes = new Map<string, null>([...(await sourceFiles(source.folder)).keys()].map((p) => [`${source.rel}/${p}`, null]));
     return { entries: [{ host, kind: 'skill', name, action: 'removed', kept: true, in: source.rel }], writes, covers, isNew: false };
   }
   if (source === undefined) return refusal(host, 'skill', name, covers, CONVERTED);
-  // Files a hat's skill writes in its own folder aren't an edit of it. They stay in the root.
-  if (source.hat !== undefined && gone.length === 0 && changed.every((f) => ctx.asBuilt.files[f.path] === undefined)) return undefined;
+  // Files a layer's skill writes in its own folder aren't an edit of it. They stay in the root.
+  if (source.from !== undefined && gone.length === 0 && changed.every((f) => ctx.asBuilt.files[f.path] === undefined)) return undefined;
   const theirs = await sourceFiles(source.folder);
   const writes = new Map<string, FileWrite | null>();
-  const to = source.hat === undefined ? source.rel : `skills/${basename(source.folder)}`;
-  if (source.hat !== undefined) {
-    // The profile's version replaces the hat's as a whole, so it starts as a copy of it. HAT_ROOT would mean another folder there.
-    if ([...theirs.values()].some((f) => usesHatRoot(f.content))) return refusal(host, 'skill', name, covers, CONVERTED);
+  const to = source.from === undefined ? source.rel : `skills/${basename(source.folder)}`;
+  if (source.from !== undefined) {
+    // The hat's version replaces the layer's as a whole, so it starts as a copy of it. LAYER_ROOT would mean another folder there.
+    if ([...theirs.values()].some((f) => usesLayerRoot(f.content))) return refusal(host, 'skill', name, covers, CONVERTED);
     for (const [path, file] of theirs) writes.set(`${to}/${path}`, file);
   }
   for (const path of covers) {
@@ -607,13 +609,13 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
       return refusal(host, 'skill', name, covers, CONVERTED);
     }
     const file = now.get(path);
-    if (file === undefined && source.hat !== undefined) writes.delete(`${to}/${rel}`);
+    if (file === undefined && source.from !== undefined) writes.delete(`${to}/${rel}`);
     else writes.set(`${to}/${rel}`, file === undefined ? null : { content: file.content, ...(file.mode === undefined ? {} : { mode: file.mode }) });
   }
-  return { entries: [{ host, kind: 'skill', name, action: 'changed', kept: true, in: to, ...(source.hat === undefined ? {} : { replaces: source.hat }) }], writes, covers, isNew: false };
+  return { entries: [{ host, kind: 'skill', name, action: 'changed', kept: true, in: to, ...(source.from === undefined ? {} : { replaces: source.from }) }], writes, covers, isNew: false };
 }
 
-const usesHatRoot = (content: Uint8Array): boolean => text(content).search(HAT_ROOT_REF) >= 0;
+const usesLayerRoot = (content: Uint8Array): boolean => text(content).search(LAYER_ROOT_REF) >= 0;
 
 /** A subagent, command or rules file. */
 async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: string, file: RootFile | undefined): Promise<Group | undefined> {
@@ -634,21 +636,21 @@ async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: strin
     return { entries: [{ host, kind, name, action: 'added', kept: true, in: rel }], writes: new Map([[rel, write]]), covers: [path], isNew: true };
   }
 
-  let source: { file: string; rel: string; hat?: string } | undefined;
-  for (const { dir, hat } of layerDirs(ctx)) {
-    if (layer && (layer.kind === 'profile' ? hat !== undefined : hat !== layer.name)) continue;
+  let source: { file: string; rel: string; from?: string } | undefined;
+  for (const { dir, from } of layerDirs(ctx)) {
+    if (layer && (layer.kind === 'hat' ? from !== undefined : from !== layer.name)) continue;
     const at = kind === 'subagent' ? await findAgent(dir, basename(path, '.md')) : (await stat(join(dir, rel)).catch(() => undefined))?.isFile() ? rel : undefined;
     if (at === undefined) continue;
-    source = { file: join(dir, at), rel: at, ...(hat === undefined ? {} : { hat }) };
+    source = { file: join(dir, at), rel: at, ...(from === undefined ? {} : { from }) };
     break;
   }
   if (file === undefined) {
-    if (!source || source.hat !== undefined || !ctx.added.has(`${kind}:${source.rel}`)) return refusal(host, kind, name, [path], REMOVED_INHERITED, 'removed');
+    if (!source || source.from !== undefined || !ctx.added.has(`${kind}:${source.rel}`)) return refusal(host, kind, name, [path], REMOVED_INHERITED, 'removed');
     return { entries: [{ host, kind, name, action: 'removed', kept: true, in: source.rel }], writes: new Map([[source.rel, null]]), covers: [path], isNew: false };
   }
-  if (kind === 'rule' && source?.hat !== undefined) return refusal(host, kind, name, [path], "a hat's rules load beside the profile's, so the profile can't replace one; edit it in the hat");
+  if (kind === 'rule' && source?.from !== undefined) return refusal(host, kind, name, [path], "a layer's rules load beside the hat's, so the hat can't replace one; edit it in the layer");
   if (source === undefined || sha256(await readFile(source.file)) !== was) return refusal(host, kind, name, [path], CONVERTED);
-  const entry: NewEntry = { host, kind, name, action: 'changed', kept: true, in: source.rel, ...(source.hat === undefined ? {} : { replaces: source.hat }) };
+  const entry: NewEntry = { host, kind, name, action: 'changed', kept: true, in: source.rel, ...(source.from === undefined ? {} : { replaces: source.from }) };
   return { entries: [entry], writes: new Map([[source.rel, { content: file.content }]]), covers: [path], isNew: false };
 }
 
@@ -669,7 +671,7 @@ async function findAgent(dir: string, name: string, rel = 'agents'): Promise<str
 
 /**
  * `claude mcp add --scope user` writes to .claude.json, which no build touches and which is this
- * profile's own. So a server is already kept, and it can hold a secret: it is recorded, not copied.
+ * hat's own. So a server is already kept, and it can hold a secret: it is recorded, not copied.
  */
 async function ownMcpServers(ctx: Ctx): Promise<{ entries: NewEntry[]; now?: Record<string, string> }> {
   const root = join(ctx.out, HOST_ROOT_DIR['claude-code']);
@@ -683,8 +685,8 @@ async function ownMcpServers(ctx: Ctx): Promise<{ entries: NewEntry[]; now?: Rec
     const now: Record<string, string> = {};
     for (const [name, server] of Object.entries(servers)) {
       const hash = sha256(canonicalJson(server));
-      const fromHat = isObj(record) && Object.hasOwn(record, name) ? record[name] : undefined;
-      if (isObj(fromHat) && Array.isArray(fromHat['hashes']) && fromHat['hashes'].includes(hash)) continue;
+      const fromLayer = isObj(record) && Object.hasOwn(record, name) ? record[name] : undefined;
+      if (isObj(fromLayer) && Array.isArray(fromLayer['hashes']) && fromLayer['hashes'].includes(hash)) continue;
       now[name] = hash;
     }
     const was = ctx.asBuilt.mcpServers ?? {};
@@ -704,10 +706,10 @@ async function ownMcpServers(ctx: Ctx): Promise<{ entries: NewEntry[]; now?: Rec
 // ---------------------------------------------------------------------------
 
 /**
- * Decides which groups the profile can take. Each is tried on a copy of its folder, because a file the
+ * Decides which groups the hat can take. Each is tried on a copy of its folder, because a file the
  * host merely ignores, such as a subagent without a description, can stop a whole build here.
  */
-async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: string; catalog: HarnessCatalog }): Promise<{ kept: Group[]; refused: { group: Group; reason: string }[] }> {
+async function settle(ctx: Ctx, groups: readonly Group[], options: { hat: string; catalog: HarnessCatalog }): Promise<{ kept: Group[]; refused: { group: Group; reason: string }[] }> {
   const kept: Group[] = [];
   const refused: { group: Group; reason: string }[] = [];
   const wanted: Group[] = [];
@@ -719,33 +721,33 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
 
   const scratch = await mkdtemp(join(tmpdir(), 'agent-hats-keep-'));
   try {
-    const copy = join(scratch, basename(ctx.profileDir));
-    const from = await realpath(ctx.profileDir);
+    const copy = join(scratch, basename(ctx.hatDir));
+    const from = await realpath(ctx.hatDir);
     await cp(from, copy, { recursive: true, verbatimSymlinks: true, filter: (path) => path === from || !isIgnored(basename(path)) });
     await makeWritable(copy);
-    await relink(from, ctx.profileDir, copy);
-    const definition = await findDefinitionFile(ctx.profileDir, 'profile');
+    await relink(from, ctx.hatDir, copy);
+    const definition = await findDefinitionFile(ctx.hatDir, 'layer');
     const value = definition === undefined ? undefined : await loadDefinitionModule(definition);
-    // The hats and contributors count too: a setting can be fine by itself and not with what a hat brings.
+    // The layers and contributors count too: a setting can be fine by itself and not with what a layer brings.
     const contributors = await (await import('../contributors.ts')).defaultContributors({ offline: true });
     const problemsIn = async (dir: string): Promise<Set<string>> => {
-      const result = await compile({ repoDir: ctx.repoDir, profile: options.profile, outDir: dirname(ctx.out), catalog: options.catalog, contributors, profileFrom: dir });
+      const result = await compile({ repoDir: ctx.repoDir, hat: options.hat, outDir: dirname(ctx.out), catalog: options.catalog, contributors, hatFrom: dir });
       const whole = [
         ...result.build.findings.filter((f) => f.severity === 'hard').map((f) => f.message),
-        ...HOST_IDS.flatMap((host) => (result.build.hosts[host].status === 'built' ? [] : [`the profile would no longer build for ${host}`])),
+        ...HOST_IDS.flatMap((host) => (result.build.hosts[host].status === 'built' ? [] : [`the hat would no longer build for ${host}`])),
       ];
-      const items = await readLayerItems(await loadLayer('profile', dir, value));
+      const items = await readLayerItems(await loadLayer('hat', dir, value));
       const long = HOST_IDS.flatMap((host) => [...(items?.hosts[host]?.skills ?? []), ...(items?.hosts[host]?.agents ?? [])]).filter((item) => segment(item.name).length > 200);
       return new Set([...whole, ...(items?.findings ?? []).filter((f) => f.severity === 'hard').map((f) => f.message), ...long.map((item) => `name too long: ${item.name.slice(0, 40)}`)]);
     };
-    // Throws when the profile itself is broken: one error can hide another, so nothing can be tried. The
+    // Throws when the hat itself is broken: one error can hide another, so nothing can be tried. The
     // next comparison finds the same changes again, and a build of it fails before it writes anything.
     const before = await problemsIn(copy);
     if (before.size > 0) {
-      const real = new Set([...(await problemsIn(ctx.profileDir))].map((p) => p.replaceAll(ctx.profileDir, copy)));
+      const real = new Set([...(await problemsIn(ctx.hatDir))].map((p) => p.replaceAll(ctx.hatDir, copy)));
       const odd = [...before].find((p) => !real.has(p));
       if (odd !== undefined) {
-        const reason = `the profile's folder couldn't be copied to try it out (${odd.replaceAll(copy, ctx.profileDir)})`;
+        const reason = `the hat's folder couldn't be copied to try it out (${odd.replaceAll(copy, ctx.hatDir)})`;
         return { kept, refused: [...refused, ...wanted.map((group) => ({ group: { ...group, copyAside: true }, reason }))] };
       }
     }
@@ -753,16 +755,16 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
     const taken = new Set<string>();
     const possible: Group[] = [];
     for (const group of wanted) {
-      const clash = group.isNew ? await firstClash(ctx.profileDir, group) : undefined;
+      const clash = group.isNew ? await firstClash(ctx.hatDir, group) : undefined;
       const repeat = [...group.writes.keys()].find((path) => taken.has(path));
       if (clash !== undefined || repeat !== undefined) {
-        refused.push({ group, reason: `the profile already has another ${clash ?? repeat}` });
+        refused.push({ group, reason: `the hat already has another ${clash ?? repeat}` });
         continue;
       }
       possible.push(group);
       for (const path of group.writes.keys()) taken.add(path);
     }
-    /** Puts a group on the copy, and takes it off again unless the profile builds with it. */
+    /** Puts a group on the copy, and takes it off again unless the hat builds with it. */
     const tryOut = async (groupsToTry: readonly Group[]): Promise<string | undefined> => {
       const undos: (() => Promise<void>)[] = [];
       let problem: string | undefined;
@@ -773,7 +775,7 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
         problem = errorLine(error);
       }
       if (problem !== undefined) for (const undo of undos) await undo();
-      return problem?.replaceAll(copy, ctx.profileDir);
+      return problem?.replaceAll(copy, ctx.hatDir);
     };
     if ((await tryOut(possible)) === undefined) kept.push(...possible);
     else {
@@ -782,7 +784,7 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
         if (problem === undefined) kept.push(group);
         else if (group.parts === undefined) refused.push({ group: { ...group, copyAside: true }, reason: problem });
         else {
-          // One at a time: each setting stays out unless the profile builds with it and the ones before.
+          // One at a time: each setting stays out unless the hat builds with it and the ones before.
           const out = new Map(group.parts.keys.map((key) => [key, problem]));
           let best = group.parts.without(out);
           for (const key of group.parts.keys) {
@@ -832,11 +834,11 @@ async function relink(from: string, named: string, copy: string, rel = ''): Prom
   }
 }
 
-/** A file the profile has under the same path with other content. */
-async function firstClash(profileDir: string, group: Group): Promise<string | undefined> {
+/** A file the hat has under the same path with other content. */
+async function firstClash(hatDir: string, group: Group): Promise<string | undefined> {
   for (const [path, write] of group.writes) {
     if (write === null || path === LOCAL_FILES.codex.rules || path.startsWith('instructions.')) continue;
-    const there = await readFile(join(profileDir, path)).catch(() => undefined);
+    const there = await readFile(join(hatDir, path)).catch(() => undefined);
     if (there !== undefined && sha256(there) !== sha256(write.content)) return path;
   }
   return undefined;
@@ -875,18 +877,18 @@ async function removeEmpty(dir: string, rel: string): Promise<void> {
 }
 
 async function land(ctx: Ctx, group: Group): Promise<void> {
-  if (Object.values(LOCAL_FILES).some((files) => Object.values(files).some((file) => group.writes.has(file)))) await ensureIgnored(ctx.profileDir);
-  // What a session takes out of the profile's folder is moved, not deleted.
+  if (Object.values(LOCAL_FILES).some((files) => Object.values(files).some((file) => group.writes.has(file)))) await ensureIgnored(ctx.hatDir);
+  // What a session takes out of the hat's folder is moved, not deleted.
   for (const [path, write] of group.writes) {
     if (write !== null || path.includes('.local.')) continue;
-    const to = await freePath(ctx.out, join(REPLACED_DIR, 'profile', path));
+    const to = await freePath(ctx.out, join(REPLACED_DIR, 'hat', path));
     await mkdir(dirname(join(ctx.out, to)), { recursive: true });
-    await copyFile(join(ctx.profileDir, path), join(ctx.out, to));
+    await copyFile(join(ctx.hatDir, path), join(ctx.out, to));
   }
-  await applyWrites(ctx.profileDir, group.writes);
+  await applyWrites(ctx.hatDir, group.writes);
 }
 
-/** Copies the root's present files to out/<profile>/replaced/. Returns where, relative to out/<profile>/. */
+/** Copies the root's present files to out/<hat>/replaced/. Returns where, relative to out/<hat>/. */
 async function copyAside(ctx: Ctx, paths: readonly string[]): Promise<string[]> {
   const copies: string[] = [];
   for (const path of paths) {
@@ -912,8 +914,8 @@ function remember(ctx: Ctx, path: string, content: Uint8Array | undefined): void
 const IGNORE_LINES = ['/*.local.json', '/*.local.toml', '/*.local.rules', '.env', '.env.*'];
 
 /** Approvals and server settings can hold secrets, so the files they land in stay out of git. */
-async function ensureIgnored(profileDir: string): Promise<void> {
-  const file = join(profileDir, '.gitignore');
+async function ensureIgnored(hatDir: string): Promise<void> {
+  const file = join(hatDir, '.gitignore');
   const now = (await readTextIfExists(file)) ?? '';
   const missing = IGNORE_LINES.filter((line) => !now.split(/\r?\n/).includes(line));
   if (missing.length === 0) return;

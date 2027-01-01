@@ -1,8 +1,8 @@
 /**
  * The blind-subject launch recipe ("an empty home plus memory off").
  *
- * A blind subject is a profile session that must not see anything a previous session, another
- * profile, or the person's own setup left behind. So each launch gets:
+ * A blind subject is a hat session that must not see anything a previous session, another
+ * hat, or the person's own setup left behind, other than what was kept in the hat or in a hat it builds on. So each launch gets:
  * - a fresh config root: the compiled files from build.json copied into a seat ("slot") folder
  *   that is emptied first, so transcripts, auto memory and caches of the last subject are gone;
  * - an empty HOME (and XDG folders and TMPDIR inside it), so the host and the subject's shell find
@@ -34,7 +34,7 @@ import { HOST_ROOT_DIR } from '../../types.ts';
 import { parseClaudeJson } from '../../sync/claude-json.ts';
 import { parseCodexConfig, setTrustInText } from '../../sync/codex-trust.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../../sync/fsutil.ts';
-import { freshBuild, type RunOptions, runProfile } from '../../launcher/run.ts';
+import { freshBuild, type RunOptions, runHat } from '../../launcher/run.ts';
 import { loginStateDir, resolveOutDir, stateDir as defaultStateDir, type Env } from '../../launcher/paths.ts';
 import { listSessions } from '../../launcher/state.ts';
 import { acquireSlot, type SlotLock } from './slots.ts';
@@ -94,7 +94,7 @@ export const BLIND_CLAUDE_KEEP: readonly string[] = [
 ];
 
 export interface BlindOptions {
-  profile: string;
+  hat: string;
   host: HostId;
   repoDir: string;
   /** The person's build output (where `hats build` writes); see resolveOutDir. */
@@ -104,7 +104,7 @@ export interface BlindOptions {
   cwd: string;
   /** Pin a seat number (1-based); default: the first free seat. */
   slot?: number;
-  /** Most seats per profile when picking one (default 16). */
+  /** Most seats per hat when picking one (default 16). */
   maxSlots?: number;
   /** Env var names to pass through as they are, e.g. ANTHROPIC_API_KEY. */
   passEnv?: readonly string[];
@@ -120,7 +120,7 @@ export interface BlindOptions {
   blindDir?: string;
   /** The launching shell's env (default process.env). */
   env?: Env;
-  /** Test seams, passed to runProfile. */
+  /** Test seams, passed to runHat. */
   spawnHost?: RunOptions['spawnHost'];
   contributors?: RunOptions['contributors'];
   log?: (line: string) => void;
@@ -129,9 +129,9 @@ export interface BlindOptions {
 
 export interface BlindSeat {
   slot: number;
-  /** blind/<profile>/slot-<n>/ */
+  /** blind/<hat>/slot-<n>/ */
   dir: string;
-  /** Stands in for the build output: <dir>/out, holding <profile>/build.json and the root. */
+  /** Stands in for the build output: <dir>/out, holding <hat>/build.json and the root. */
   out: string;
   /** The fresh config root. */
   root: string;
@@ -209,17 +209,17 @@ export function codexConfigMemoryOff(text: string, file?: string): { text: strin
   return { text: `${stringifyToml(config)}\n`, overrode };
 }
 
-export function seatPaths(blindDir: string, profile: string, host: HostId, slot: number): BlindSeat {
-  const dir = join(blindDir, profile, `slot-${slot}`);
+export function seatPaths(blindDir: string, hat: string, host: HostId, slot: number): BlindSeat {
+  const dir = join(blindDir, hat, `slot-${slot}`);
   const out = join(dir, 'out');
-  return { slot, dir, out, root: join(out, profile, HOST_ROOT_DIR[host]), home: join(dir, 'home'), state: join(dir, 'state') };
+  return { slot, dir, out, root: join(out, hat, HOST_ROOT_DIR[host]), home: join(dir, 'home'), state: join(dir, 'state') };
 }
 
 /**
  * Empties the seat and fills it from the person's build: build.json and the compiled files for
  * this host only, then the memory switches. Returns lines for the person.
  */
-export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; buildOut: string; profile: string; host: HostId; cwd: string; trustCwd: boolean; blindDir: string }): Promise<string[]> {
+export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; buildOut: string; hat: string; host: HostId; cwd: string; trustCwd: boolean; blindDir: string }): Promise<string[]> {
   const { seat, build, host } = options;
   const notes: string[] = [];
   for (const path of [seat.out, seat.home]) {
@@ -228,22 +228,22 @@ export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; bui
   }
   await mkdir(join(seat.home, 'tmp'), { recursive: true });
   for (const sub of ['.config', '.cache', join('.local', 'share'), join('.local', 'state')]) await mkdir(join(seat.home, sub), { recursive: true });
-  const profileOut = join(seat.out, options.profile);
-  await mkdir(profileOut, { recursive: true });
+  const hatOut = join(seat.out, options.hat);
+  await mkdir(hatOut, { recursive: true });
   // A blind subject isn't steered from elsewhere, and may run on a key you passed by name.
   const { remoteControl: _, ...seatBuild } = build;
-  await writeFile(join(profileOut, 'build.json'), `${JSON.stringify(seatBuild, null, 2)}\n`, { mode: 0o600 });
+  await writeFile(join(hatOut, 'build.json'), `${JSON.stringify(seatBuild, null, 2)}\n`, { mode: 0o600 });
 
   const status = build.hosts[host];
-  if (!status || status.status !== 'built') return notes; // runProfile explains the missing build
-  const from = join(options.buildOut, options.profile);
+  if (!status || status.status !== 'built') return notes; // runHat explains the missing build
+  const from = join(options.buildOut, options.hat);
   const rootDir = HOST_ROOT_DIR[host];
   for (const rel of status.files) {
     if (rel !== rootDir && !rel.startsWith(`${rootDir}/`)) continue;
     const src = join(from, rel);
     const info = await lstat(src).catch(() => undefined);
     if (!info?.isFile()) continue;
-    const dest = join(profileOut, rel);
+    const dest = join(hatOut, rel);
     assertInside(seat.out, dest);
     await mkdir(dirname(dest), { recursive: true });
     await copyFile(src, dest);
@@ -256,33 +256,33 @@ export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; bui
     const text = await readTextIfExists(file);
     const { settings, overrode } = claudeSettingsMemoryOff(parseClaudeJson(text, file) ?? {});
     await writeFile(file, `${JSON.stringify(settings, null, 2)}\n`);
-    if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the profile turned on.`);
+    if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the hat turned on.`);
 
     // The seat's login copy of .claude.json, which per-root login links into the root.
-    const seatClaudeJson = join(loginStateDir(seat.state, options.profile, host), '.claude.json');
+    const seatClaudeJson = join(loginStateDir(seat.state, options.hat, host), '.claude.json');
     const existing = await readTextIfExists(seatClaudeJson);
     const kept = sanitizeSeatClaudeJson(parseClaudeJson(existing, seatClaudeJson) ?? {});
     if (options.trustCwd) kept.projects = { [cwd]: { hasTrustDialogAccepted: true } };
     await atomicWriteFollowingLinks(seatClaudeJson, `${JSON.stringify(kept, null, 2)}\n`);
   } else {
     const file = join(seat.root, 'config.toml');
-    // A hat's MCP servers name their files in the build by full path; the seat has its own copy.
+    // A layer's MCP servers name their files in the build by full path; the seat has its own copy.
     const compiled = (await readTextIfExists(file)) ?? '';
-    const { text, overrode } = codexConfigMemoryOff(compiled.replaceAll(join(from, rootDir), join(profileOut, rootDir)), file);
+    const { text, overrode } = codexConfigMemoryOff(compiled.replaceAll(join(from, rootDir), join(hatOut, rootDir)), file);
     await writeFile(file, options.trustCwd ? setTrustInText(text, cwd, 'trusted') : text);
-    if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the profile turned on.`);
+    if (overrode.length) notes.push(`the blind-subject recipe turned off ${overrode.join(', ')} that the hat turned on.`);
   }
   return notes;
 }
 
 /** Moves the run's root and HOME to runs/<session>/ and drops the login links from the copy. */
-async function archiveRun(seat: BlindSeat, blindDir: string, profile: string, name: string): Promise<string | undefined> {
+async function archiveRun(seat: BlindSeat, blindDir: string, hat: string, name: string): Promise<string | undefined> {
   const info = await lstat(seat.root).catch(() => undefined);
   if (!info?.isDirectory()) return undefined;
   for (const entry of await readdir(seat.root, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) await unlink(join(seat.root, entry.name)); // login links into the seat's state
   }
-  const runDir = join(blindDir, profile, 'runs', name);
+  const runDir = join(blindDir, hat, 'runs', name);
   assertInside(blindDir, runDir);
   await mkdir(runDir, { recursive: true });
   await rename(seat.root, join(runDir, 'root'));
@@ -302,26 +302,26 @@ export async function runBlindSubject(options: BlindOptions): Promise<BlindResul
   const repoDir = resolve(options.repoDir);
   const buildOut = resolveOutDir({ out: options.out, repoDir, env });
   const build = await freshBuild(
-    { profile: options.profile, host: options.host, repoDir, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors },
+    { hat: options.hat, host: options.host, repoDir, catalog: options.catalog, rebuild: options.rebuild, offline: options.offline, contributors: options.contributors },
     buildOut,
     log,
   );
-  if (!build) throw new Error(`Profile "${options.profile}" has no build in ${buildOut}. Run \`hats build ${options.profile}\` and check its findings.`);
+  if (!build) throw new Error(`Hat "${options.hat}" has no build in ${buildOut}. Run \`hats build ${options.hat}\` and check its findings.`);
 
   const blindDir = resolve(options.blindDir ?? blindBaseDir(env));
   let lock: SlotLock | undefined;
   try {
-    lock = await acquireSlot({ dir: join(blindDir, options.profile), slot: options.slot, max: options.maxSlots ?? 16 });
-    const seat = seatPaths(blindDir, options.profile, options.host, lock.slot);
-    const notes = await fillSeat({ seat, build, buildOut, profile: options.profile, host: options.host, cwd: options.cwd, trustCwd: !!options.trustCwd, blindDir });
+    lock = await acquireSlot({ dir: join(blindDir, options.hat), slot: options.slot, max: options.maxSlots ?? 16 });
+    const seat = seatPaths(blindDir, options.hat, options.host, lock.slot);
+    const notes = await fillSeat({ seat, build, buildOut, hat: options.hat, host: options.host, cwd: options.cwd, trustCwd: !!options.trustCwd, blindDir });
     for (const note of notes) log(`hats: ${note}`);
     log(`hats: blind subject in seat ${lock.slot}: empty home, memory off, nothing linked from your home.`);
 
     const childEnv = blindEnv(env, seat, options.passEnv ?? []);
     if (options.host === 'claude-code') Object.assign(childEnv, BLIND_CLAUDE_ENV);
     const before = new Set((await listSessions(seat.state)).map((r) => r.id));
-    const exitCode = await runProfile({
-      profile: options.profile,
+    const exitCode = await runHat({
+      hat: options.hat,
       host: options.host,
       repoDir,
       out: seat.out,
@@ -341,7 +341,7 @@ export async function runBlindSubject(options: BlindOptions): Promise<BlindResul
     });
     const record = (await listSessions(seat.state)).find((r) => !before.has(r.id));
     const stamp = (options.now ?? (() => new Date()))().toISOString().replace(/[:.]/g, '-');
-    const runDir = await archiveRun(seat, blindDir, options.profile, record?.id ?? `${stamp}-slot-${lock.slot}`);
+    const runDir = await archiveRun(seat, blindDir, options.hat, record?.id ?? `${stamp}-slot-${lock.slot}`);
     if (runDir && record) await writeFile(join(runDir, 'session.json'), `${JSON.stringify(record, null, 2)}\n`);
     if (runDir) log(`hats: the subject's transcripts and home are in ${runDir}`);
     return { exitCode, slot: lock.slot, runDir, sessionId: record?.id };

@@ -1,11 +1,11 @@
 /**
- * Puts the profile's hat MCP servers into its .claude.json, under `mcpServers`: the one place Claude
+ * Puts the hat's layer MCP servers into its .claude.json, under `mcpServers`: the one place Claude
  * Code keeps a user's own servers. There a project's server of the same name wins, as it does over
  * yours. (`--mcp-config` would beat the project instead.)
  *
- * Claude rewrites this file and a session may add servers to it, so we touch only servers a hat
+ * Claude rewrites this file and a session may add servers to it, so we touch only servers a layer
  * brought. A record beside the file says which those are, by name and hash, and keeps the server of the
- * session's own that one replaced. When the hats no longer bring it, theirs goes and the session's own
+ * session's own that one replaced. When the layers no longer bring it, theirs goes and the session's own
  * comes back, unless it was changed since. Everything else stays.
  */
 import { dirname, join } from 'node:path';
@@ -28,29 +28,29 @@ const isObject = (value: unknown): value is Json => value !== null && typeof val
 const digest = (value: unknown): string => sha256(canonicalJson(value));
 
 /** Returns one line per server of the session's own that was replaced or put back. */
-export async function syncHatMcpServers(options: { serversFile: string; profileFile: string }): Promise<string[]> {
+export async function syncHatMcpServers(options: { serversFile: string; hatFile: string }): Promise<string[]> {
   const wanted = (await readClaudeJson(options.serversFile))?.['mcpServers'];
   const servers = isObject(wanted) ? wanted : {};
-  const recordFile = join(dirname(await resolveWriteTarget(options.profileFile)), HAT_MCP_RECORD);
+  const recordFile = join(dirname(await resolveWriteTarget(options.hatFile)), HAT_MCP_RECORD);
   const recorded = await readClaudeJson(recordFile).catch((error: Error) => {
-    throw new Error(`${error.message}. It keeps the MCP servers of yours that hats replaced; repair it, or delete it to go on without them`);
+    throw new Error(`${error.message}. It keeps the MCP servers of yours that layers replaced; repair it, or delete it to go on without them`);
   });
   const applied = readRecord(recorded);
   if (Object.keys(servers).length === 0 && applied.size === 0) return [];
 
-  const profile = (await readClaudeJson(options.profileFile)) ?? {};
-  const before = new Map(Object.entries(isObject(profile['mcpServers']) ? profile['mcpServers'] : {}));
+  const hat = (await readClaudeJson(options.hatFile)) ?? {};
+  const before = new Map(Object.entries(isObject(hat['mcpServers']) ? hat['mcpServers'] : {}));
   const next = new Map(before);
   const notes: string[] = [];
   const underWay = new Map(applied);
   const record = new Map<string, Applied>();
   for (const [name, entry] of applied) {
     if (Object.hasOwn(servers, name)) continue;
-    // Absent means the session removed the hat's; one that differs is the session's own by now.
+    // Absent means the session removed the layer's; one that differs is the session's own by now.
     if (next.has(name) && !entry.hashes.includes(digest(next.get(name)))) continue;
     if ('displaced' in entry) {
       next.set(name, entry.displaced);
-      notes.push(`put back this profile's own MCP server "${name}", which no hat replaces any more`);
+      notes.push(`put back this hat's own MCP server "${name}", which no layer replaces any more`);
     } else next.delete(name);
   }
   for (const [name, server] of Object.entries(servers)) {
@@ -60,7 +60,7 @@ export async function syncHatMcpServers(options: { serversFile: string; profileF
     if (next.has(name) && !old?.hashes.includes(digest(next.get(name)))) {
       displaced = { displaced: next.get(name) };
       if (digest(next.get(name)) !== hash) {
-        notes.push(`the hats' MCP server "${name}" is used instead of the one saved in this profile's .claude.json, which comes back when no hat brings "${name}"`);
+        notes.push(`the layers' MCP server "${name}" is used instead of the one saved in this hat's .claude.json, which comes back when no layer brings "${name}"`);
       }
     }
     record.set(name, { hashes: [hash], ...displaced });
@@ -70,7 +70,7 @@ export async function syncHatMcpServers(options: { serversFile: string; profileF
   await atomicWriteFollowingLinks(recordFile, toJson(underWay));
   const mcpServers = Object.fromEntries(next);
   if (canonicalJson(mcpServers) !== canonicalJson(Object.fromEntries(before))) {
-    await atomicWriteFollowingLinks(options.profileFile, `${JSON.stringify({ ...profile, mcpServers }, null, 2)}\n`);
+    await atomicWriteFollowingLinks(options.hatFile, `${JSON.stringify({ ...hat, mcpServers }, null, 2)}\n`);
   }
   await atomicWriteFollowingLinks(recordFile, toJson(record));
   return notes;

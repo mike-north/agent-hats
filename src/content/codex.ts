@@ -1,4 +1,4 @@
-/** A hat's subagents, hooks and MCP servers in Codex's own user-level form. */
+/** A layer's subagents, hooks and MCP servers in Codex's own user-level form. */
 import { stringify as stringifyToml } from 'smol-toml';
 import { isRecord, type AgentItem } from './items.ts';
 
@@ -51,7 +51,7 @@ const WHOLE_VARIABLE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 /**
  * One `.mcp.json` server as a `[mcp_servers.<name>]` table, or undefined when Codex can't have it.
  * Codex doesn't expand `${VAR}`, so a variable moves to the field that names one, where there is such a
- * field. `codexRoot` replaces `${CODEX_HOME}`, which items.ts wrote for `${HAT_ROOT}`.
+ * field. `codexRoot` replaces `${CODEX_HOME}`, which items.ts wrote for `${LAYER_ROOT}`.
  */
 export function codexMcpServer(name: string, server: Readonly<Record<string, unknown>>, codexRoot: string, report: Report): Record<string, unknown> | undefined {
   const text = (value: unknown): unknown => (typeof value === 'string' ? value.replaceAll('${CODEX_HOME}', codexRoot) : value);

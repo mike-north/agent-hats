@@ -1,6 +1,6 @@
 /**
  * Codex reads your own skills from ~/.agents/skills whatever CODEX_HOME is, so they would show up in
- * every hat. Its documented switch is one `[[skills.config]]` entry per SKILL.md; there is none for
+ * every layer. Its documented switch is one `[[skills.config]]` entry per SKILL.md; there is none for
  * the folder. The launcher passes those entries with -c, for one session, and writes nothing.
  */
 import { readdir, realpath, stat } from 'node:fs/promises';
@@ -62,7 +62,7 @@ export interface OwnSkillsOff {
   notes: string[];
 }
 
-/** Codex args that turn the person's own skills off. One that is also the project's or the profile's stays on. */
+/** Codex args that turn the person's own skills off. One that is also the project's or the hat's stays on. */
 export async function ownSkillsOff(options: { userHome: string; root: string; cwd: string; /** Where the session being resumed ran: Codex goes back there. */ resumedCwd?: string; args: readonly string[]; platform: NodeJS.Platform }): Promise<OwnSkillsOff> {
   const folder = join(options.userHome, OWN);
   const seen = new Set<string>();

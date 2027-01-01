@@ -62,7 +62,7 @@ describe('decide: Codex', () => {
   it('allows a declared type with no limits', () => {
     expect(decide(dflt, r)).toEqual({ allow: true });
   });
-  it('blocks the untyped "default" subagent when the profile does not declare it', () => {
+  it('blocks the untyped "default" subagent when the hat does not declare it', () => {
     expect(decide(dflt, rules('codex', { reviewer: { deny: [] } })).allow).toBe(false);
   });
   it('applies type rules even when agent_id is missing', () => {

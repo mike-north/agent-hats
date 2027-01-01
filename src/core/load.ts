@@ -1,5 +1,5 @@
 import { access, readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
 import type {
@@ -12,7 +12,7 @@ import type {
   ModelBand,
   PluginRef,
   ResolvedInstructions,
-  ResolvedProfile,
+  ResolvedHat,
 } from '../types.ts';
 import { catalogHash } from './catalog.ts';
 import { HatsError } from './errors.ts';
@@ -194,28 +194,26 @@ function splitClaudeSettings(
 }
 
 /**
- * What sessions on a profile changed in the host's settings (src/keep/). Kept apart from the files people
- * write, and out of git. They come last, so they win over the rest of the profile.
+ * What sessions changed in the host's settings while a hat was worn (src/keep/). Kept apart from the files people
+ * write, and out of git. They come last, so they win over the rest of the hat.
  */
 export const LOCAL_FILES = {
   'claude-code': { settings: 'settings.claude-code.local.json' },
   codex: { settings: 'settings.codex.local.toml', rules: 'rules.codex.local.rules' },
 } as const;
 
-const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl']);
-const PROFILE_KEYS = new Set([...LAYER_KEYS, 'hats', 'keepCodingInstructions']);
+const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl', 'keepCodingInstructions', 'hat', 'layers']);
 
 /**
- * Turns a hat or profile definition plus the conventional files in its folder into a LoadedLayer.
- * Throws HatsError for anything malformed.
+ * Turns a layer's definition plus the conventional files in its folder into a LoadedLayer. `kind` is its
+ * part in the build (LoadedLayer.kind). Throws HatsError for anything malformed.
  */
-export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unknown): Promise<LoadedLayer> {
+export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unknown): Promise<LoadedLayer> {
   const folderName = dir.split(/[\\/]/).filter(Boolean).pop() ?? '';
-  const where = `${kind} ${folderName}`;
+  const where = `layer ${folderName}`;
   if (!isRecord(value)) throw new HatsError('invalid-definition', `${where}: default export must be an object`, dir);
-  const allowed = kind === 'hat' ? LAYER_KEYS : PROFILE_KEYS;
   for (const key of Object.keys(value)) {
-    if (!allowed.has(key)) throw new HatsError('invalid-definition', `${where}: unknown field "${key}"`, dir);
+    if (!LAYER_KEYS.has(key)) throw new HatsError('invalid-definition', `${where}: unknown field "${key}"`, dir);
   }
   if (value.name !== folderName) {
     throw new HatsError('name-mismatch', `${where}: name is "${String(value.name)}" but the folder is "${folderName}"`, dir);
@@ -223,6 +221,12 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
   if (!NAME_PATTERN.test(folderName)) {
     throw new HatsError('invalid-name', `${where}: names use lowercase letters, digits, ".", "_" and "-"`, dir);
   }
+  // Before reading: if a file changes meanwhile, the build looks out of date, not fresh.
+  const hash = await hashDir(dir);
+  for (const key of ['hat', 'remoteControl', 'keepCodingInstructions']) {
+    if (value[key] !== undefined && typeof value[key] !== 'boolean') throw new HatsError('invalid-definition', `${where}: ${key} must be true or false`, dir);
+  }
+  checkStringArray(value.layers, `${where}: layers`);
   if (value.description !== undefined && typeof value.description !== 'string') {
     throw new HatsError('invalid-definition', `${where}: description must be a string`, dir);
   }
@@ -297,7 +301,7 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
   }
 
   const session: Partial<Record<HostId, Record<string, unknown>>> = {};
-  const claudeLocal = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES['claude-code'].settings)) : undefined;
+  const claudeLocal = await readOptional(join(dir, LOCAL_FILES['claude-code'].settings));
   if (claudeLocal !== undefined) {
     const at = `${where}: ${LOCAL_FILES['claude-code'].settings}`;
     const own = splitClaudeSettings(parseJsonObject(claudeLocal, at), claudePermissions, at);
@@ -315,7 +319,7 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
   const codexFile = await readOptional(join(dir, 'settings.codex.toml'));
   if (codexFile !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexFile, `${where}: settings.codex.toml`));
 
-  const codexLocal = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES.codex.settings)) : undefined;
+  const codexLocal = await readOptional(join(dir, LOCAL_FILES.codex.settings));
   if (codexLocal !== undefined) {
     session.codex = parseTomlText(codexLocal, `${where}: ${LOCAL_FILES.codex.settings}`);
     codexSettings = sessionMerge(codexSettings, session.codex);
@@ -325,13 +329,15 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
   if (inlineRules !== undefined && typeof inlineRules !== 'string') {
     throw new HatsError('invalid-definition', `${where}: permissions.codex must be rules text`, dir);
   }
-  const codexRules = joinText(inlineRules, await readOptional(join(dir, 'rules.codex.rules')));
+  // The worn hat's go back into the file Codex saves them in. A lower hat's are rules like any other.
+  const sessionRules = await readOptional(join(dir, LOCAL_FILES.codex.rules));
+  const codexRules = joinText(inlineRules, await readOptional(join(dir, 'rules.codex.rules')), kind === 'hat' ? undefined : sessionRules);
 
   const layer: LoadedLayer = {
     kind,
     name: folderName,
     dir,
-    hash: await hashDir(dir),
+    hash,
     plugins,
     instructions,
     settings: { 'claude-code': claudeSettings, codex: codexSettings },
@@ -339,15 +345,12 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     systemPrompt,
   };
   if (Object.keys(session).length > 0) layer.sessionSettings = session;
-  const sessionRules = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES.codex.rules)) : undefined;
-  if (sessionRules !== undefined) layer.codexSessionRules = sessionRules;
+  if (kind === 'hat' && sessionRules !== undefined) layer.codexSessionRules = sessionRules;
   const rules = await loadRules(dir, where);
   if (rules.length > 0) layer.rules = rules;
   if (subagents !== undefined) layer.subagents = subagents;
-  if (value.remoteControl !== undefined && typeof value.remoteControl !== 'boolean') {
-    throw new HatsError('invalid-definition', `${where}: remoteControl must be true or false`, dir);
-  }
   if (value.remoteControl) layer.remoteControl = true;
+  if (typeof value.keepCodingInstructions === 'boolean') layer.keepCodingInstructions = value.keepCodingInstructions;
   if (typeof value.description === 'string') layer.description = value.description;
   const band = checkBand(value.modelBand, `${where}: modelBand`);
   if (band) layer.modelBand = band;
@@ -422,100 +425,190 @@ async function listDirs(dir: string): Promise<string[]> {
   }
 }
 
-export function listProfiles(repoDir: string): Promise<string[]> {
-  return listDirs(join(resolve(repoDir), 'profiles'));
+/** Every layer in the repo, hats included. */
+export async function listLayers(repoDir: string): Promise<string[]> {
+  await refuseOldLayout(resolve(repoDir));
+  return listDirs(join(resolve(repoDir), 'layers'));
 }
 
-export function listHats(repoDir: string): Promise<string[]> {
-  return listDirs(join(resolve(repoDir), 'hats'));
+/** The layers marked `hat: true`. */
+export async function listHats(repoDir: string): Promise<string[]> {
+  const hats: string[] = [];
+  for (const name of await listLayers(repoDir)) {
+    const file = await findDefinitionFile(join(resolve(repoDir), 'layers', name), 'layer');
+    if (file === undefined) continue;
+    // One that doesn't load is listed, so that building everything names it and doesn't skip a hat.
+    const marked = await loadDefinitionModule(file).then((value) => isRecord(value) && value.hat === true, () => true);
+    if (marked) hats.push(name);
+  }
+  return hats;
+}
+
+/**
+ * Throws when the repo has the old layout or `name` isn't marked as a hat. Call it before anything
+ * that would use or update an earlier build of it. Says nothing about a definition that is missing or broken.
+ */
+export async function assertIsHat(repoDir: string, name: string): Promise<void> {
+  await refuseOldLayout(resolve(repoDir));
+  const file = await findDefinitionFile(join(resolve(repoDir), 'layers', name), 'layer');
+  const value = file === undefined ? undefined : await loadDefinitionModule(file).catch(() => undefined);
+  if (isRecord(value)) checkMarked(name, value, file!);
+}
+
+function checkMarked(name: string, value: Record<string, unknown>, file: string): void {
+  if (value.hat === true) return;
+  throw new HatsError('not-a-hat', `"${name}" is a layer that isn't marked as a hat, so it can't be launched. To launch it, add hat: true in ${file}.`, file);
+}
+
+const OLD_TO_NEW =
+  'defineHat and defineProfile are now defineLayer, and a hat you launch has hat: true and lists what it builds on in layers, not hats. ' +
+  "In a layer's files, ${HAT_ROOT} is now ${LAYER_ROOT}.";
+
+/** Before layers/, shared pieces were hats/<name>/hat.* and what you launch was profiles/<name>/profile.*. */
+async function refuseOldLayout(repoDir: string): Promise<void> {
+  for (const name of await listDirs(join(repoDir, 'layers'))) {
+    const dir = join(repoDir, 'layers', name);
+    // Several layer files are for the build that uses them to report.
+    if (await findDefinitionFile(dir, 'layer').catch(() => dir)) continue;
+    const old = (await findDefinitionFile(dir, 'profile')) ?? (await findDefinitionFile(dir, 'hat'));
+    if (old !== undefined) throw new HatsError('old-layout', `${old} uses the old layout. Rename it to layer${extname(old)}; ${OLD_TO_NEW}`, old);
+  }
+  for (const [folder, base] of [['hats', 'hat'], ['profiles', 'profile']] as const) {
+    for (const name of await listDirs(join(repoDir, folder))) {
+      if ((await findDefinitionFile(join(repoDir, folder, name), base)) === undefined) continue;
+      throw new HatsError(
+        'old-layout',
+        `${join(folder, name)} uses the old layout. Everything is a layer now, in layers/<name>/layer.*. ` +
+          `Move hats/<name>/hat.* and profiles/<name>/profile.* there, each with the rest of its folder. If a hat and a profile share a name, rename one. ${OLD_TO_NEW}`,
+        join(repoDir, folder, name),
+      );
+    }
+  }
 }
 
 export interface ResolveOptions {
   repoDir: string;
-  profile: string;
+  hat: string;
   catalog: HarnessCatalog;
-  /** Read the profile's files from this copy of its folder, to try a change. Its definition module still loads from the repo. */
-  profileFrom?: string;
+  /** Read the hat's files from this copy of its folder, to try a change. Its definition module still loads from the repo. */
+  hatFrom?: string;
 }
 
 export interface ResolveOutcome {
-  profile: ResolvedProfile;
-  /** Hard findings here have no host: they stop the whole profile. */
+  hat: ResolvedHat;
+  /** Hard findings here have no host: they stop the whole hat. */
   findings: Finding[];
 }
 
+/** Every layer `layer` builds on counts as settled by it, and the hat being built settles all. */
+export function settles(layer: LoadedLayer, other: LoadedLayer): boolean {
+  return layer === other || layer.kind === 'hat' || layer.below?.includes(other.name) === true;
+}
+
 /**
- * Loads a profile and its hats in wearing order and hashes every input.
- * Throws HatsError when the profile itself is missing or malformed; a missing or broken hat
- * becomes a hard profile-level finding instead, so build.json can say why.
+ * Loads a hat and every layer it builds on, in wearing order, and hashes every input.
+ *
+ * The order is depth first: what a layer builds on comes before it, in the order it lists them, and a
+ * layer reached twice keeps its first place. So a layer always comes after everything it builds on.
+ *
+ * Throws HatsError when the hat itself is missing, malformed or not marked as one. A missing or broken
+ * layer below it, or a loop, becomes a hard hat-level finding instead, so build.json can say why.
  */
-export async function resolveProfile(options: ResolveOptions): Promise<ResolveOutcome> {
+export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcome> {
   const repoDir = resolve(options.repoDir);
+  await refuseOldLayout(repoDir);
   const findings: Finding[] = [];
-  const profileDir = join(repoDir, 'profiles', options.profile);
-  const profileFile = await findDefinitionFile(profileDir, 'profile');
-  if (!profileFile) {
-    throw new HatsError('profile-not-found', `No profile "${options.profile}" (looked for ${join(profileDir, 'profile.*')})`, profileDir);
+  const dirOf = (name: string): string => join(repoDir, 'layers', name);
+  const hatFile = await findDefinitionFile(dirOf(options.hat), 'layer');
+  if (!hatFile) {
+    throw new HatsError('hat-not-found', `No hat "${options.hat}" (looked for ${join(dirOf(options.hat), 'layer.*')})`, dirOf(options.hat));
   }
-  const profileValue = await loadDefinitionModule(profileFile);
-  if (!isRecord(profileValue)) throw new HatsError('invalid-definition', `${profileFile}: default export must be an object`);
-  const hatNames = checkStringArray(profileValue.hats, `profile ${options.profile}: hats`);
-  const declaredBand = checkBand(profileValue.modelBand, `profile ${options.profile}: modelBand`);
-  if (profileValue.keepCodingInstructions !== undefined && typeof profileValue.keepCodingInstructions !== 'boolean') {
-    throw new HatsError('invalid-definition', `profile ${options.profile}: keepCodingInstructions must be true or false`, profileDir);
-  }
-  const top = await loadLayer('profile', options.profileFrom ?? profileDir, profileValue);
+  const hatValue = await loadDefinitionModule(hatFile);
+  const top = await loadLayer('hat', options.hatFrom ?? dirOf(options.hat), hatValue);
+  checkMarked(options.hat, hatValue as Record<string, unknown>, hatFile);
 
   const repoConfig = await loadRepoConfig(repoDir);
 
   const layers: LoadedLayer[] = [];
   const hashInputs: string[] = [];
-  const seen = new Set<string>();
-  for (const name of hatNames) {
-    if (seen.has(name)) {
-      findings.push({ severity: 'soft', code: 'duplicate-hat', message: `Hat "${name}" is listed more than once; worn once.`, layer: name });
-      continue;
-    }
-    seen.add(name);
-    const hatDir = join(repoDir, 'hats', name);
-    try {
-      const file = await findDefinitionFile(hatDir, 'hat');
-      if (!file) {
-        findings.push({ severity: 'hard', code: 'hat-not-found', message: `Profile wears hat "${name}", but hats/${name}/hat.* doesn't exist.`, layer: name });
-        hashInputs.push(`missing:${name}`);
-        continue;
+  /** What each layer visited so far builds on. */
+  const below = new Map<string, string[]>();
+  const lists: { layer: string; names: string[] }[] = [];
+
+  const putOnBelow = async (layer: string, value: unknown, path: readonly string[]): Promise<string[]> => {
+    const listed = checkStringArray((value as Record<string, unknown>).layers, `layer ${layer}: layers`);
+    const names = [...new Set(listed)];
+    for (const name of names) {
+      if (listed.indexOf(name) !== listed.lastIndexOf(name)) {
+        findings.push({ severity: 'soft', code: 'duplicate-layer', message: `${layer} lists layer "${name}" more than once; it is put on once.`, layer: name });
       }
-      const layer = await loadLayer('hat', hatDir, await loadDefinitionModule(file));
+      await putOn(name, [...path, layer]);
+    }
+    lists.push({ layer, names });
+    return [...new Set(names.flatMap((name) => [...(below.get(name) ?? []), name]))];
+  };
+  const putOn = async (name: string, path: readonly string[]): Promise<void> => {
+    if (path.includes(name)) {
+      findings.push({ severity: 'hard', code: 'layer-loop', message: `Layers build on each other in a loop: ${[...path.slice(path.indexOf(name)), name].join(' -> ')}.`, layer: name });
+      return;
+    }
+    if (below.has(name)) return;
+    try {
+      const file = NAME_PATTERN.test(name) ? await findDefinitionFile(dirOf(name), 'layer') : undefined;
+      if (!file) {
+        findings.push({ severity: 'hard', code: 'layer-not-found', message: `${path.at(-1)} builds on layer "${name}", but layers/${name}/layer.* doesn't exist.`, layer: name });
+        hashInputs.push(`missing:${name}`);
+        below.set(name, []);
+        return;
+      }
+      const value = await loadDefinitionModule(file);
+      const layer = await loadLayer('layer', dirOf(name), value);
+      layer.below = await putOnBelow(name, value, path);
+      below.set(name, [...layer.below]);
       layers.push(layer);
-      hashInputs.push(`hat:${name}:${layer.hash}`);
+      hashInputs.push(`layer:${name}:${layer.hash}`);
     } catch (error) {
       if (!(error instanceof HatsError)) throw error;
       findings.push({ severity: 'hard', code: error.code, message: error.message, layer: name });
       hashInputs.push(`broken:${name}`);
+      below.set(name, []);
     }
-  }
+  };
+  top.below = await putOnBelow(options.hat, hatValue, []);
   layers.push(top);
-  hashInputs.push(`profile:${top.name}:${top.hash}`);
+  hashInputs.push(`hat:${top.name}:${top.hash}`);
 
-  if (hatNames[0] !== 'baseline') {
+  const place = new Map(layers.map((layer, i) => [layer.name, i]));
+  for (const { layer, names } of lists) {
+    const known = names.filter((name) => place.has(name));
+    const i = known.findIndex((name, at) => at > 0 && place.get(name)! < place.get(known[at - 1]!)!);
+    if (i < 0) continue;
+    const [first, second] = [known[i - 1], known[i]];
+    findings.push({
+      severity: 'soft',
+      code: 'layer-order-changed',
+      message: `${layer} lists "${first}" before "${second}", but "${second}" goes on first here, because a layer before it builds on it. Where both set the same thing, "${first}" wins.`,
+      layer,
+    });
+  }
+
+  if (layers.length > 1 && layers[0]!.name !== 'baseline') {
     findings.push({
       severity: 'soft',
       code: 'baseline-not-first',
-      message: 'By convention a profile wears the "baseline" hat first, so its starting point shows in the hash and report.',
+      message: 'By convention a hat puts on the "baseline" layer first, so its starting point shows in the hash and report.',
       layer: top.name,
     });
   }
 
   const inputsHash = hashParts([COMPILER_VERSION, catalogHash(options.catalog), `repo:${repoConfig.hash}`, ...hashInputs]);
-  const profile: ResolvedProfile = {
+  const hat: ResolvedHat = {
     name: top.name,
     layers,
-    ...(declaredBand === undefined ? {} : { declaredBand }),
-    keepCodingInstructions: profileValue.keepCodingInstructions !== false,
+    keepCodingInstructions: layers.findLast((l) => l.keepCodingInstructions !== undefined)?.keepCodingInstructions ?? true,
     inputsHash,
     repoDir,
     repoConfig: repoConfig.config,
   };
-  return { profile, findings };
+  return { hat, findings };
 }
-

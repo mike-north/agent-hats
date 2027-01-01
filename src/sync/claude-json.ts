@@ -6,8 +6,8 @@
  * CLAUDE_CONFIG_DIR creates the file there and nothing in $HOME). Without it, `~/.claude.json`
  * beside the folder. An older `.config.json` inside the folder wins when it exists and isn't empty.
  *
- * Into a profile's file we copy an allowlist only: per-folder trust and the first-run flags.
- * Never MCP servers, MCP approvals, tool allowlists, or the account keys (each profile root keeps
+ * Into a hat's file we copy an allowlist only: per-folder trust and the first-run flags.
+ * Never MCP servers, MCP approvals, tool allowlists, or the account keys (each hat root keeps
  * its own login, so its account keys come from its own sign-in). We never replace the file
  * wholesale: Claude rewrites it while running, so we read, set our keys, and rename atomically.
  *
@@ -26,7 +26,7 @@ export const CLAUDE_TOP_LEVEL_ALLOW: readonly string[] = ['hasCompletedOnboardin
  * Per-project keys copied from the real file. `hasTrustDialogAccepted` is the trust dialog;
  * the onboarding pair stops the per-folder tips; `hasClaudeMdExternalIncludesApproved` is the
  * folder-level approval for CLAUDE.md imports from outside the repo (a property of the folder,
- * like trust; drop it here if you'd rather each profile asks).
+ * like trust; drop it here if you'd rather each hat asks).
  */
 export const CLAUDE_PROJECT_ALLOW: readonly string[] = [
   'hasTrustDialogAccepted',
@@ -119,11 +119,11 @@ export function extractAllowlisted(real: Json): Json {
 }
 
 /**
- * Merges the allowlisted slice into a profile's .claude.json object, leaving every other key as
+ * Merges the allowlisted slice into a hat's .claude.json object, leaving every other key as
  * Claude wrote it. Pure; returns a new object and whether anything changed.
  */
-export function mergeAllowlisted(profile: Json, slice: Json): { result: Json; changed: boolean } {
-  const result: Json = { ...profile };
+export function mergeAllowlisted(hat: Json, slice: Json): { result: Json; changed: boolean } {
+  const result: Json = { ...hat };
   let changed = false;
   for (const key of CLAUDE_TOP_LEVEL_ALLOW) {
     if (!(key in slice)) continue;
@@ -152,10 +152,10 @@ export function mergeAllowlisted(profile: Json, slice: Json): { result: Json; ch
   return { result, changed };
 }
 
-/** Folders the profile file trusts and the real file doesn't, leaving out `before`. Pure. */
-export function trustGrants(profile: Json, real: Json, before: ReadonlySet<string> = new Set()): string[] {
+/** Folders the hat file trusts and the real file doesn't, leaving out `before`. Pure. */
+export function trustGrants(hat: Json, real: Json, before: ReadonlySet<string> = new Set()): string[] {
   const grants: string[] = [];
-  const pp = isObject(profile.projects) ? profile.projects : {};
+  const pp = isObject(hat.projects) ? hat.projects : {};
   const rp = isObject(real.projects) ? real.projects : {};
   for (const [path, entry] of Object.entries(pp)) {
     if (!isObject(entry) || entry[CLAUDE_TRUST_KEY] !== true || before.has(path)) continue;
@@ -183,32 +183,32 @@ function render(json: Json): string {
 }
 
 export interface ClaudeSyncResult {
-  /** True when the profile file was written. */
+  /** True when the hat file was written. */
   wrote: boolean;
   /** Folders whose trust came from the real file this time. */
   trustedFolders: string[];
 }
 
-/** At launch: copy the allowlist from the real file into the profile's file. */
-export async function syncClaudeJsonIn(options: { realFile: string; profileFile: string }): Promise<ClaudeSyncResult> {
+/** At launch: copy the allowlist from the real file into the hat's file. */
+export async function syncClaudeJsonIn(options: { realFile: string; hatFile: string }): Promise<ClaudeSyncResult> {
   const real = await readClaudeJson(options.realFile);
   if (!real) return { wrote: false, trustedFolders: [] };
   const slice = extractAllowlisted(real);
-  const profile = (await readClaudeJson(options.profileFile)) ?? {};
-  const before = trustedSet(profile);
-  const { result, changed } = mergeAllowlisted(profile, slice);
-  if (changed) await atomicWriteFollowingLinks(options.profileFile, render(result));
+  const hat = (await readClaudeJson(options.hatFile)) ?? {};
+  const before = trustedSet(hat);
+  const { result, changed } = mergeAllowlisted(hat, slice);
+  if (changed) await atomicWriteFollowingLinks(options.hatFile, render(result));
   const after = trustedSet(result);
   return { wrote: changed, trustedFolders: [...after].filter((p) => !before.has(p)).sort() };
 }
 
-/** At exit: copy trust grants made inside the profile session back to the real file. `before`: folders trusted when it started. */
-export async function writeBackClaudeTrust(options: { realFile: string; profileFile: string; before?: ReadonlySet<string> }): Promise<string[]> {
-  const profile = await readClaudeJson(options.profileFile);
-  if (!profile) return [];
+/** At exit: copy trust grants made inside the hat session back to the real file. `before`: folders trusted when it started. */
+export async function writeBackClaudeTrust(options: { realFile: string; hatFile: string; before?: ReadonlySet<string> }): Promise<string[]> {
+  const hat = await readClaudeJson(options.hatFile);
+  if (!hat) return [];
   // Read the real file as late as possible: Claude sessions on the real config rewrite it too.
   const real = (await readClaudeJson(options.realFile)) ?? {};
-  const grants = trustGrants(profile, real, options.before);
+  const grants = trustGrants(hat, real, options.before);
   if (grants.length) await atomicWriteFollowingLinks(options.realFile, render(applyTrustGrants(real, grants)));
   return grants;
 }

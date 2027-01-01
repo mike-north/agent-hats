@@ -26,7 +26,7 @@ export function fixture(host: HostId, name: string): PayloadEnvelope {
 }
 
 export function rules(host: HostId, types: GuardRules['types']): GuardRules {
-  return { schema: 1, host, profile: 'test-profile', types };
+  return { schema: 1, host, hat: 'test-hat', types };
 }
 
 /** Reads capture files (written by capture.mjs) from a folder. */
@@ -45,7 +45,7 @@ export function layer(name: string, subagents?: unknown, settings: Partial<Loade
   const dir = mkdtempSync(join(tmpdir(), `layer-${name}-`));
   if (subagents !== undefined) writeFileSync(join(dir, 'subagents.json'), typeof subagents === 'string' ? subagents : JSON.stringify(subagents));
   return {
-    kind: 'hat',
+    kind: 'layer',
     name,
     dir,
     hash: name,

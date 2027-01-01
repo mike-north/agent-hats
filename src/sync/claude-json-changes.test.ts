@@ -23,7 +23,7 @@ describe('diffClaudeJson', () => {
   });
 
   it('prints nothing for what an ordinary session writes', () => {
-    // Keys a real interactive session wrote (Claude Code 2.1.358, a fresh profile).
+    // Keys a real interactive session wrote (Claude Code 2.1.358, a fresh hat).
     const after = {
       numStartups: 1,
       tipsHistory: { 'new-user-warmup': 1 },
@@ -104,7 +104,7 @@ describe('diffClaudeJson', () => {
 
   it('treats a background refresh of the account record as state', () => {
     const account = { accountUuid: 'a', organizationUuid: 'o', emailAddress: 'e' };
-    expect(lines({ oauthAccount: { ...account, profileFetchedAt: 1 } }, { oauthAccount: { ...account, profileFetchedAt: 2 } })).toEqual([]);
+    expect(lines({ oauthAccount: { ...account, hatFetchedAt: 1 } }, { oauthAccount: { ...account, hatFetchedAt: 2 } })).toEqual([]);
     expect(lines({ oauthAccount: account }, { oauthAccount: { ...account, accountUuid: 'b' } })).toEqual(['account: account details changed']);
   });
 

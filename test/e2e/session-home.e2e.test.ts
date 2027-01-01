@@ -1,6 +1,6 @@
 /**
- * Where real sessions go: into the profiles' own home, where another profile can resume them, with
- * nothing written to the person's own homes. Skipped like profiles.e2e.test.ts.
+ * Where real sessions go: into the hats' own home, where another hat can resume them, with
+ * nothing written to the person's own homes. Skipped like hats.e2e.test.ts.
  */
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -33,25 +33,25 @@ for (const { host, bin, own, kept, transcripts, resume } of HOSTS) {
       (await readdir(join(home, transcripts), { recursive: true })).filter((f) => f.endsWith('.jsonl') && !f.includes('subagents'));
     /** What the model was sent with this prompt. */
     const sent = async (prompt: string) => JSON.stringify((await readLog(world)).findLast((e) => JSON.stringify(e.body).includes(prompt))?.body);
-    const launch = async (profile: string, prompt: string, flags: string[] = [], args: string[] = []) => {
-      const res = run(world, host, profile, prompt, flags, undefined, args);
+    const launch = async (hat: string, prompt: string, flags: string[] = [], args: string[] = []) => {
+      const res = run(world, host, hat, prompt, flags, undefined, args);
       expect(res.code, res.output).toBe(0);
       return (await listSessions(join(world.state, 'agent-hats')))[0]?.hostSessionId as string;
     };
 
-    it('resumes a session in another profile and writes nothing to your own homes', async () => {
+    it('resumes a session in another hat and writes nothing to your own homes', async () => {
       const before = await readFile(join(world.home, '.claude.json'), 'utf8');
       const id = await launch('code-reviewer', 'remember the word ALPHA');
       expect(await sent('ALPHA')).not.toContain('my-own-skill');
       await launch('pm', 'what was the word', [], resume(id));
       expect(await sent('what was the word')).toContain('remember the word ALPHA');
-      expect(await sent('what was the word')).toContain('## Profile: pm');
+      expect(await sent('what was the word')).toContain('## Hat: pm');
       expect(await ids(join(world.state, 'agent-hats', 'home', kept))).toEqual([expect.stringContaining(id)]);
       expect(await readdir(join(world.home, own))).toEqual([]);
       expect(await readFile(join(world.home, '.claude.json'), 'utf8')).toBe(before);
     }, 60_000);
 
-    it('still resumes, in any profile, a session kept in your own home', async () => {
+    it('still resumes, in any hat, a session kept in your own home', async () => {
       const id = await launch('code-reviewer', 'remember the word BRAVO', ['--home', 'shared']);
       if (host === 'codex') expect(await sent('BRAVO')).toContain('my-own-skill');
       await launch('pm', 'what was the other word', [], resume(id));

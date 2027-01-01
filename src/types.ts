@@ -5,10 +5,10 @@
  * code against these. Keep them stable.
  *
  * Vocabulary:
- * - hat: a mixin that only adds.
- * - agent profile: an ordered hat list plus the profile's own top layer and a model band.
- * - compiled agent profile: out/<profile>/{.claude,.codex,build.json}, a throwaway cache.
- * - agent: a compiled profile running in a session (launcher's concern).
+ * - layer: a folder of configuration under layers/. It can build on other layers.
+ * - hat: a layer marked `hat: true`, the kind you launch. One hat is worn at a time.
+ * - compiled hat: out/<hat>/{.claude,.codex,build.json}, a throwaway cache.
+ * - agent: a compiled hat running in a session (launcher's concern).
  */
 
 // ---------------------------------------------------------------------------
@@ -20,7 +20,7 @@ export type HostId = 'claude-code' | 'codex';
 
 export const HOST_IDS: readonly HostId[] = ['claude-code', 'codex'] as const;
 
-/** Folder name of each host's config root inside a compiled profile. */
+/** Folder name of each host's config root inside a compiled hat. */
 export const HOST_ROOT_DIR: Readonly<Record<HostId, '.claude' | '.codex'>> = {
   'claude-code': '.claude',
   codex: '.codex',
@@ -86,7 +86,7 @@ export interface HarnessCatalog {
 }
 
 // ---------------------------------------------------------------------------
-// Layers: hats and the profile's top layer share one shape
+// Layers, hats included
 // ---------------------------------------------------------------------------
 
 /** `<plugin>@<marketplace>`, for example `"code-review@my-plugins"`. */
@@ -95,7 +95,7 @@ export type PluginRefString = `${string}@${string}`;
 export interface PluginRef {
   plugin: string;
   marketplace: string;
-  /** The string as written in the hat. */
+  /** The string as written in the layer. */
   raw: string;
 }
 
@@ -131,9 +131,9 @@ export type InstructionsInput =
     };
 
 /**
- * What a layer (a hat, or a profile's top layer) may add. Everything only adds.
+ * What a layer may hold.
  *
- * File conventions inside a hat or profile folder, read in addition to the inline fields
+ * File conventions inside a layer's folder, read in addition to the inline fields
  * (inline text comes first, then the file):
  * - instructions.md, instructions.claude-code.md, instructions.codex.md
  * - settings.claude-code.json, settings.codex.toml
@@ -156,7 +156,7 @@ export interface LayerContent {
   permissions?: PermissionFragments;
   /**
    * The models and efforts to accept, in preference order. The band of the layer nearest to the session
-   * counts: the profile's, else the last hat's that has one. Without any, every model is accepted.
+   * counts: the hat's own, else that of the last layer, in wearing order, that has one. Without any, every model is accepted.
    */
   modelBand?: ModelBand;
   /**
@@ -168,33 +168,32 @@ export interface LayerContent {
   subagents?: unknown;
   /**
    * Claude only: this layer's sessions need Remote Control (steering them from claude.ai or the
-   * Claude app). Default false. One layer saying true is enough for the profile.
+   * Claude app). Default false. One layer saying true is enough for the hat.
    *
    * It costs sign-ins. Remote Control only works with a `/login` sign-in, and Claude Code keeps one
-   * per config folder, so you sign in separately for each profile, account and machine, and again when a sign-in
+   * per config folder, so you sign in separately for each hat, account and machine, and again when a sign-in
    * expires. In return the
-   * profile can use `hats run --account`. It states a need: it doesn't start Remote Control.
+   * hat can use `hats run --account`. It states a need: it doesn't start Remote Control.
    */
   remoteControl?: boolean;
-}
-
-export interface HatDefinition extends LayerContent {
-  /** Must equal the hat's folder name under hats/. */
-  name: string;
-  description?: string;
-}
-
-export interface ProfileDefinition extends LayerContent {
-  /** Must equal the profile's folder name under profiles/. */
-  name: string;
-  description?: string;
-  /** Ordered hat names. Convention: `baseline` first. */
-  hats: readonly string[];
   /**
    * Claude only: keep Claude Code's built-in software engineering instructions alongside the
-   * profile's system prompt (output style `keep-coding-instructions`). Default true.
+   * hat's system prompt (output style `keep-coding-instructions`). The last layer to say decides. Default true.
    */
   keepCodingInstructions?: boolean;
+}
+
+export interface LayerDefinition extends LayerContent {
+  /** Must equal the layer's folder name under layers/. */
+  name: string;
+  description?: string;
+  /** Marks a hat: a layer you can launch. Default false, a layer that others build on. */
+  hat?: boolean;
+  /**
+   * The layers this one builds on, hats included, in wearing order. Each comes with what it builds on
+   * in turn, and is put on once. Convention: `baseline` first.
+   */
+  layers?: readonly string[];
 }
 
 /** Optional repo-level config: `hats.config.{ts,mjs,js,json}` at the hats repo root. */
@@ -202,7 +201,7 @@ export interface HatsRepoConfig {
   /** Marketplace name -> source. Read by src/plugins/. */
   marketplaces?: Readonly<Record<string, MarketplaceSource>>;
   /**
-   * Where profile sessions are kept: `separate` (default, one home for all profiles, apart from your
+   * Where hat sessions are kept: `separate` (default, one home for all hats, apart from your
    * own Claude and Codex homes), `shared` (your own homes), or a folder, relative to the hats repo.
    */
   home?: string;
@@ -239,9 +238,12 @@ export interface RuleFile {
 
 /** A layer after loading: inline fields merged with its files, plugin refs parsed, hashed. */
 export interface LoadedLayer {
-  kind: 'hat' | 'profile';
+  /** Its part in this build. `hat`: the hat being built, always last. `layer`: what it builds on, other hats included. */
+  kind: 'layer' | 'hat';
   name: string;
-  /** Absolute folder of the hat or profile. */
+  /** Every layer this one builds on, directly or not. Optional so hand-built layers stay valid. */
+  below?: readonly string[];
+  /** Absolute folder of the layer. */
   dir: string;
   /** sha256 hex over the folder's files (sorted path + bytes). */
   hash: string;
@@ -263,21 +265,20 @@ export interface LoadedLayer {
   subagents?: unknown;
   /** Rules files, sorted by path. Optional so hand-built layers stay valid. */
   rules?: readonly RuleFile[];
-  /** Profile only: the approvals Codex saved in rules/default.rules, put back there as they were. */
+  /** On the hat being built: the approvals Codex saved in rules/default.rules, put back there as they were. Another layer's are in `permissions`. */
   codexSessionRules?: string;
-  /** Profile only: settings that came from a session, per host. `settings` has them merged in already. */
+  /** Settings that came from a session, per host. `settings` has them merged in already. */
   sessionSettings?: Readonly<Partial<Record<HostId, Readonly<Record<string, unknown>>>>>;
   /** Set only when the layer needs Remote Control. */
   remoteControl?: true;
+  keepCodingInstructions?: boolean;
 }
 
-export interface ResolvedProfile {
+export interface ResolvedHat {
   name: string;
-  /** Hats in wearing order, then the profile's top layer last. */
+  /** In wearing order: each after everything it builds on, and the hat last. */
   layers: readonly LoadedLayer[];
-  /** The profile's own band, when it states one. */
-  declaredBand?: ModelBand;
-  /** From ProfileDefinition.keepCodingInstructions; absent means true. */
+  /** Absent means true. */
   keepCodingInstructions?: boolean;
   /** sha256 over: compiler version, catalog hash, every layer hash in order. */
   inputsHash: string;
@@ -290,7 +291,7 @@ export interface ResolvedProfile {
 // ---------------------------------------------------------------------------
 
 /**
- * hard: the host (or, with no host, the whole profile) is not built.
+ * hard: the host (or, with no host, the whole hat) is not built.
  * soft: built, but the role-curator agent should look.
  */
 export type FindingSeverity = 'hard' | 'soft';
@@ -300,9 +301,9 @@ export interface Finding {
   /** Stable kebab-case code, e.g. `empty-model-band`, `setting-conflict`. */
   code: string;
   message: string;
-  /** Absent means the finding is about the whole profile. */
+  /** Absent means the finding is about the whole hat. */
   host?: HostId;
-  /** Hat or profile name the finding is about. */
+  /** The layer the finding is about. */
   layer?: string;
   /** Settings key path or file path the finding is about. */
   path?: string;
@@ -313,7 +314,7 @@ export interface Finding {
 // ---------------------------------------------------------------------------
 
 /**
- * Paths are relative to the compiled profile folder (out/<profile>/), POSIX separators.
+ * Paths are relative to the compiled hat folder (out/<hat>/), POSIX separators.
  * Changes apply in order. `remove` deletes a file or a whole folder; an absent path is a no-op.
  */
 export type FileChange =
@@ -331,18 +332,18 @@ export interface ModelChoice {
 
 export interface ContributorContext {
   host: HostId;
-  profile: ResolvedProfile;
-  /** The band entry chosen for this host, or what a session picked instead. Absent when the profile accepts any model. */
+  hat: ResolvedHat;
+  /** The band entry chosen for this host, or what a session picked instead. Absent when the hat accepts any model. */
   model?: ModelChoice;
-  /** Absolute path of out/<profile>/ (may not exist yet; do not write directly). */
-  profileOutDir: string;
+  /** Absolute path of out/<hat>/ (may not exist yet; do not write directly). */
+  hatOutDir: string;
   /** '.claude' or '.codex'. FileChange paths for this host start with it. */
   rootDir: '.claude' | '.codex';
 }
 
 /** Hints the launcher needs that are not files, recorded in build.json per host. */
 export interface LaunchHints {
-  /** Claude: plugin folders (relative to out/<profile>/) to pass as --plugin-dir. */
+  /** Claude: plugin folders (relative to out/<hat>/) to pass as --plugin-dir. */
   pluginDirs?: readonly string[];
   /** Extra CLI args for the host binary. */
   args?: readonly string[];
@@ -381,18 +382,18 @@ export interface BuildContributor {
 // ---------------------------------------------------------------------------
 
 export type SkipReason =
-  | 'no-acceptable-model' // the host offers no model in the profile's band
-  | 'empty-model-band' // the band is an empty list (whole profile)
+  | 'no-acceptable-model' // the host offers no model in the hat's band
+  | 'empty-model-band' // the band is an empty list (whole hat)
   | 'hard-finding' // a hard finding for this host (e.g. missing plugin)
-  | 'profile-error'; // a hard finding with no host (whole profile)
+  | 'hat-error'; // a hard finding with no host (whole hat)
 
 export type HostBuildStatus =
   | {
       status: 'built';
       root: '.claude' | '.codex';
-      /** What a session starts with. Absent when the profile accepts any model; then the settings or the host decide. */
+      /** What a session starts with. Absent when the hat accepts any model; then the settings or the host decide. */
       model?: ModelChoice;
-      /** Files the compiler owns inside out/<profile>/, sorted. Anything else in the root is left alone. */
+      /** Files the compiler owns inside out/<hat>/, sorted. Anything else in the root is left alone. */
       files: readonly string[];
       launch: LaunchHints;
     }
@@ -404,18 +405,19 @@ export type HostBuildStatus =
     };
 
 export interface BuildJson {
-  schema: 1;
+  schema: 2;
   compiler: { name: 'agent-hats'; version: string };
-  profile: string;
+  hat: string;
   /** Compare with a fresh resolve to decide whether to rebuild (launcher freshness check). */
   inputsHash: string;
   inputs: {
     catalog: string;
-    layers: readonly { kind: 'hat' | 'profile'; name: string; hash: string }[];
+    /** In wearing order, the hat itself last. */
+    layers: readonly { kind: 'layer' | 'hat'; name: string; hash: string }[];
     /** Marketplaces the contributors read, by name. Not part of inputsHash; checked by checkFreshness. */
     marketplaces: Readonly<Record<string, ExternalSource>>;
   };
-  /** The models and efforts the profile accepts. Absent: any. The launcher holds a session to it. */
+  /** The models and efforts the hat accepts. Absent: any. The launcher holds a session to it. */
   effectiveBand?: ModelBand;
   hosts: Readonly<Record<HostId, HostBuildStatus>>;
   /** The layers that need Remote Control (LayerContent.remoteControl). Absent when none does. */
@@ -428,11 +430,11 @@ export interface BuildJson {
   findings: readonly Finding[];
 }
 
-/** Name of the build record inside out/<profile>/. */
+/** Name of the build record inside out/<hat>/. */
 export const BUILD_JSON = 'build.json';
 
 export interface BuildResult {
-  profile: string;
+  hat: string;
   outDir: string;
   build: BuildJson;
   /** Every change applied (or that would be applied, with dryRun). */

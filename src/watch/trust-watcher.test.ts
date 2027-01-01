@@ -1,5 +1,5 @@
 /**
- * Trust watcher in temp homes only: a temp "real" config and a temp profile file, changed the
+ * Trust watcher in temp homes only: a temp "real" config and a temp hat file, changed the
  * way the hosts change them (temp file + rename), with a short poll so tests stay quick.
  */
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
 import { readTrust } from '../sync/codex-trust.ts';
-import { runProfile, type SpawnHost } from '../launcher/run.ts';
+import { runHat, type SpawnHost } from '../launcher/run.ts';
 import { casUpdate, reconcileClaude, startTrustWatcher } from './trust-watcher.ts';
 
 async function temp(prefix: string): Promise<string> {
@@ -41,38 +41,38 @@ describe('reconcileClaude', () => {
   it('writes only the trust key back and brings only the allowlist in', async () => {
     const dir = await temp('hats-watch-');
     const realFile = join(dir, 'real.claude.json');
-    const profileFile = join(dir, 'profile.claude.json');
+    const hatFile = join(dir, 'hat.claude.json');
     await writeFile(
       realFile,
       JSON.stringify({ mcpServers: { secret: {} }, oauthAccount: { emailAddress: 'real@example.com' }, projects: { '/a': { hasTrustDialogAccepted: true, mcpServers: { x: {} } } } }),
     );
-    await writeFile(profileFile, JSON.stringify({ oauthAccount: { emailAddress: 'p@example.com' }, projects: { '/b': { hasTrustDialogAccepted: true, allowedTools: ['Bash'], lastCost: 3 } } }));
+    await writeFile(hatFile, JSON.stringify({ oauthAccount: { emailAddress: 'p@example.com' }, projects: { '/b': { hasTrustDialogAccepted: true, allowedTools: ['Bash'], lastCost: 3 } } }));
 
-    const r = await reconcileClaude(realFile, profileFile);
+    const r = await reconcileClaude(realFile, hatFile);
     expect(r).toEqual({ back: ['/b'], in: ['/a'] });
 
     const real = await readJson(realFile);
     expect(real.projects['/b']).toEqual({ hasTrustDialogAccepted: true });
     expect(real.oauthAccount.emailAddress).toBe('real@example.com');
     expect(real.mcpServers).toEqual({ secret: {} });
-    const profile = await readJson(profileFile);
-    expect(profile.projects['/a']).toEqual({ hasTrustDialogAccepted: true });
-    expect(profile.mcpServers).toBeUndefined();
-    expect(profile.oauthAccount.emailAddress).toBe('p@example.com');
+    const hat = await readJson(hatFile);
+    expect(hat.projects['/a']).toEqual({ hasTrustDialogAccepted: true });
+    expect(hat.mcpServers).toBeUndefined();
+    expect(hat.oauthAccount.emailAddress).toBe('p@example.com');
 
     // A second round finds nothing to do.
-    expect(await reconcileClaude(realFile, profileFile)).toEqual({ back: [], in: [] });
+    expect(await reconcileClaude(realFile, hatFile)).toEqual({ back: [], in: [] });
   });
 
   it('never lowers trust in either direction', async () => {
     const dir = await temp('hats-watch-');
     const realFile = join(dir, 'real.json');
-    const profileFile = join(dir, 'profile.json');
+    const hatFile = join(dir, 'layer.json');
     await writeFile(realFile, JSON.stringify({ projects: { '/a': { hasTrustDialogAccepted: true } } }));
-    await writeFile(profileFile, JSON.stringify({ projects: { '/a': { hasTrustDialogAccepted: false } } }));
-    await reconcileClaude(realFile, profileFile);
+    await writeFile(hatFile, JSON.stringify({ projects: { '/a': { hasTrustDialogAccepted: false } } }));
+    await reconcileClaude(realFile, hatFile);
     expect((await readJson(realFile)).projects['/a'].hasTrustDialogAccepted).toBe(true);
-    expect((await readJson(profileFile)).projects['/a'].hasTrustDialogAccepted).toBe(true);
+    expect((await readJson(hatFile)).projects['/a'].hasTrustDialogAccepted).toBe(true);
   });
 });
 
@@ -95,21 +95,21 @@ describe('casUpdate', () => {
 });
 
 describe('startTrustWatcher (Claude)', () => {
-  it('writes a grant made in the profile back while running, and brings a real grant in', async () => {
+  it('writes a grant made in the hat back while running, and brings a real grant in', async () => {
     const dir = await temp('hats-watch-');
     const realFile = join(dir, 'home', '.claude.json');
-    const profileFile = join(dir, 'root', '.claude.json');
+    const hatFile = join(dir, 'root', '.claude.json');
     await mkdir(join(dir, 'home'));
     await mkdir(join(dir, 'root'));
     await writeFile(realFile, JSON.stringify({ mcpServers: { secret: {} }, projects: {} }));
-    await writeFile(profileFile, JSON.stringify({ projects: {} }));
+    await writeFile(hatFile, JSON.stringify({ projects: {} }));
 
-    const watcher = startTrustWatcher({ host: 'claude-code', realFile, profileFile, ...FAST });
-    await hostWrite(profileFile, JSON.stringify({ projects: { '/work/new': { hasTrustDialogAccepted: true, allowedTools: ['Bash'] } } }));
+    const watcher = startTrustWatcher({ host: 'claude-code', realFile, hatFile, ...FAST });
+    await hostWrite(hatFile, JSON.stringify({ projects: { '/work/new': { hasTrustDialogAccepted: true, allowedTools: ['Bash'] } } }));
     await until(async () => (await readJson(realFile)).projects?.['/work/new']?.hasTrustDialogAccepted === true);
 
     await hostWrite(realFile, JSON.stringify({ ...(await readJson(realFile)), projects: { ...(await readJson(realFile)).projects, '/work/mine': { hasTrustDialogAccepted: true } } }));
-    await until(async () => (await readJson(profileFile)).projects?.['/work/mine']?.hasTrustDialogAccepted === true);
+    await until(async () => (await readJson(hatFile)).projects?.['/work/mine']?.hasTrustDialogAccepted === true);
 
     const report = await watcher.stop();
     expect(report.trustWrittenBack).toEqual(['/work/new']);
@@ -118,7 +118,7 @@ describe('startTrustWatcher (Claude)', () => {
     const real = await readJson(realFile);
     expect(real.projects['/work/new']).toEqual({ hasTrustDialogAccepted: true });
     expect(real.mcpServers).toEqual({ secret: {} });
-    expect((await readJson(profileFile)).mcpServers).toBeUndefined();
+    expect((await readJson(hatFile)).mcpServers).toBeUndefined();
   });
 
   it('works with the poll alone and keeps a dotfiles symlink a symlink', async () => {
@@ -128,13 +128,13 @@ describe('startTrustWatcher (Claude)', () => {
     await mkdir(join(dir, 'root'));
     const target = join(dir, 'dotfiles', 'claude.json');
     const realFile = join(dir, 'home', '.claude.json');
-    const profileFile = join(dir, 'root', '.claude.json');
+    const hatFile = join(dir, 'root', '.claude.json');
     await writeFile(target, '{}');
     await symlink(target, realFile);
-    await writeFile(profileFile, '{}');
+    await writeFile(hatFile, '{}');
 
-    const watcher = startTrustWatcher({ host: 'claude-code', realFile, profileFile, ...FAST, pollOnly: true });
-    await hostWrite(profileFile, JSON.stringify({ projects: { '/p': { hasTrustDialogAccepted: true } } }));
+    const watcher = startTrustWatcher({ host: 'claude-code', realFile, hatFile, ...FAST, pollOnly: true });
+    await hostWrite(hatFile, JSON.stringify({ projects: { '/p': { hasTrustDialogAccepted: true } } }));
     await until(async () => (await readJson(target)).projects?.['/p']?.hasTrustDialogAccepted === true);
     await watcher.stop();
     expect((await lstat(realFile)).isSymbolicLink()).toBe(true);
@@ -143,16 +143,16 @@ describe('startTrustWatcher (Claude)', () => {
   it('reports a file it cannot parse and recovers on the next change', async () => {
     const dir = await temp('hats-watch-');
     const realFile = join(dir, 'real.json');
-    const profileFile = join(dir, 'profile.json');
+    const hatFile = join(dir, 'layer.json');
     await writeFile(realFile, '{}');
-    await writeFile(profileFile, '{}');
-    const watcher = startTrustWatcher({ host: 'claude-code', realFile, profileFile, ...FAST });
-    await hostWrite(profileFile, '{"primaryApiKey": hunter2');
+    await writeFile(hatFile, '{}');
+    const watcher = startTrustWatcher({ host: 'claude-code', realFile, hatFile, ...FAST });
+    await hostWrite(hatFile, '{"primaryApiKey": hunter2');
     await until(async () => {
       await watcher.reconcileNow();
       return true;
     });
-    await hostWrite(profileFile, JSON.stringify({ projects: { '/q': { hasTrustDialogAccepted: true } } }));
+    await hostWrite(hatFile, JSON.stringify({ projects: { '/q': { hasTrustDialogAccepted: true } } }));
     await until(async () => (await readJson(realFile)).projects?.['/q']?.hasTrustDialogAccepted === true);
     const report = await watcher.stop();
     expect(report.errors.some((e) => /JSON/i.test(e))).toBe(true);
@@ -163,10 +163,10 @@ describe('startTrustWatcher (Claude)', () => {
   it('settles: its own writes cause no further writes', async () => {
     const dir = await temp('hats-watch-');
     const realFile = join(dir, 'real.json');
-    const profileFile = join(dir, 'profile.json');
+    const hatFile = join(dir, 'layer.json');
     await writeFile(realFile, JSON.stringify({ projects: { '/r': { hasTrustDialogAccepted: true } } }));
-    await writeFile(profileFile, '{}');
-    const watcher = startTrustWatcher({ host: 'claude-code', realFile, profileFile, ...FAST });
+    await writeFile(hatFile, '{}');
+    const watcher = startTrustWatcher({ host: 'claude-code', realFile, hatFile, ...FAST });
     await watcher.reconcileNow();
     await new Promise((r) => setTimeout(r, 300));
     const report = await watcher.stop();
@@ -175,18 +175,18 @@ describe('startTrustWatcher (Claude)', () => {
 });
 
 describe('startTrustWatcher (Codex)', () => {
-  it('writes a folder trusted in the profile back to the real config.toml, line by line', async () => {
+  it('writes a folder trusted in the hat back to the real config.toml, line by line', async () => {
     const dir = await temp('hats-watch-');
     const realFile = join(dir, 'real-config.toml');
-    const profileFile = join(dir, 'profile-config.toml');
+    const hatFile = join(dir, 'profile-config.toml');
     await writeFile(realFile, '# my config\nmodel = "gpt-6.1-sol"\n\n[projects."/mine"]\ntrust_level = "trusted"\n');
-    await writeFile(profileFile, 'model = "gpt-6.1-sol"\n');
-    const watcher = startTrustWatcher({ host: 'codex', realFile, profileFile, ...FAST });
+    await writeFile(hatFile, 'model = "gpt-6.1-sol"\n');
+    const watcher = startTrustWatcher({ host: 'codex', realFile, hatFile, ...FAST });
     await until(async () => {
       await watcher.reconcileNow();
-      return readTrust(await readFile(profileFile, 'utf8')).get('/mine') === 'trusted';
+      return readTrust(await readFile(hatFile, 'utf8')).get('/mine') === 'trusted';
     });
-    await hostWrite(profileFile, `${await readFile(profileFile, 'utf8')}\n[projects."/work/x"]\ntrust_level = "trusted"\n`);
+    await hostWrite(hatFile, `${await readFile(hatFile, 'utf8')}\n[projects."/work/x"]\ntrust_level = "trusted"\n`);
     await until(async () => readTrust(await readFile(realFile, 'utf8')).get('/work/x') === 'trusted');
     const report = await watcher.stop();
     expect(report.trustWrittenBack).toEqual(['/work/x']);
@@ -194,7 +194,7 @@ describe('startTrustWatcher (Codex)', () => {
   });
 });
 
-describe('runProfile with the watcher', () => {
+describe('runHat with the watcher', () => {
   it('writes trust back while the host is still running, not only at exit', async () => {
     const base = await temp('hats-watch-run-');
     const repo = await copyFixtureRepo();
@@ -215,7 +215,7 @@ describe('runProfile with the watcher', () => {
       seenWhileRunning = true;
       return 0;
     };
-    const code = await runProfile({
+    const code = await runHat({
       repoDir: repo,
       out: join(base, 'out'),
       catalog: FIXTURE_CATALOG,
@@ -224,7 +224,7 @@ describe('runProfile with the watcher', () => {
       cwd: work,
       stateDir: join(base, 'state'),
       log: (line) => logs.push(line),
-      profile: 'code-reviewer',
+      hat: 'code-reviewer',
       host: 'claude-code',
       home: 'shared',
       spawnHost,

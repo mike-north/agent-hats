@@ -1,5 +1,5 @@
 /**
- * What a session changed in a profile's .claude.json, for the launcher to report. Report only:
+ * What a session changed in a hat's .claude.json, for the launcher to report. Report only:
  * nothing here writes a file.
  *
  * Claude keeps four kinds of thing in this one file, so a plain diff would be mostly noise:
@@ -226,7 +226,7 @@ function inStep(value: unknown, real: unknown): boolean {
 }
 
 /**
- * Every difference between two readings of a profile's .claude.json, classified. Pure.
+ * Every difference between two readings of a hat's .claude.json, classified. Pure.
  *
  * `real` is your own .claude.json when trust syncs. An allowlisted key that now has the same value
  * there is in step already (the sync carried it one way or the other), so it is left out. One

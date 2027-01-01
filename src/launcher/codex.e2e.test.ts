@@ -34,22 +34,22 @@ describe.skipIf(!BIN)('real Codex login strategies', () => {
     return { code: run.status ?? -1, text: `${run.stdout}${run.stderr}` };
   }
 
-  it('link-real: the profile sees the real login', async () => {
+  it('link-real: the hat sees the real login', async () => {
     const s = await setup();
     const prepared = await prepareLaunch({
       repoDir: s.repo, out: s.out, catalog: FIXTURE_CATALOG, contributors: [], cwd: s.work,
-      env: { HOME: s.home, PATH: process.env.PATH ?? '' }, profile: 'code-reviewer', host: 'codex', login: 'link-real', log: () => {},
+      env: { HOME: s.home, PATH: process.env.PATH ?? '' }, hat: 'code-reviewer', host: 'codex', login: 'link-real', log: () => {},
     });
     const status = loginStatus(prepared);
     expect(status.code).toBe(0);
     expect(status.text).toMatch(/API key configured/);
   });
 
-  it('per-root: the profile starts signed out', async () => {
+  it('per-root: the hat starts signed out', async () => {
     const s = await setup();
     const prepared = await prepareLaunch({
       repoDir: s.repo, out: s.out, catalog: FIXTURE_CATALOG, contributors: [], cwd: s.work,
-      env: { HOME: s.home, PATH: process.env.PATH ?? '' }, profile: 'code-reviewer', host: 'codex', log: () => {},
+      env: { HOME: s.home, PATH: process.env.PATH ?? '' }, hat: 'code-reviewer', host: 'codex', log: () => {},
     });
     const status = loginStatus(prepared);
     expect(status.code).toBe(1);

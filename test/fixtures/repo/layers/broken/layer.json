@@ -1,0 +1,1 @@
+{ "name": "broken", "hat": true, "layers": ["baseline", "no-such-layer"], "modelBand": [{ "model": "claude-opus-5-5" }] }

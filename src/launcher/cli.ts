@@ -12,11 +12,11 @@ import { LOGIN_STRATEGIES } from './login.ts';
 import { homeOfSession, isLegacyIsolated, parseHome } from './home.ts';
 import { resolveRealHomes, stateDir } from './paths.ts';
 import { HistoryAtRiskError } from './retention.ts';
-import { isolatedStays, MissingBuildError, type RunOptions, runProfile } from './run.ts';
+import { isolatedStays, MissingBuildError, type RunOptions, runHat } from './run.ts';
 import { findSession, listSessions } from './state.ts';
 
 export const LAUNCHER_HELP = `Usage:
-  hats run <profile> --host claude|codex [options] [-- host args...]
+  hats run <hat> --host claude|codex [options] [-- host args...]
   hats resume [session] [options] [-- host args...]
   hats resume --list
 
@@ -27,20 +27,20 @@ Run options:
   --cwd <dir>               Folder to run the session in (default: current folder)
   --login <strategy>        ${LOGIN_STRATEGIES.join(' | ')} (default: per-root;
                             env AGENT_HATS_LOGIN_CLAUDE / AGENT_HATS_LOGIN_CODEX)
-  --home <where>            Where sessions are kept: separate (default; one home for all profiles),
+  --home <where>            Where sessions are kept: separate (default; one home for all hats),
                             shared (your own Claude and Codex homes) or a folder.
                             Default comes from home in hats.config
-  --isolated                Keep this profile's sessions to itself and sync no trust
+  --isolated                Keep this hat's sessions to itself and sync no trust
   --account <name>          Claude account to sign in with, listed in
-                            ~/.config/agent-hats/accounts.json. Only for profiles that need
+                            ~/.config/agent-hats/accounts.json. Only for hats that need
                             Remote Control (remoteControl: true); you sign in separately for
-                            each profile, account and machine (default: AGENT_HATS_ACCOUNT, then
-                            the defaults in that file, then the profile's own login)
+                            each hat, account and machine (default: AGENT_HATS_ACCOUNT, then
+                            the defaults in that file, then the hat's own login)
   --no-watch                Sync trust at launch and exit only, not while the session runs
-  --no-rebuild              Use build.json as it is, even when the hats changed
+  --no-rebuild              Use build.json as it is, even when the layers changed
   --offline                 Check freshness without looking up git marketplaces
   --allow-history-cleanup   Let Claude delete old transcripts as your normal setup would
-                            (a profile session deletes none by default)
+                            (a hat session deletes none by default)
   --codex-bypass-hook-trust Pass --dangerously-bypass-hook-trust to Codex (opt-in, this launch only)
 
 Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
@@ -105,18 +105,18 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
 
   try {
     if (command === 'run') {
-      const [profile] = positionals;
-      if (!profile) throw new Error('hats run needs a profile name.');
+      const [hat] = positionals;
+      if (!hat) throw new Error('hats run needs a hat name.');
       const host = hostFromCli(values.host);
-      // Codex has no accounts here: runProfile ignores a default and refuses an explicit one.
-      const account = values.account !== undefined && host === 'claude-code' ? await chooseAccount({ requested: values.account, profile, env }) : values.account;
-      return await runProfile({
+      // Codex has no accounts here: runHat ignores a default and refuses an explicit one.
+      const account = values.account !== undefined && host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
+      return await runHat({
         ...seams,
         ...common,
-        profile,
+        hat,
         host,
         account,
-        defaultAccount: () => chooseAccount({ profile, env }),
+        defaultAccount: () => chooseAccount({ hat, env }),
         repoDir: resolve(values.repo ?? '.'),
         cwd: values.cwd ? resolve(values.cwd) : seams.cwd,
       });
@@ -129,7 +129,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
       for (const r of records) {
         // An old --isolated record doesn't say which home it ended up in.
         const home = isLegacyIsolated(r) ? (await homeOfSession(records, r, { real, stateDir: state })).home : (r.home ?? 'shared');
-        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.profile}${r.account ? ` (${r.account})` : ''}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}${home === 'shared' ? '  (in your own home)' : ''}\n`);
+        process.stdout.write(`${r.id}  ${r.startedAt}  ${r.hat}${r.account ? ` (${r.account})` : ''}  ${HOST_LABEL[r.host]}  ${r.cwd}${r.hostSessionId && r.hostSessionId !== r.id ? `  (host id ${r.hostSessionId})` : ''}${home === 'shared' ? '  (in your own home)' : ''}\n`);
       }
       return 0;
     }
@@ -141,15 +141,15 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     let account = record.account;
     if (values.account !== undefined && values.account !== record.account) {
       if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(positionals[0] ?? record.id));
-      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, profile: record.profile, env }) : values.account;
-      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the profile's own login"}; resuming on ${account} sends the whole conversation to that account.`);
+      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat: record.hat, env }) : values.account;
+      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the hat's own login"}; resuming on ${account} sends the whole conversation to that account.`);
     }
-    return await runProfile({
+    return await runHat({
       ...seams,
       ...common,
       account,
       out: values.out ?? record.outDir,
-      profile: record.profile,
+      hat: record.hat,
       host: record.host,
       repoDir: resolve(values.repo ?? record.repoDir),
       cwd: record.cwd,

@@ -4,7 +4,7 @@ import { join, relative, sep } from 'node:path';
 
 const SKIP = new Set(['node_modules', '.git', '.DS_Store']);
 
-/** The record src/keep/ keeps in a profile's folder. It describes the profile and isn't an input of a build. */
+/** The record src/keep/ keeps in a hat's folder. It describes the hat and isn't an input of a build. */
 export const CHANGES_FILE = 'changes.local.json';
 /** A file another process is about to rename into place. */
 const TEMPORARY = /\.tmp-\d+-[a-z0-9]+$/;

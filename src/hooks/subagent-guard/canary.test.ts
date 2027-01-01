@@ -16,7 +16,7 @@ const S = 1000;
 function setup(host: HostId, canary: GuardRules['canary'] | null = { graceSeconds: 45, maxLiveSeconds: 1800 }) {
   const dir = mkdtempSync(join(tmpdir(), 'canary-'));
   const rulesPath = join(dir, 'rules.json');
-  const rules: GuardRules = { schema: 1, host, profile: 'p', types: { reviewer: { deny: ['Bash'] }, default: { deny: [] } } };
+  const rules: GuardRules = { schema: 1, host, hat: 'p', types: { reviewer: { deny: ['Bash'] }, default: { deny: [] } } };
   if (canary) rules.canary = canary;
   writeFileSync(rulesPath, JSON.stringify(rules));
   const env = { AGENT_HATS_STATE_DIR: join(dir, 'state') };
@@ -112,7 +112,7 @@ describe.each(['claude-code', 'codex'] as const)('canary on %s', (host) => {
 });
 
 describe('canaryDecision', () => {
-  const rules: GuardRules = { schema: 1, host: 'claude-code', profile: 'p', types: {}, canary: { graceSeconds: 10, maxLiveSeconds: 100 } };
+  const rules: GuardRules = { schema: 1, host: 'claude-code', hat: 'p', types: {}, canary: { graceSeconds: 10, maxLiveSeconds: 100 } };
   it.each([
     ['proven', { proven: true, live: [{ startedAt: 0 }] }, 50, true],
     ['no live subagent', { proven: false, live: [] }, 50, true],

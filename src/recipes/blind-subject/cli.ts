@@ -1,5 +1,5 @@
 /**
- * `hats blind <profile> --host claude|codex --cwd <workspace>`: one blind-subject session.
+ * `hats blind <hat> --host claude|codex --cwd <workspace>`: one blind-subject session.
  * Runs on its own until the core CLI dispatches `blind` here: `node src/recipes/blind-subject/cli.ts ...`.
  */
 import { realpathSync } from 'node:fs';
@@ -11,11 +11,11 @@ import { MissingBuildError } from '../../launcher/run.ts';
 import { type BlindOptions, runBlindSubject } from './recipe.ts';
 
 export const BLIND_HELP = `Usage:
-  hats blind <profile> --host claude|codex --cwd <workspace> [options] [-- host args...]
+  hats blind <hat> --host claude|codex --cwd <workspace> [options] [-- host args...]
 
-Starts the profile as a blind subject: a fresh config root in a seat, an empty HOME, memory off,
+Starts the hat as a blind subject: a fresh config root in a seat, an empty HOME, memory off,
 only basic env vars, and nothing linked or synced from your own home. The run's transcripts and
-home are kept in $XDG_STATE_HOME/agent-hats/blind/<profile>/runs/<session>/ afterwards.
+home are kept in $XDG_STATE_HOME/agent-hats/blind/<hat>/runs/<session>/ afterwards.
 
 Options:
   --cwd <dir>           The study workspace (required)
@@ -58,13 +58,13 @@ export async function blindMain(argv: readonly string[], seams: Partial<BlindOpt
       process.stdout.write(BLIND_HELP);
       return 0;
     }
-    const [profile] = positionals;
-    if (!profile) throw new Error('hats blind needs a profile name.');
+    const [hat] = positionals;
+    if (!hat) throw new Error('hats blind needs a hat name.');
     if (!values.cwd) throw new Error('hats blind needs --cwd <workspace>: the folder the subject works in.');
     const slot = values.slot !== undefined ? Number(values.slot) : undefined;
     const result = await runBlindSubject({
       ...seams,
-      profile,
+      hat,
       host: hostFromCli(values.host),
       cwd: resolve(values.cwd),
       repoDir: resolve(values.repo ?? '.'),

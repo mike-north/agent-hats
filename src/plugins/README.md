@@ -1,7 +1,7 @@
 # src/plugins/ (crawl step 5)
 
-Resolves each hat's `<plugin>@<marketplace>` against an aipm marketplace and installs it, together
-with the plugins embedded in a hat, into the compiled Claude Code and Codex roots. A hat's own skills,
+Resolves each layer's `<plugin>@<marketplace>` against an aipm marketplace and installs it, together
+with the plugins embedded in a layer, into the compiled Claude Code and Codex roots. A layer's own skills,
 subagents and so on aren't plugins; `src/content/` places those.
 
 Wire it in with `createPluginsContributor({ cacheDir?, offline?, git? })` as a `BuildContributor`.
@@ -19,13 +19,13 @@ Marketplaces come from `hats.config` `marketplaces`: `{ kind: 'local', path }` (
 repo) or `{ kind: 'git', url, ref? }`, checked out under `$XDG_CACHE_HOME/agent-hats/marketplaces`.
 The lock records the commit. `offline: true` uses the cached checkout as it is.
 
-Embedded plugins: a layer's `plugins/<name>/` is a whole plugin that belongs to the hat. It keeps its
+Embedded plugins: a layer's `plugins/<name>/` is a whole plugin that belongs to the layer. It keeps its
 own manifest, name and version, and installs at marketplace `agent-hats`. It is source
 rather than a marketplace build, so its hooks go through the normalizer's
 `convertClaudeHooksYamlToJson` plus its payload adapter, its skills through `projectPluginForHosts`,
 and each host's result is checked with `validateClaudePlugin` / `validateCodexPlugin`. Hard findings:
 no manifest (`embedded-plugin-manifest-invalid`), a manifest name that isn't the folder's
-(`plugin-name-mismatch`), and a link that leaves the hat (`embedded-plugin-unreadable`).
+(`plugin-name-mismatch`), and a link that leaves the layer (`embedded-plugin-unreadable`).
 
 Merge: union in layer order; the nearest layer wins a plugin name (soft `plugin-shadowed`). Any
 problem with one plugin is a hard finding for that host only.
@@ -78,7 +78,7 @@ problem with one plugin is a hard finding for that host only.
 ## Checked by running the hosts (Dec 31, sandbox)
 
 Claude Code 2.1.358 and Codex 0.180.0, launched with `hats run` against the scripted model server, on
-one hat with two embedded plugins (one with only a Claude
+one layer with two embedded plugins (one with only a Claude
 manifest, one with only a Codex manifest) and a plugin from each of two marketplaces:
 
 - Both hosts offered every plugin skill and the embedded plugin's MCP tools.
@@ -91,5 +91,5 @@ manifest, one with only a Codex manifest) and a plugin from each of two marketpl
 - `remove` changes: this module emits them for folders it owns entirely (Claude plugin folder,
   each Codex plugin's cache entry) before its writes, and expects a remove to be recursive and a
   no-op when the path is absent.
-- A git marketplace can move without any hat changing; the commit is in the lock but not in
+- A git marketplace can move without any layer changing; the commit is in the lock but not in
   `inputsHash`.
