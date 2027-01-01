@@ -25,14 +25,14 @@ describe('rules files', () => {
       'layers/baseline/rules/tone.md': 'Be brief.\n',
       'layers/product-manager/rules/code/types.md': SCOPED,
       'layers/product-manager/rules/notes.txt': 'not a rule',
-      'layers/pm/rules/tone.md': 'Be warm.\n',
+      'layers/pm/rules/voice.md': 'Be warm.\n',
     });
     const result = await buildPm(repo, out);
     expect(result.failed).toBe(false);
     expect(await readTree(join(out, 'pm', '.claude', 'rules'))).toEqual({
       'agent-hats/01-baseline/tone.md': 'Be brief.\n',
       'agent-hats/03-product-manager/code/types.md': SCOPED,
-      'agent-hats/04-pm/tone.md': 'Be warm.\n',
+      'agent-hats/04-pm/voice.md': 'Be warm.\n',
     });
   });
 

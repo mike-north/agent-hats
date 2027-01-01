@@ -19,6 +19,7 @@ import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
+import { HatsError } from '../core/errors.ts';
 import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
 import type { BuildJson, HarnessCatalog, HostId, ModelBand } from '../types.ts';
@@ -543,17 +544,24 @@ function frontmatterText(content: string, field: string): string | undefined {
 
 const isSubagent = (content: Uint8Array): boolean => ['name', 'description'].every((field) => frontmatterText(text(content), field) !== undefined);
 
-/** The layer folder a compiled skill was made from. */
+/** The layer folder a compiled skill was made from: the hat's own, else the nearest whose SKILL.md is the built one, since a nearer one can be omitted. Else the nearest. */
 async function findSkill(ctx: Ctx, host: HostId, name: string): Promise<{ folder: string; rel: string; from?: string } | undefined> {
+  const was = ctx.asBuilt.files[`${HOST_ROOT_DIR[host]}/skills/${name}/SKILL.md`];
+  let nearest: { folder: string; rel: string; from?: string } | undefined;
   for (const { dir, from } of layerDirs(ctx)) {
     for (const entry of await readdir(join(dir, 'skills'), { withFileTypes: true }).catch(() => [])) {
       if (!entry.isDirectory()) continue;
       const folder = join(dir, 'skills', entry.name);
       const called = host === 'claude-code' ? entry.name : segment((await frontmatterName(join(folder, 'SKILL.md'))) ?? entry.name);
-      if (called.toLowerCase() === name.toLowerCase()) return { folder, rel: `skills/${entry.name}`, ...(from === undefined ? {} : { from }) };
+      if (called.toLowerCase() !== name.toLowerCase()) continue;
+      const found = { folder, rel: `skills/${entry.name}`, ...(from === undefined ? {} : { from }) };
+      const content = await readFile(join(folder, 'SKILL.md')).catch(() => undefined);
+      // The hat's own can't be omitted. If it isn't the built one, it was written since, and no edit may land on it.
+      if (from === undefined || (content !== undefined && sha256(content) === was)) return found;
+      nearest ??= found;
     }
   }
-  return undefined;
+  return nearest;
 }
 
 async function sourceFiles(folder: string, rel = ''): Promise<Map<string, FileWrite>> {
@@ -633,7 +641,8 @@ async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: strin
     if (rel.startsWith('rules/agent-hats/')) return undefined;
     const write: FileWrite = { content: file!.content };
     if (kind === 'subagent' && !isSubagent(file!.content)) return undefined; // A note, which the host ignores too.
-    return { entries: [{ host, kind, name, action: 'added', kept: true, in: rel }], writes: new Map([[rel, write]]), covers: [path], isNew: true };
+    const to = kind === 'rule' ? await freeRule(ctx, rel, file!.content) : rel;
+    return { entries: [{ host, kind, name, action: 'added', kept: true, in: to }], writes: new Map([[to, write]]), covers: [path], isNew: true };
   }
 
   let source: { file: string; rel: string; from?: string } | undefined;
@@ -641,17 +650,37 @@ async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: strin
     if (layer && (layer.kind === 'hat' ? from !== undefined : from !== layer.name)) continue;
     const at = kind === 'subagent' ? await findAgent(dir, basename(path, '.md')) : (await stat(join(dir, rel)).catch(() => undefined))?.isFile() ? rel : undefined;
     if (at === undefined) continue;
-    source = { file: join(dir, at), rel: at, ...(from === undefined ? {} : { from }) };
+    const found = { file: join(dir, at), rel: at, ...(from === undefined ? {} : { from }) };
+    source ??= found;
+    // A layer's nearer one can be omitted. The hat's own can't, and no edit may land on one written since the build.
+    if (from !== undefined && sha256(await readFile(found.file)) !== was) continue;
+    source = found;
     break;
   }
   if (file === undefined) {
     if (!source || source.from !== undefined || !ctx.added.has(`${kind}:${source.rel}`)) return refusal(host, kind, name, [path], REMOVED_INHERITED, 'removed');
     return { entries: [{ host, kind, name, action: 'removed', kept: true, in: source.rel }], writes: new Map([[source.rel, null]]), covers: [path], isNew: false };
   }
-  if (kind === 'rule' && source?.from !== undefined) return refusal(host, kind, name, [path], "a layer's rules load beside the hat's, so the hat can't replace one; edit it in the layer");
+  if (kind === 'rule' && source?.from !== undefined) return refusal(host, kind, name, [path], "an edit of a layer's rules file isn't carried over; edit it in the layer, or give the hat a file of the same path under rules/, which replaces it");
   if (source === undefined || sha256(await readFile(source.file)) !== was) return refusal(host, kind, name, [path], CONVERTED);
   const entry: NewEntry = { host, kind, name, action: 'changed', kept: true, in: source.rel, ...(source.from === undefined ? {} : { replaces: source.from }) };
   return { entries: [entry], writes: new Map([[source.rel, { content: file.content }]]), covers: [path], isNew: false };
+}
+
+/** Where a new rules file goes. In the session it loaded beside a layer's of the same path, and in the hat it would replace that one, so it gets another name. */
+async function freeRule(ctx: Ctx, rel: string, content: Uint8Array): Promise<string> {
+  const brought = new Set<string>();
+  for (const path of Object.keys(ctx.asBuilt.files)) {
+    const [, number, rule] = /^[^/]+\/rules\/agent-hats\/(\d+)-[^/]+\/(.+)$/.exec(path) ?? [];
+    if (rule !== undefined && ctx.layers[Number(number) - 1]?.kind !== 'hat') brought.add(`rules/${rule}`.toLowerCase());
+  }
+  if (!brought.has(rel.toLowerCase())) return rel;
+  for (let n = 2; ; n++) {
+    const to = rel.replace(/\.md$/, `-${n}.md`);
+    if (brought.has(to.toLowerCase())) continue;
+    const there = await readFile(join(ctx.hatDir, to)).catch(() => undefined);
+    if (there === undefined || sha256(there) === sha256(content)) return to;
+  }
 }
 
 async function findAgent(dir: string, name: string, rel = 'agents'): Promise<string | undefined> {
@@ -742,7 +771,10 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { hat: string
     };
     // Throws when the hat itself is broken: one error can hide another, so nothing can be tried. The
     // next comparison finds the same changes again, and a build of it fails before it writes anything.
-    const before = await problemsIn(copy);
+    const before = await problemsIn(copy).catch((error: unknown) => {
+      if (!(error instanceof HatsError)) throw error;
+      throw new HatsError(error.code, error.message.replaceAll(copy, ctx.hatDir), error.path?.replaceAll(copy, ctx.hatDir));
+    });
     if (before.size > 0) {
       const real = new Set([...(await problemsIn(ctx.hatDir))].map((p) => p.replaceAll(ctx.hatDir, copy)));
       const odd = [...before].find((p) => !real.has(p));

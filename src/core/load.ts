@@ -17,7 +17,8 @@ import type {
 import { catalogHash } from './catalog.ts';
 import { HatsError } from './errors.ts';
 import { hashDir, hashParts, sha256 } from './hash.ts';
-import { loadRules } from './rules.ts';
+import { Omits, readOmits } from './omit.ts';
+import { loadRules, lostRuleImports } from './rules.ts';
 import { isEntryList } from './settings.ts';
 import { COMPILER_VERSION } from './version.ts';
 
@@ -202,7 +203,7 @@ export const LOCAL_FILES = {
   codex: { settings: 'settings.codex.local.toml', rules: 'rules.codex.local.rules' },
 } as const;
 
-const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl', 'keepCodingInstructions', 'hat', 'layers']);
+const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl', 'keepCodingInstructions', 'hat', 'layers', 'omit']);
 
 /**
  * Turns a layer's definition plus the conventional files in its folder into a LoadedLayer. `kind` is its
@@ -227,6 +228,7 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     if (value[key] !== undefined && typeof value[key] !== 'boolean') throw new HatsError('invalid-definition', `${where}: ${key} must be true or false`, dir);
   }
   checkStringArray(value.layers, `${where}: layers`);
+  const omits = await readOmits(dir, value.omit, where);
   if (value.description !== undefined && typeof value.description !== 'string') {
     throw new HatsError('invalid-definition', `${where}: description must be a string`, dir);
   }
@@ -344,6 +346,7 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     permissions: { 'claude-code': claudePermissions, codex: codexRules },
     systemPrompt,
   };
+  if (omits.length > 0) layer.omits = omits;
   if (Object.keys(session).length > 0) layer.sessionSettings = session;
   if (kind === 'hat' && sessionRules !== undefined) layer.codexSessionRules = sessionRules;
   const rules = await loadRules(dir, where);
@@ -500,9 +503,28 @@ export interface ResolveOutcome {
   findings: Finding[];
 }
 
+/** A rules file takes the place of one at the same path in an earlier layer. Changes `layers`; returns what to report. */
+function replaceRules(layers: LoadedLayer[]): Finding[] {
+  const findings: { finding: Finding; path: string; sides: LoadedLayer[] }[] = [];
+  const last = new Map<string, number>();
+  for (const [i, layer] of layers.entries()) {
+    for (const { path } of layer.rules ?? []) {
+      const key = path.toLowerCase();
+      const at = last.get(key);
+      last.set(key, i);
+      if (at === undefined || at === i) continue;
+      const earlier = layers[at]!;
+      layers[at] = { ...earlier, rules: earlier.rules!.filter((rule) => rule.path.toLowerCase() !== key) };
+      const message = `${layer.name}: its rules/${path} replaces the one from ${earlier.name}, which was put on earlier`;
+      findings.push({ finding: { severity: 'soft', code: 'layer-content-replaced', message, layer: layer.name, path: `rules/${path}` }, path: key, sides: [earlier, layer] });
+    }
+  }
+  return findings.filter(({ path, sides }) => !sides.every((side) => settles(layers[last.get(path)!]!, side))).map(({ finding }) => finding);
+}
+
 /** Every layer `layer` builds on counts as settled by it, and the hat being built settles all. */
 export function settles(layer: LoadedLayer, other: LoadedLayer): boolean {
-  return layer === other || layer.kind === 'hat' || layer.below?.includes(other.name) === true;
+  return layer.name === other.name || layer.kind === 'hat' || layer.below?.includes(other.name) === true;
 }
 
 /**
@@ -602,9 +624,13 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
   }
 
   const inputsHash = hashParts([COMPILER_VERSION, catalogHash(options.catalog), `repo:${repoConfig.hash}`, ...hashInputs]);
+  const omits = new Omits(layers, new Map(lists.map(({ layer, names }) => [layer, names])));
+  const worn = layers.map((layer) => omits.apply(layer));
+  findings.push(...replaceRules(worn), ...lostRuleImports(layers, worn));
   const hat: ResolvedHat = {
     name: top.name,
-    layers,
+    layers: worn,
+    omits,
     keepCodingInstructions: layers.findLast((l) => l.keepCodingInstructions !== undefined)?.keepCodingInstructions ?? true,
     inputsHash,
     repoDir,

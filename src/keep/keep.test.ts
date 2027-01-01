@@ -218,6 +218,42 @@ describe('a model or effort picked in a session', () => {
   });
 });
 
+it("keeps a new rules file beside a layer's of the same path", async () => {
+  await put(join(out, 'pm/.claude/rules/style.md'), 'My style.');
+  await buildOne();
+  expect(await inRepo('layers/pm/rules/style-2.md')).toBe('My style.');
+  expect(await inOut('pm/.claude/rules/agent-hats/01-base/style.md')).toBe('Base rule.');
+  expect(await inOut('pm/.claude/rules/agent-hats/02-pm/style-2.md')).toBe('My style.');
+});
+
+it('keeps an edit of a skill that a nearer layer has too but another omits, and names the real folder in an error', async () => {
+  await put(join(repo, 'layers/side/layer.json'), JSON.stringify({ name: 'side' }));
+  await put(join(repo, 'layers/side/skills/review/SKILL.md'), skill('review', 'side review'));
+  await put(join(repo, 'layers/side/rules/style.md'), 'Side rule.');
+  await put(join(repo, 'layers/mid/layer.json'), JSON.stringify({ name: 'mid', layers: ['side'], omit: { skills: ['review'] } }));
+  await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base', 'mid'], modelBand: BAND }));
+  await buildOne();
+  const built = join(out, 'pm/.claude/skills/review/SKILL.md');
+  await writeFile(built, (await readFile(built, 'utf8')).replace('base review', 'my review'));
+  await buildOne();
+  expect(await inRepo('layers/pm/skills/review/SKILL.md')).toContain('my review');
+
+  await writeFile(built, (await readFile(built, 'utf8')).replace('my review', 'mine again'));
+  await put(join(repo, 'layers/pm/omit.local.json'), '{');
+  await expect(buildOne()).rejects.toThrow(join(repo, 'layers/pm/omit.local.json'));
+});
+
+it("never writes over what a person put in the hat since the build", async () => {
+  await put(join(repo, 'layers/pm/skills/review/SKILL.md'), skill('review', 'by hand'));
+  await put(join(repo, 'layers/pm/agents/helper.md'), agent('helper', 'by hand'));
+  for (const path of ['pm/.claude/skills/review/SKILL.md', 'pm/.claude/agents/helper.md']) await writeFile(join(out, path), (await inOut(path)).replace(/base (review|helper)/, 'from session'));
+  await buildOne();
+  for (const path of ['skills/review/SKILL.md', 'agents/helper.md']) {
+    expect(await inRepo(`layers/pm/${path}`)).toContain('by hand');
+    expect(await inOut(`pm/replaced/.claude/${path}`)).toContain('from session');
+  }
+});
+
 describe('what a session cannot change in the hat', () => {
   it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
     await editJson('pm/.claude/settings.json', (s) => {

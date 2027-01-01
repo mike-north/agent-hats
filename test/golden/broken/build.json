@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.3"
+    "version": "0.0.4"
   },
   "hat": "broken",
-  "inputsHash": "0e361289785c98409f786511268e058ac2474e3c55058c1bd5bfd7b0c8fd4c24",
+  "inputsHash": "1a54f0e8bedff326f2a1ceaab7f12f5d1dbb2bca58d7f6ab37dd6b36f071a7b7",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [

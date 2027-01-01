@@ -44,6 +44,9 @@ Comparing and building hold one lock per hat of a hats repo, so sessions that en
 undo each other. A session that is still open doesn't take part in it: what it saves during a build is
 taken in the same build or the next, or copied to `out/<hat>/replaced/`.
 
+A new rules file with the path of one a layer brings is kept under another name (`style-2.md`), because in
+the session both loaded, and at the same path the hat's would replace the layer's.
+
 Undoing a change, such as uninstalling the plugin, takes it out of the hat again. A skill,
 subagent or command leaves the hat's folder only if a session put it there, and then moves to
 `out/<hat>/replaced/hat/`.
@@ -61,7 +64,8 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 
 - **Removing what a layer brings**, or what you wrote in the hat by hand: a skill, a permission, a
   setting. Turning something off is a setting of its own, so that is kept.
-- **Editing a layer's instructions, rules file or hook in place.** A hat's version would load beside it.
+- **Editing a layer's instructions, rules file or hook in place.** For a rules file, put your version in
+  the hat's `rules/` at the same path; it replaces the layer's.
 - **A model or effort the hat's model band doesn't accept.**
 - **The setting the hat's system prompt uses.**
 - **`cleanupPeriodDays`**, which the launcher sets so that no session deletes shared history. Nothing is said.

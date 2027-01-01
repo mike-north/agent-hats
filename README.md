@@ -21,6 +21,7 @@ layers/<name>/rules/**/*.md      rules files in Claude Code's format, optionally
 layers/<name>/skills/, agents/, commands/, hooks/claude.yaml or hooks/hooks.json, scripts/, .mcp.json
                                the layer's own content, loaded like your user-level configuration
 layers/<name>/plugins/<plugin>/  whole plugins that are part of the layer, each under its own name
+layers/<name>/omit.local.json    more to leave out of the layers below, in the form of `omit`
 ```
 
 ```ts
@@ -56,6 +57,50 @@ has kept them in `pm`. Nothing goes the other way.
 Each layer comes after everything it builds on, and once, however many layers list it. The hat you
 launch is always last. Where that means a list can't be kept in the order you wrote it, the build says
 so; layers that build on each other in a loop stop it.
+
+### Leave out or replace what a layer brings
+
+A layer gets everything in the layers it builds on. To leave something out, name it in `omit`:
+
+```ts
+export default defineLayer({
+  name: 'release-pm',
+  hat: true,
+  layers: ['pm'],
+  omit: {
+    skills: ['draft-spec'],
+    plugins: ['figma@team', 'notes@agent-hats'],
+    rules: ['style.md'],
+    permissions: { 'claude-code': { deny: ['Bash(git push:*)'] } },
+    settings: { 'claude-code': [['env', 'TEAM']], codex: [['tui', 'theme']] },
+  },
+});
+```
+
+| Key | Names |
+| --- | --- |
+| `skills`, `agents`, `commands`, `mcpServers` | the item, as the host names it |
+| `plugins` | `name@marketplace`; one from a layer's `plugins/` folder is `name@agent-hats` |
+| `marketplaces` | the marketplace; its plugins go with it |
+| `rules` | the file's path under `rules/` |
+| `permissions` | `claude-code`: `allow`, `ask` and `deny` lists; `codex`: a list; each rule as it is written |
+| `settings` | for each host, a list of key paths; everything under one goes, from any file of a layer |
+| `entries` | for each host, one entry of a list: `{ at: ['hooks', 'Stop'], value: <the entry as written> }` |
+
+- Names of items count for both hosts. For one host only, use the item's place in that host's settings:
+  `settings: { codex: [['mcp_servers', 'docs']] }`, `agents` or `plugins` there, or `mcpServers` or
+  `enabledPlugins` for Claude Code. A part of an `.mcp.json` server goes by its name there. Skills can only be
+  left out for both hosts.
+- It takes the item out of every layer below the one that has the `omit`, never out of that layer itself
+  or the ones that build on it.
+- If the hat also gets the item from a layer that isn't below the `omit`, or such a layer has its own, it stays, and the
+  build says so. An `omit` in the hat itself covers everything.
+- One that matches nothing gets a soft `omit-unused` finding. An unknown key stops the build.
+- `omit.local.json` in the layer's folder has the same form and adds to `omit`. If it can't be read or is a
+  link, the build stops, because what it leaves out would come back.
+
+To replace something, give the layer its own under the same name: a skill, subagent, command or MCP
+server, or a rules file at the same path. The later layer's is used whole.
 
 ## What a layer can contain
 
@@ -143,6 +188,7 @@ session and before each build. `hats build` does too.
 **Not kept past the next rebuild:** removing something a layer brings (turning a plugin
 off does work), and editing a layer's instructions or rules in place. `hats run` says so, and an edited
 file is copied to `out/<hat>/replaced/` first.
+To leave something out for good, or replace a layer's rules file, see "Leave out or replace what a layer brings" above.
 Details: `src/keep/README.md`.
 
 ## Run
@@ -227,8 +273,10 @@ blocking Bash for the reviewer subagent.
 - Instructions: each layer's fragment under a `## Layer: <name>` heading, and the worn hat's own under
   `## Hat: <name>`. A hat it builds on counts as a layer here.
 - Rules files: every layer's, side by side, in folders numbered by wearing order
-  (`rules/agent-hats/02-<layer>/`). None replaces another. The numbers only keep layers apart: Claude
+  (`rules/agent-hats/02-<layer>/`). One at the same path as an earlier layer's replaces it, with a
+  `layer-content-replaced` finding as below. The numbers only keep layers apart: Claude
   Code loads the folders in no set order, so don't rely on a later rule beating an earlier one.
+- What a layer omits is taken out of the layers below it first, so it neither merges nor clashes.
 - Skills, subagents, commands and MCP servers: a union; when two layers bring the same name, the later
   layer's is used as a whole and a soft `layer-content-replaced` finding says so, unless a layer
   that builds on both has its own.
