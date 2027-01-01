@@ -115,8 +115,8 @@ session and before each build. `hats build` does too.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
   `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
   adds them, and `.env` files, to a `.gitignore` in that folder.
-- So does a model or effort you pick with `/model`, even one outside the profile's model band;
-  `hats run` says so when it is.
+- So does a model or effort you pick with `/model`, if the profile's model band accepts it. One it
+  doesn't accept lasts for that session and isn't saved; `hats run` says so.
 - `changes.local.json` lists what was changed, where it landed and which hats it could move to.
 
 **Not kept past the next rebuild:** removing something a hat brings (hats only add; turning a plugin
@@ -202,11 +202,14 @@ blocking Bash for the reviewer subagent.
 - Permissions: every rule concatenated as written (Claude `permissions.allow/ask/deny`, Codex
   `rules/agent-hats.rules`), never flattened. `build.json` `permissionSources` says which layer
   added each one.
-- Model band: the profile's band intersected with each hat's; the first entry a host offers wins.
+- Model band (`modelBand`): the models and efforts to accept, in order of preference; the first entry
+  a host offers is the one to start with. It is optional. The profile's own band counts; without one,
+  that of the last hat that has one; without any, every model is accepted and settings decide as usual.
+  `hats run` holds each launch to it, whatever the repo you work in asks for (`src/launcher/README.md`).
   Codex: `model` + `model_reasoning_effort` in config.toml. Claude: `model` in settings.json and the
   effort under `modelSettings.<model>.effortLevel`, because Claude ignores a top-level `effortLevel`
-  in user settings for current models. `max` isn't accepted in any Claude settings file, so it goes
-  to the launcher as `CLAUDE_CODE_EFFORT_LEVEL` (`build.json` `hosts.claude-code.launch.env`).
+  in user settings for current models. `max` isn't accepted in any Claude settings file, so
+  only `hats run` sets it.
 - System prompt (`systemPrompt`, `system-prompt*.md`): added to the host's own prompt, never
   replacing it. Claude: a custom output style `output-styles/agent-hats-<profile>.md` selected with
   `outputStyle`, with `keep-coding-instructions` from the profile (default true). Codex:
@@ -220,7 +223,8 @@ blocking Bash for the reviewer subagent.
 A compiled root is Claude's user scope and Codex's user layer, so:
 
 - Claude: a repo's own `.claude/settings.json` or `settings.local.json` sits above the root and can
-  override `model`, `outputStyle`, `modelSettings` and other single values; lists such as
+  override `outputStyle`, `model`, `modelSettings` and other single values (`hats run` holds the model
+  and effort to the model band); lists such as
   permissions merge. Output styles don't reach subagents other than forks. Claude doesn't publish
   its system prompt, so the profile can add to it but not replace it from a root.
 - Codex: a trusted project's `.codex/` layer can override root values the same way. Replacing

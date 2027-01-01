@@ -1,34 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { chooseModel, intersectBand } from '../src/core/band.ts';
-import type { LoadedLayer, ModelBand } from '../src/types.ts';
+import { acceptedBand, chooseModel, describeEntry, inBand } from '../src/core/band.ts';
+import type { ModelBand, ResolvedProfile } from '../src/types.ts';
 import { testCatalog } from './helpers.ts';
 
-const layer = (modelBand?: ModelBand) => ({ modelBand }) as unknown as LoadedLayer;
+describe('acceptedBand', () => {
+  const opus: ModelBand = [{ model: 'claude-opus-5-5' }];
+  const sonnet: ModelBand = [{ model: 'claude-sonnet-5-5' }];
+  const profile = (declaredBand: ModelBand | undefined, ...bands: (ModelBand | undefined)[]) =>
+    ({ declaredBand, layers: bands.map((modelBand) => ({ modelBand })) }) as unknown as ResolvedProfile;
 
-describe('intersectBand', () => {
-  const declared: ModelBand = [
-    { model: 'claude-sonnet-5-5', effort: 'high' },
-    { model: 'claude-opus-5-5', effort: 'high' },
-    { model: 'claude-opus-5-5' },
-    { model: 'gpt-6.1-sol', effort: 'medium' },
-  ];
-
-  it('keeps the profile order and drops what a hat does not accept', () => {
-    expect(intersectBand(declared, [layer([{ model: 'claude-opus-5-5' }])])).toEqual([
-      { model: 'claude-opus-5-5', effort: 'high' },
-      { model: 'claude-opus-5-5' },
-    ]);
+  it("is the profile's own, else the last hat's, else none", () => {
+    expect(acceptedBand(profile(opus, sonnet))).toBe(opus);
+    expect(acceptedBand(profile(undefined, opus, sonnet, undefined))).toBe(sonnet);
+    expect(acceptedBand(profile(undefined, undefined))).toBeUndefined();
   });
+});
 
-  it('treats a hat entry without effort as any effort, and one with effort as exact', () => {
-    expect(intersectBand(declared, [layer([{ model: 'claude-opus-5-5', effort: 'high' }])])).toEqual([
-      { model: 'claude-opus-5-5', effort: 'high' },
-    ]);
-  });
-
-  it('ignores layers without a band and can end empty', () => {
-    expect(intersectBand(declared, [layer(undefined)])).toEqual(declared);
-    expect(intersectBand(declared, [layer([{ model: 'claude-opus-5-5' }]), layer([{ model: 'gpt-6.1-sol' }])])).toEqual([]);
+describe('inBand', () => {
+  const band: ModelBand = [{ model: 'claude-opus-5-5', effort: 'high' }, { model: 'claude-opus-5-5', effort: 'max' }, { model: 'claude-sonnet-5-5' }];
+  it.each([
+    ['claude-opus-5-5', undefined, 'claude-opus-5-5'],
+    ['claude-opus-5-5', 'max', 'claude-opus-5-5 at max'],
+    ['claude-opus-5-5', 'low', undefined],
+    ['claude-sonnet-5-5', 'low', 'claude-sonnet-5-5 at low'],
+    ['opus', 'high', 'claude-opus-5-5 at high'],
+    ['Opus[1m]', undefined, 'claude-opus-5-5[1m]'],
+    ['claude-haiku-5-5', undefined, undefined],
+    ['haiku', undefined, undefined],
+    ['default', undefined, undefined],
+    ['opusplan', undefined, undefined],
+    ['', undefined, undefined],
+  ])('%s at %s gives %s', (model, effort, expected) => {
+    const found = inBand(effort === undefined ? { model } : { model, effort }, band);
+    expect(found && describeEntry(found)).toBe(expected);
   });
 });
 

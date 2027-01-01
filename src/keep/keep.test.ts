@@ -148,61 +148,72 @@ describe('a model or effort picked in a session', () => {
     return buildOne();
   };
 
-  it('stays picked, with a note when it is outside the band', async () => {
+  /** Changes the profile, so the next build has other inputs. */
+  const accept = async (modelBand: unknown) => {
+    await put(join(repo, 'profiles/pm/profile.json'), JSON.stringify({ name: 'pm', hats: ['base'], modelBand }));
+    return buildOne();
+  };
+  const WIDE = [{ model: 'claude-sonnet-5-5', effort: 'medium' }, { model: 'claude-sonnet-5-5', effort: 'high' }, { model: 'claude-opus-5-5', effort: 'max' }, { model: 'gpt-6.1-sol', effort: 'medium' }, { model: 'gpt-6.2-sol' }];
+  const codes = (result: Awaited<ReturnType<typeof buildOne>>) => result.build.findings.map((f) => f.code);
+
+  it('stays picked when the profile accepts it', async () => {
+    await accept(WIDE);
     let result = await pick((s) => (s.modelSettings['claude-sonnet-5-5'].effortLevel = 'high'));
     expect((await claude()).modelSettings).toEqual({ 'claude-sonnet-5-5': { effortLevel: 'high' } });
-    expect(result.kept!.join('\n')).toContain("claude-sonnet-5-5 at high, now the model for claude-code in profile \"pm\", is outside the profile's model band");
-    result = await pick((s) => (s.modelSettings['claude-sonnet-5-5'].effortLevel = 'medium'));
-    expect(result.kept!.join('\n')).not.toContain('outside');
-
-    result = await pick((s) => Object.assign(s, { model: 'opus', modelSettings: { ...s.modelSettings, 'claude-opus-5-6': { effortLevel: 'low' } } }));
-    expect(await claude()).toMatchObject({ model: 'opus', modelSettings: { 'claude-opus-5-6': { effortLevel: 'low' } } });
-    expect(result.build.hosts['claude-code']).toMatchObject({ model: { model: 'opus', effort: 'low' } });
-    expect(result.build.findings.map((f) => f.code)).toContain('model-picked-in-session');
-    expect(await inRepo('profiles/dev/profile.json')).not.toContain('opus');
+    expect(codes(result)).toContain('model-picked-in-session');
+    result = await pick((s) => (s.model = 'opus'));
+    expect(await claude()).toMatchObject({ model: 'claude-opus-5-5' }); // Of the family, the one the profile accepts.
+    expect(result.build.hosts['claude-code']).toMatchObject({ model: { model: 'claude-opus-5-5', effort: 'max' } });
     expect((await buildOne()).kept).toBeUndefined();
-
-    result = await pick((s) => (s.model = 'sonnet'));
-    expect(result.kept!.join('\n')).toContain('may be outside');
   });
 
-  it("goes back to Claude's own default when that is the pick", async () => {
-    await pick((s) => (s.model = 'opus'));
-    await pick((s) => {
-      delete s.model;
-      s.modelSettings['claude-sonnet-5-5'] = {};
-    });
-    await buildOne();
-    expect(await entry('model')).toMatchObject({ action: 'changed', kept: true });
-    expect(await claude()).not.toHaveProperty('model');
-    expect(await claude()).not.toHaveProperty('modelSettings');
-    await pick((s) => (s.model = 'claude-sonnet-5-5'));
+  it("isn't saved when the profile doesn't accept it, and that is said once", async () => {
+    const result = await pick((s) => Object.assign(s, { model: 'haiku', theme: 'light', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'low' }, 'claude-haiku-5-5': { effortLevel: 'low' } } }));
+    expect(result.kept!.join('\n')).toMatch(/not kept.*setting model.*setting modelSettings\.claude-sonnet-5-5\.effortLevel.*the profile's model band doesn't accept it/);
+    expect(await claude()).toMatchObject({ model: 'claude-sonnet-5-5', theme: 'light', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'medium' } } });
+    expect(await inRepo('profiles/pm/settings.claude-code.local.json')).not.toMatch(/haiku|low/);
+    expect((await buildOne()).kept).toBeUndefined();
+    // Claude's "Default" could be any model.
+    await pick((s) => delete s.model);
     expect((await claude()).model).toBe('claude-sonnet-5-5');
   });
 
-  it('keeps the effort a hat set for the model that is picked', async () => {
-    await put(join(repo, 'hats/base/settings.claude-code.json'), JSON.stringify({ modelSettings: { 'claude-fable-5-2': { effortLevel: 'low' } } }));
-    await buildOne();
-    await pick((s) => (s.model = 'claude-fable-5-2'));
-    expect((await claude()).modelSettings['claude-fable-5-2']).toEqual({ effortLevel: 'low' });
+  it('is passed over, and said, once the profile no longer accepts it', async () => {
+    await accept(WIDE);
+    await pick((s) => Object.assign(s, { model: 'claude-opus-5-5' }));
+    const result = await accept(BAND);
+    expect((await claude()).model).toBe('claude-sonnet-5-5');
+    expect(codes(result)).toContain('picked-model-not-accepted');
   });
 
-  it('wins over an effort the launcher would set', async () => {
-    const band = (effort: string) => put(join(repo, 'profiles/pm/profile.json'), JSON.stringify({ name: 'pm', hats: ['base'], modelBand: [{ model: 'claude-opus-5-5', effort }] }));
-    await band('max');
-    const launch = (result: Awaited<ReturnType<typeof buildOne>>) => (result.build.hosts['claude-code'] as any).launch.env;
-    expect(launch(await buildOne())).toEqual({ CLAUDE_CODE_EFFORT_LEVEL: 'max' });
-    expect(launch(await pick((s) => (s.modelSettings = { 'claude-opus-5-5': { effortLevel: 'low' } })))).toBeUndefined();
-    expect((await claude()).modelSettings).toEqual({ 'claude-opus-5-5': { effortLevel: 'low' } });
+  it("goes with what a hat accepts when the profile doesn't say, and with anything when none does", async () => {
+    await accept(undefined);
+    expect(await claude()).not.toHaveProperty('model');
+    await pick((s) => Object.assign(s, { model: 'haiku', modelSettings: { 'claude-haiku-5-5': { effortLevel: 'low' } } }));
+    expect(await claude()).toMatchObject({ model: 'haiku', modelSettings: { 'claude-haiku-5-5': { effortLevel: 'low' } } });
+    await put(join(repo, 'hats/base/settings.claude-code.json'), '{"model":"opus"}');
+    await pick((s) => {
+      delete s.model;
+      s.modelSettings['claude-haiku-5-5'] = {};
+    });
+    await buildOne();
+    expect(await claude()).not.toHaveProperty('model');
+    expect(await claude()).not.toHaveProperty('modelSettings');
+    await put(join(repo, 'hats/base/hat.json'), JSON.stringify({ name: 'base', modelBand: BAND }));
+    await buildOne();
+    expect((await claude()).model).toBe('claude-sonnet-5-5');
   });
 
   it('keeps both of what Codex picked, also when only one changed', async () => {
+    await accept(WIDE);
     const config = join(out, 'pm/.codex/config.toml');
     await writeFile(config, (await inOut('pm/.codex/config.toml')).replace('gpt-6.1-sol', 'gpt-6.2-sol'));
-    const { kept } = await buildOne();
-    expect(kept!.join('\n')).toContain('gpt-6.2-sol at medium');
-    await put(join(repo, 'profiles/pm/profile.json'), JSON.stringify({ name: 'pm', hats: ['base'], modelBand: [BAND[0], { model: 'gpt-6.1-sol', effort: 'high' }] }));
     await buildOne();
+    await accept([{ model: 'gpt-6.1-sol', effort: 'high' }, { model: 'gpt-6.2-sol' }]);
+    expect(parseToml(await inOut('pm/.codex/config.toml'))).toMatchObject({ model: 'gpt-6.2-sol', model_reasoning_effort: 'medium' });
+    await writeFile(config, (await inOut('pm/.codex/config.toml')).replace('gpt-6.2-sol', 'gpt-6-luna').replace('"medium"', '"low"'));
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toContain('setting model, setting model_reasoning_effort');
     expect(parseToml(await inOut('pm/.codex/config.toml'))).toMatchObject({ model: 'gpt-6.2-sol', model_reasoning_effort: 'medium' });
   });
 });

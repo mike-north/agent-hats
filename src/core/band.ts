@@ -1,25 +1,12 @@
-import type { Effort, HarnessCatalog, HostId, LoadedLayer, ModelBand, ModelBandEntry, ModelChoice } from '../types.ts';
+import type { Effort, HarnessCatalog, HostId, ModelBand, ModelBandEntry, ModelChoice, ResolvedProfile } from '../types.ts';
 import { findModel } from './catalog.ts';
 
-/** True when a narrowing entry accepts a profile entry. A narrowing entry without effort accepts any effort. */
-function accepts(narrowing: ModelBandEntry, entry: ModelBandEntry): boolean {
-  if (narrowing.model !== entry.model) return false;
-  if (narrowing.effort === undefined) return true;
-  return narrowing.effort === entry.effort;
-}
-
 /**
- * The profile's band, in the profile's preference order, keeping only entries that every
- * narrowing band accepts. Layers without a band don't narrow.
+ * The models and efforts a profile accepts: the band of the layer nearest to the session that states
+ * one, which is the profile's own, else that of the last hat with one. undefined: it accepts anything.
  */
-export function intersectBand(declared: ModelBand, layers: readonly LoadedLayer[]): ModelBand {
-  let band: ModelBandEntry[] = [...declared];
-  for (const layer of layers) {
-    if (!layer.modelBand) continue;
-    const narrowing = layer.modelBand;
-    band = band.filter((entry) => narrowing.some((n) => accepts(n, entry)));
-  }
-  return band;
+export function acceptedBand(profile: Pick<ResolvedProfile, 'declaredBand' | 'layers'>): ModelBand | undefined {
+  return profile.declaredBand ?? profile.layers.findLast((layer) => layer.modelBand !== undefined)?.modelBand;
 }
 
 export type HostModelResult =
@@ -48,43 +35,50 @@ export function describeEntry(entry: ModelBandEntry): string {
 
 type Obj = Readonly<Record<string, unknown>>;
 const isObj = (value: unknown): value is Obj => value !== null && typeof value === 'object' && !Array.isArray(value);
-/** `claude-opus-5-6[1m]` is the same model with a longer context. */
-const baseModel = (model: string): string => model.replace(/\[1m\]$/, '');
-/** Claude's menu saves `opus` and the like, which stand for the newest version. */
-const isVersionOf = (alias: string, model: string): boolean => /^[a-z]+$/.test(alias) && model.startsWith(`claude-${alias}-`);
 
-/** Claude's model when its settings name none. */
-export const HOST_DEFAULT_MODEL = 'default';
+/** `claude-opus-5-6[1m]` is the same model with a longer context. */
+export const baseModel = (model: string): string => model.replace(/\[1m\]$/, '');
 
 /**
- * What the host uses: the band's choice, or what was picked in a session (`session` is the profile's
- * settings.*.local file). null in Claude's file stands for going back to the host's own default.
+ * What to use for a model and effort someone asks for, or undefined when the band doesn't accept them.
+ * Claude's `opus` and the like stand for its newest version, which the band may not have, so such a name
+ * becomes the band's own model of that family.
  */
-export function pickedModel(host: HostId, session: Obj | undefined, choice: ModelChoice, band: ModelBand): ModelChoice {
-  if (session === undefined) return choice;
-  const model = session.model === null && host === 'claude-code' ? HOST_DEFAULT_MODEL : typeof session.model === 'string' ? session.model : choice.model;
-  const base = baseModel(model);
-  let effort: unknown;
-  if (host === 'codex') effort = session.model_reasoning_effort;
-  else {
-    const perModel = isObj(session.modelSettings) ? session.modelSettings : {};
-    const versions = Object.keys(perModel).filter((name) => isVersionOf(base, name));
-    const own = perModel[Object.hasOwn(perModel, base) || versions.length !== 1 ? base : versions[0]!];
-    if (isObj(own)) effort = own.effortLevel;
-  }
-  if (effort === undefined) effort = base === choice.model ? choice.effort : band.find((entry) => entry.model === base)?.effort;
-  return typeof effort === 'string' ? { model, effort: effort as Effort } : { model };
+export function inBand(ask: ModelChoice, band: ModelBand): ModelChoice | undefined {
+  const base = baseModel(ask.model);
+  const family = /^[a-z]+$/i.test(base) ? `claude-${base.toLowerCase()}-` : undefined;
+  const model = band.find((entry) => entry.model === base)?.model ?? (family && band.find((entry) => entry.model.startsWith(family))?.model);
+  if (!model) return undefined;
+  const named = `${model}${ask.model.slice(base.length)}`;
+  if (ask.effort === undefined) return { model: named };
+  const fits = band.some((entry) => entry.model === model && (entry.effort === undefined || entry.effort === ask.effort));
+  return fits ? { model: named, effort: ask.effort } : undefined;
 }
 
-export const describePick = (pick: ModelChoice): string => (pick.model === HOST_DEFAULT_MODEL ? "Claude's default model" : describeEntry(pick));
+/** The effort for a model of the band when nothing asks for one. */
+export function bandEffort(model: string, choice: ModelChoice, band: ModelBand): Effort | undefined {
+  const base = baseModel(model);
+  return base === baseModel(choice.model) ? choice.effort : band.find((entry) => entry.model === base)?.effort;
+}
 
-/** How a pick relates to the band when it isn't in it; undefined when it is. Ends a sentence. */
-export function outsideBand(pick: ModelChoice, band: ModelBand): string | undefined {
-  if (pick.model === HOST_DEFAULT_MODEL) return "may be outside the profile's model band, because the host chooses the model";
-  const base = baseModel(pick.model);
-  const exact = band.filter((entry) => entry.model === base);
-  const entries = exact.length > 0 ? exact : band.filter((entry) => isVersionOf(base, entry.model));
-  const fits = (entry: ModelBandEntry): boolean => pick.effort === undefined || entry.effort === undefined || entry.effort === pick.effort;
-  if (!entries.some(fits)) return "is outside the profile's model band";
-  return exact.length > 0 ? undefined : "may be outside the profile's model band, because it stands for the newest version";
+/**
+ * The band's choice, or what a session picked instead and the band accepts. `session` is the profile's
+ * settings.*.local file. `refused` names what it holds that the band doesn't accept.
+ */
+export function pickedModel(host: HostId, session: Obj | undefined, choice: ModelChoice, band: ModelBand): { pick: ModelChoice; refused: string[] } {
+  const asked = typeof session?.model === 'string' ? session.model : undefined;
+  const accepted = asked === undefined ? undefined : inBand({ model: asked }, band);
+  const model = accepted?.model ?? choice.model;
+  const refused = asked !== undefined && !accepted ? [asked] : [];
+  let effort: unknown;
+  if (host === 'claude-code') {
+    const own = isObj(session?.modelSettings) ? session.modelSettings[baseModel(model)] : undefined;
+    effort = isObj(own) ? own.effortLevel : undefined;
+  } else if (refused.length === 0) effort = session?.model_reasoning_effort; // Codex picks them as a pair.
+  if (typeof effort === 'string') {
+    if (inBand({ model, effort }, band)) return { pick: { model, effort }, refused };
+    refused.push(describeEntry({ model, effort }));
+  }
+  const usual = bandEffort(model, choice, band);
+  return { pick: usual === undefined ? { model } : { model, effort: usual }, refused };
 }

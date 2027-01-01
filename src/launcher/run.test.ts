@@ -2,7 +2,7 @@
  * Launcher end to end with a fake host: a copy of the fixture repo, a temp HOME standing in for
  * the person's real home, and a spawn seam that plays the host. Never touches a real home.
  */
-import { appendFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -84,7 +84,7 @@ describe('hats run --host claude', () => {
       return 0;
     };
 
-    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--model', 'x'], spawnHost });
+    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--verbose'], spawnHost });
     expect(code).toBe(0);
     expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
 
@@ -96,7 +96,8 @@ describe('hats run --host claude', () => {
     expect(seen?.env.AGENT_HATS_REAL_CLAUDE_DIR).toBe(join(w.home, '.claude'));
     const sessionIdAt = seen?.args.indexOf('--session-id') ?? -1;
     expect(sessionIdAt).toBeGreaterThanOrEqual(0);
-    expect(seen?.args.slice(-2)).toEqual(['--model', 'x']);
+    expect(seen?.args.at(-1)).toBe('--verbose');
+    expect(seen?.args.join(' ')).toContain('--model claude-opus-5-5 --effort high');
 
     // Bookkeeping lives in the real home.
     expect(await readlink(join(root, 'projects'))).toBe(join(w.home, '.claude', 'projects'));
@@ -287,7 +288,7 @@ describe('hats run --host claude', () => {
     };
     const argv = ['run', 'code-reviewer', '--host', 'claude', '--repo', w.repo, '--out', w.out, '--catalog', FIXTURE_CATALOG];
     const seams = { env: w.env, cwd: w.work, contributors: [], log: (l: string) => w.logs.push(l), spawnHost };
-    expect(await launcherMain([...argv, '--', '--settings', '{"model":"x"}'], seams)).toBe(EXIT_HISTORY_AT_RISK);
+    expect(await launcherMain([...argv, '--', '--settings', '{"theme":"dark"}'], seams)).toBe(EXIT_HISTORY_AT_RISK);
     expect(started).toBe(false);
     expect(w.logs.join('\n')).toContain('"cleanupPeriodDays": 36500');
     expect(await launcherMain([...argv, '--', '--settings', `{"cleanupPeriodDays":${KEEP_ALL_DAYS}}`], seams)).toBe(0);
@@ -318,6 +319,24 @@ describe('hats run --host claude', () => {
     // On resume Claude takes a subcommand's name as the next prompt.
     expect(await period(['resume', '--catalog', FIXTURE_CATALOG, '--', 'doctor'])).toBe(KEEP_ALL_DAYS);
     expect(await period([...run, '--', 'mcp', 'list'])).toBeUndefined();
+    // A repo's effort variable takes a --settings of ours too. Claude reads only the last one.
+    await mkdir(join(w.work, '.claude'), { recursive: true });
+    await writeFile(join(w.work, '.claude/settings.json'), '{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"low"}}');
+    expect(await period(run)).toBe(KEEP_ALL_DAYS);
+    expect(JSON.parse(args[args.lastIndexOf('--settings') + 1]!)).toEqual({ cleanupPeriodDays: KEEP_ALL_DAYS, env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' } });
+    // A settings file of the person's can hold secrets, so its content stays off the command line.
+    const mine = { cleanupPeriodDays: KEEP_ALL_DAYS, env: { TOKEN: 'sk-mine' } };
+    await writeFile(join(w.work, 'mine.json'), JSON.stringify(mine));
+    let file = '';
+    const reading: SpawnHost = async (_command, given) => {
+      expect(given.join(' ')).not.toContain('sk-mine');
+      file = given[given.lastIndexOf('--settings') + 1]!;
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...mine, env: { ...mine.env, CLAUDE_CODE_EFFORT_LEVEL: 'high' } });
+      expect((await stat(file)).mode & 0o077).toBe(0);
+      return 0;
+    };
+    expect(await launcherMain([...run, '--', '--settings', 'mine.json'], { ...seams, spawnHost: reading })).toBe(0);
+    await expect(stat(file)).rejects.toThrow('ENOENT');
     // This -p is npx's. The extra period does no harm, but a session id would name a session that never starts.
     await period([...run, '--', 'mcp', 'add', 'web', 'npx', '-p', 'pkg']);
     expect(args).not.toContain('--session-id');

@@ -48,9 +48,8 @@ describe('writeBuild', () => {
     await writeFile(join(out, 'pm', '.codex', 'agents', 'mine.toml'), 'mine');
 
     // narrow pm to Claude only
-    await writeFile(join(repo, 'hats', 'opus-only', 'hat.json'), JSON.stringify({ name: 'opus-only', modelBand: [{ model: 'claude-sonnet-5-5' }] }));
     const profileFile = join(repo, 'profiles', 'pm', 'profile.ts');
-    await writeFile(profileFile, (await readFile(profileFile, 'utf8')).replace("'product-manager']", "'product-manager', 'opus-only']"));
+    await writeFile(profileFile, (await readFile(profileFile, 'utf8')).replace(/modelBand: \[[^\]]*\]/, "modelBand: [{ model: 'claude-sonnet-5-5' }]"));
     const result = await build({ repoDir: repo, outDir: out, profile: 'pm', catalog });
 
     expect(result.build.hosts.codex).toMatchObject({ status: 'skipped', reason: 'no-acceptable-model' });

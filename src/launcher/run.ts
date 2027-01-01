@@ -9,7 +9,8 @@
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { BuildContributor, BuildJson, HostBuildStatus, HostId } from '../types.ts';
@@ -28,6 +29,7 @@ import { carryCodexTrustIn, readTrust, writeBackCodexTrust } from '../sync/codex
 import { assertLinksNotInUse, createSessionHome, type HostHomes, homeOfSession, isLegacyIsolated, parseHome, realTrustFile, resolveSessionHome, sessionNamedByArgs, trustFileOf } from './home.ts';
 import { accountOutDir, accountStateDir, OVERRIDING_AUTH_ENV, remoteControlBlockers, signedInEmail } from './accounts.ts';
 import { ownSkillsOff } from './codex-skills.ts';
+import { modelArgs } from './model-band.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
   type BookkeepingPolicy,
@@ -138,6 +140,8 @@ export interface PreparedLaunch {
   trustedBefore: ReadonlySet<string>;
   notes: string[];
   build: BuildJson;
+  /** Removed when the session ends. */
+  tempDir?: string;
 }
 
 function missingBuildMessage(profile: string, host: HostId, build: BuildJson | undefined, outDir: string): string {
@@ -198,8 +202,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   return result.build;
 }
 
-function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, hostOnlyArgs: readonly string[]) {
-  const user = [...(options.args ?? [])];
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, hostOnlyArgs: readonly string[], user: readonly string[]) {
   const launchArgs = [...(status.launch.args ?? [])];
   let hostSessionId: string | undefined;
   let source: SessionRecord['hostSessionIdSource'] = 'unknown';
@@ -345,6 +348,10 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   const profileOut = join(outDir, options.profile);
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const heldModel = (root: string, launcherSettings?: Readonly<Record<string, unknown>>) =>
+    modelArgs({ build: buildJson, host: options.host, root, cwd, env, args: options.args ?? [], ...(launcherSettings === undefined ? {} : { launcherSettings }) });
+  await heldModel(join(profileOut, HOST_ROOT_DIR[options.host])); // Before anything is written, because it can refuse the launch.
   const rootPath = join(profileOut, HOST_ROOT_DIR[options.host]);
   await mkdir(rootPath, { recursive: true });
   // The same real path every time: Claude keys its Keychain entry to the config folder.
@@ -372,8 +379,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const notes = [...homeNotes, ...login.notes, ...describeLinkOutcomes(linkOutcomes)];
   // Printed now: the links have moved, so if something below stops the launch, the next one can't tell.
   if (home && !home.shared) for (const note of movedAwayNotes(linkOutcomes, options.host, real, home)) log(`hats: ${note}`);
-  const cwd = resolve(options.cwd ?? process.cwd());
   let hostOnlyArgs: string[] = [];
+  let launcherSettings: Readonly<Record<string, unknown>> | undefined;
   if (options.host === 'claude-code') {
     const history = await historyPreflight({
       root,
@@ -385,12 +392,16 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
       now: now(),
     });
     hostOnlyArgs = history.args;
+    launcherSettings = history.settings;
     notes.push(...history.notes);
   } else if (!home?.shared) {
     const skills = await ownSkillsOff({ userHome: real.home, root, cwd, resumedCwd: sessionNamedByArgs(records, 'codex', options.args ?? [])?.cwd, args: options.args ?? [], platform: options.platform ?? process.platform });
     hostOnlyArgs = skills.args;
     notes.push(...skills.notes);
   }
+
+  const model = await heldModel(root, launcherSettings);
+  notes.push(...model.notes);
 
   let trustFile: string | undefined;
   if (syncTrust) {
@@ -425,10 +436,18 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     }
   }
 
+  let tempDir: string | undefined;
+  let settingsArgs: string[] = [];
+  if (model.settings?.secret) {
+    tempDir = await mkdtemp(join(tmpdir(), 'agent-hats-launch-'));
+    settingsArgs = ['--settings', join(tempDir, 'settings.json')];
+    await writeFile(settingsArgs[1]!, model.settings.json, { mode: 0o600 });
+  } else if (model.settings) settingsArgs = ['--settings', model.settings.json];
+
   const id = randomUUID();
-  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, hostOnlyArgs);
+  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, [...hostOnlyArgs, ...model.args, ...settingsArgs], model.userArgs);
   const childEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
+  for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key) && !model.dropEnv.includes(key)) childEnv[key] = value;
   if (remoteControl) {
     const dropped = OVERRIDING_AUTH_ENV.filter((key) => childEnv[key]);
     for (const key of OVERRIDING_AUTH_ENV) delete childEnv[key];
@@ -464,7 +483,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     ...(home ? { home: home.id } : {}),
     ...(isolated ? { isolated: true as const } : {}),
   };
-  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, trustedBefore, notes, build: buildJson };
+  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, trustedBefore, notes, build: buildJson, ...(tempDir === undefined ? {} : { tempDir }) };
 }
 
 export interface FinishResult {
@@ -595,6 +614,14 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
 export async function runProfile(options: RunOptions): Promise<number> {
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const prepared = await prepareLaunch(options);
+  try {
+    return await runPrepared(prepared, options, log);
+  } finally {
+    if (prepared.tempDir) await rm(prepared.tempDir, { recursive: true, force: true });
+  }
+}
+
+async function runPrepared(prepared: PreparedLaunch, options: RunOptions, log: (line: string) => void): Promise<number> {
   for (const note of prepared.notes) log(`hats: ${note}`);
   let code: number | null = null;
   let failure: unknown;

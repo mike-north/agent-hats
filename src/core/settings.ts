@@ -1,6 +1,6 @@
 import { stringify as stringifyToml } from 'smol-toml';
-import type { Finding, HostId, ModelChoice, PermissionFragments, ResolvedProfile } from '../types.ts';
-import { HOST_DEFAULT_MODEL } from './band.ts';
+import type { Finding, HostId, ModelBand, ModelChoice, PermissionFragments, ResolvedProfile } from '../types.ts';
+import { bandEffort, baseModel, inBand } from './band.ts';
 import { canonicalJson } from './hash.ts';
 
 type Obj = Record<string, unknown>;
@@ -99,25 +99,18 @@ export function mergeSettings(
  * Claude Code effort levels a settings file accepts. In user settings (which a compiled root is),
  * Claude ignores a top-level `effortLevel` for Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 and newer,
  * so the level goes under `modelSettings.<model>.effortLevel`. `max` isn't accepted in settings at
- * all, so it goes to the launcher as CLAUDE_CODE_EFFORT_LEVEL. Source: code.claude.com/docs/en
+ * all, so only the launcher can set it, with `--effort`. Source: code.claude.com/docs/en
  * settings-reference (effortLevel, modelSettings) and model-config, read Dec 18 2026.
  */
 const CLAUDE_SETTINGS_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
-
-export interface ModelApplication {
-  findings: Finding[];
-  /** Env vars the launcher must set for the choice to hold. */
-  env: Record<string, string>;
-}
 
 /**
  * Writes the band's choice into the merged settings, first in the file. A layer that set the keys
  * the band owns gets a soft `model-set-in-settings` finding and its value is replaced. `pick` is what a
  * session chose instead (pickedModel in band.ts).
  */
-export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice): ModelApplication {
+export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice, band: ModelBand = [choice]): Finding[] {
   const findings: Finding[] = [];
-  const env: Record<string, string> = {};
   const flag = (source: SettingsSource, path: string, why: string) =>
     findings.push({
       severity: 'soft',
@@ -141,16 +134,15 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
     settings.model = pick.model;
     if (pick.effort !== undefined) settings.model_reasoning_effort = pick.effort;
     Object.assign(settings, rest);
-    return { findings, env };
+    return findings;
   }
 
-  // Claude keeps an effort for each model. What a session set there stands, for whichever model it is.
-  const picked = Object.assign({}, ...sources.map((s) => s.session?.modelSettings).filter(isRecord)) as Obj;
-  const sessionEffort = (model: string): unknown => (isRecord(picked[model]) ? (picked[model] as Obj).effortLevel : undefined);
-  const sessionTop = sources.map((s) => s.session?.effortLevel).findLast((level) => typeof level === 'string');
+  // Claude keeps an effort for each model, so a session may have set some for models other than the pick.
+  const session = Object.assign({}, ...sources.map((s) => s.session?.modelSettings).filter(isRecord)) as Obj;
+  const sessionEffort = (model: string): unknown => (isRecord(session[model]) ? (session[model] as Obj).effortLevel : undefined);
   for (const source of sources) {
     if (source.settings.model !== undefined && source.session?.model === undefined) flag(source, 'model', "the profile's model band decides it, so that value is replaced.");
-    if (source.settings.effortLevel !== undefined && source.session?.effortLevel === undefined) {
+    if (source.settings.effortLevel !== undefined) {
       flag(source, 'effortLevel', "Claude ignores a top-level effortLevel in user settings for current models, and the band sets effort, so it is dropped.");
     }
     const ms = source.settings.modelSettings;
@@ -162,30 +154,42 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   delete rest.model;
   delete rest.effortLevel;
   clear(settings);
-  if (pick.model !== HOST_DEFAULT_MODEL) settings.model = pick.model;
-  if (sessionTop !== undefined) settings.effortLevel = sessionTop;
+  settings.model = pick.model;
   Object.assign(settings, rest);
-  const modelSettings: Obj = isRecord(settings.modelSettings) ? { ...settings.modelSettings } : {};
-  const setEffort = (model: string, effort: string | undefined): void => {
-    const entry: Obj = isRecord(modelSettings[model]) ? { ...(modelSettings[model] as Obj) } : {};
+  const setEffort = (model: string, effort: unknown): void => {
+    const all: Obj = isRecord(settings.modelSettings) ? { ...settings.modelSettings } : {};
+    const entry: Obj = isRecord(all[model]) ? { ...(all[model] as Obj) } : {};
     delete entry.effortLevel;
-    if (effort !== undefined) entry.effortLevel = effort;
-    if (Object.keys(entry).length > 0) modelSettings[model] = entry;
-    else delete modelSettings[model];
+    // `max` can't be in settings. The launcher passes every pick as flags, that one too.
+    if (typeof effort === 'string' && CLAUDE_SETTINGS_EFFORTS.has(effort)) entry.effortLevel = effort;
+    if (Object.keys(entry).length > 0) all[model] = entry;
+    else delete all[model];
+    if (Object.keys(all).length > 0) settings.modelSettings = all;
+    else delete settings.modelSettings;
   };
-  const inSettings = (effort: string | undefined): string | undefined => (effort !== undefined && CLAUDE_SETTINGS_EFFORTS.has(effort) ? effort : undefined);
-  setEffort(choice.model, inSettings(choice.effort));
-  const model = pick.model.replace(/\[1m\]$/, '');
-  if (pick.effort !== undefined && (Object.hasOwn(picked, model) || model.startsWith('claude-'))) setEffort(model, inSettings(pick.effort));
-  for (const name of Object.keys(picked)) {
-    const effort = sessionEffort(name);
-    if (effort !== undefined) setEffort(name, typeof effort === 'string' ? effort : undefined);
+  for (const model of Object.keys(session)) {
+    const effort = sessionEffort(model);
+    if (effort !== undefined) setEffort(model, typeof effort === 'string' && inBand({ model, effort }, band) ? effort : bandEffort(model, choice, band));
   }
-  // Only for an effort the settings can't hold. It would win over anything picked in a session.
-  if (pick.effort !== undefined && inSettings(pick.effort) === undefined) env.CLAUDE_CODE_EFFORT_LEVEL = pick.effort;
-  if (Object.keys(modelSettings).length > 0) settings.modelSettings = modelSettings;
+  setEffort(choice.model, choice.effort);
+  if (pick.effort !== undefined || sessionEffort(baseModel(pick.model)) !== undefined) setEffort(baseModel(pick.model), pick.effort);
+  return findings;
+}
+
+/**
+ * For a profile that accepts any model: the layers' settings decide, and a session's pick is one of them.
+ * null in Claude's local file stands for a key that a session took out, to use the host's own default.
+ */
+export function dropPickedDefaults(settings: Obj): void {
+  for (const key of ['model', 'effortLevel']) if (settings[key] === null) delete settings[key];
+  if (!isRecord(settings.modelSettings)) return;
+  const all: Obj = {};
+  for (const [model, entry] of Object.entries(settings.modelSettings)) {
+    if (!isRecord(entry) || entry.effortLevel !== null) all[model] = entry;
+    else if (Object.keys(entry).length > 1) all[model] = Object.fromEntries(Object.entries(entry).filter(([key]) => key !== 'effortLevel'));
+  }
+  if (Object.keys(all).length > 0) settings.modelSettings = all;
   else delete settings.modelSettings;
-  return { findings, env };
 }
 
 function clear(obj: Obj): void {

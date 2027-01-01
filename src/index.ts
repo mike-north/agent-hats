@@ -6,7 +6,7 @@ export { build, buildAll, type BuildOptions } from './core/build.ts';
 export { resolveProfile, listProfiles, listHats, parsePluginRef, loadLayer } from './core/load.ts';
 export { checkFreshness, checkMarketplaces, readBuildJson, defaultGit, type Freshness, type GitRunner, type MarketplaceCheck } from './core/freshness.ts';
 export { DEFAULT_CATALOG, loadCatalog, validateCatalog, catalogHash, findModel } from './core/catalog.ts';
-export { intersectBand, chooseModel } from './core/band.ts';
+export { acceptedBand, chooseModel } from './core/band.ts';
 export { composeInstructions } from './core/instructions.ts';
 export { composeSystemPrompt, outputStyleName } from './core/system-prompt.ts';
 export { mergeSettings } from './core/settings.ts';
