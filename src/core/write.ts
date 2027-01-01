@@ -178,7 +178,7 @@ function asBuiltNow(applied: readonly FileChange[], last: AsBuilt | undefined): 
     files[change.path] = sha256(change.content);
     if (compared.has(change.path)) text[change.path] = typeof change.content === 'string' ? change.content : new TextDecoder().decode(change.content);
   }
-  return { schema: 1, files, text, ...(last?.mcpServers === undefined ? {} : { mcpServers: last.mcpServers }) };
+  return { schema: 1, files, text, ...(last?.ownServers === undefined ? {} : { ownServers: last.ownServers }) };
 }
 
 function previousFiles(previous: BuildJson | undefined, host: HostId): readonly string[] {

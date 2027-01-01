@@ -8,7 +8,7 @@ import { CLAUDE_MCP_FILE } from '../content/paths.ts';
 import { defaultContributors } from '../contributors.ts';
 import { build } from '../core/build.ts';
 import { syncHatMcpServers } from '../sync/hat-mcp.ts';
-import { ownInstructions } from './keep.ts';
+import { keepChanges, ownInstructions } from './keep.ts';
 import { readChanges } from './record.ts';
 import { applyChange, diffSettings } from './settings-diff.ts';
 
@@ -408,6 +408,7 @@ describe('something a session removed', () => {
     await buildOne();
     for (const root of ['.claude', '.codex']) await rm(join(out, 'pm', root, 'skills/own'), { recursive: true });
     await editJson('pm/.claude/settings.json', (s) => {
+      s.cleanupPeriodDays = 36500; // The launcher's, so the file wasn't reset.
       delete s.env.A;
       delete s.permissions.deny;
     });
@@ -426,6 +427,7 @@ describe('something a session removed', () => {
     await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base'], modelBand: BAND, permissions: { 'claude-code': { deny: ['WebFetch'] } } }));
     await buildOne();
     await editJson('pm/.claude/settings.json', (s) => {
+      s.cleanupPeriodDays = 36500;
       s.permissions = {};
       s.language = 'fr';
     });
@@ -439,7 +441,7 @@ describe('something a session removed', () => {
 
   it('and added back is there again', async () => {
     const without = async (edit: (s: any) => void) => {
-      await editJson('pm/.claude/settings.json', edit);
+      await editJson('pm/.claude/settings.json', (s) => edit(Object.assign(s, { cleanupPeriodDays: 36500 })));
       await buildOne();
     };
     await without((s) => delete s.permissions);
@@ -486,7 +488,7 @@ describe('something a session removed', () => {
     expect((await buildOne()).kept).toBeUndefined();
     // Nor does one that was reset and had a server added, or an older one put back.
     await put(join(out, 'pm/.claude/.claude.json'), '{"mcpServers":{"new":{"command":"n"}}}');
-    expect((await buildOne()).kept ?? []).toEqual([]);
+    expect((await buildOne()).kept).toEqual([expect.stringMatching(/^kept in hat "pm": mcp-server new \(/)]);
     await launch();
     await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"},"later":{"command":"l"}}}');
     await buildOne();
@@ -497,7 +499,197 @@ describe('something a session removed', () => {
   });
 });
 
+describe('what a session added in Claude reaches Codex too', () => {
+  const shared = async () => JSON.parse(await inRepo('layers/pm/settings.local.json'));
+  const config = async () => parseToml(await inOut('pm/.codex/config.toml')) as any;
+  const launch = () => syncHatMcpServers({ serversFile: join(out, 'pm/.claude', CLAUDE_MCP_FILE), hatFile: join(out, 'pm/.claude/.claude.json') });
+  const servers = (edit: (s: any) => void) => editJson('pm/.claude/.claude.json', (s) => edit((s.mcpServers ??= {})));
+
+  it('an MCP server, also when it is changed and taken out again', async () => {
+    await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"}}}');
+    await buildOne();
+    await launch();
+    await servers((s) => {
+      s.gh = { type: 'stdio', command: 'gh', args: [], env: { T: 'secret' } };
+      s.dir = { command: '${CLAUDE_PROJECT_DIR}/x' };
+      s.bad = { command: 'x', args: 'no' };
+    });
+    const { kept } = await buildOne();
+    expect(kept).toEqual([expect.stringMatching(/^kept in hat "pm": mcp-server gh \(/)]);
+    expect(await shared()).toEqual({ mcpServers: { gh: { type: 'stdio', command: 'gh', args: [], env: { T: 'secret' } } } });
+    for (const file of [join(repo, 'layers/pm/settings.local.json'), join(out, 'pm/.claude', CLAUDE_MCP_FILE)]) expect((await stat(file)).mode & 0o077, file).toBe(0);
+    expect(await inRepo('layers/pm/.gitignore')).toContain('/*.local.json');
+    expect((await config()).mcp_servers.gh).toMatchObject({ command: 'gh', env: { T: 'secret' } });
+    expect(await entry('gh')).not.toHaveProperty('only');
+    for (const name of ['dir', 'bad']) expect(await entry(name)).toMatchObject({ in: 'host', only: 'claude-code', kept: true });
+    expect(await launch()).toEqual([]);
+    expect((await buildOne()).kept).toBeUndefined();
+
+    await servers((s) => {
+      s.gh.command = 'gh2';
+      s.b = { command: 'mine' };
+    });
+    await buildOne();
+    expect(await launch()).toEqual([]);
+    expect((await config()).mcp_servers).toMatchObject({ gh: { command: 'gh2' }, b: { command: 'mine' } });
+    await servers((s) => {
+      delete s.gh;
+      delete s.b;
+    });
+    await buildOne();
+    await launch();
+    expect(Object.keys(JSON.parse(await inOut('pm/.claude/.claude.json')).mcpServers)).toEqual(['dir', 'bad']);
+    expect(await config()).not.toHaveProperty('mcp_servers');
+    expect(await exists(join(repo, 'layers/pm/settings.local.json'))).toBe(false);
+    expect(JSON.parse(await inRepo('layers/pm/omit.local.json'))).toEqual({ mcpServers: ['b'] });
+  });
+
+  it('and one changed to what Codex cannot have is still taken out of both', async () => {
+    await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"}}}');
+    const launchHere = async () => syncHatMcpServers({ serversFile: join(out, 'pm/.claude', CLAUDE_MCP_FILE), hatFile: join(out, 'pm/.claude/.claude.json'), own: JSON.parse(await inOut('pm/as-built.json')).ownServers });
+    await buildOne();
+    await launchHere();
+    await servers((s) => (s.k = { command: 'k' }));
+    await buildOne();
+    await launchHere();
+    const sse = { type: 'sse', url: 'https://x.test/sse' };
+    await servers((s) => Object.assign(s, { k: sse, b: sse }));
+    expect((await buildOne()).kept).toEqual([expect.stringMatching(/mcp-server b, mcp-server k: Codex can't have it|mcp-server k, mcp-server b: Codex can't have it/)]);
+    for (let i = 0; i < 2; i++) {
+      expect(await launchHere()).toEqual([]);
+      expect(JSON.parse(await inOut('pm/.claude/.claude.json')).mcpServers).toEqual({ k: sse, b: sse });
+      await touchLayer();
+      expect((await buildOne()).kept).toBeUndefined();
+    }
+    await servers((s) => {
+      delete s.k;
+      delete s.b;
+    });
+    await buildOne();
+    await launchHere();
+    expect(JSON.parse(await inOut('pm/.claude/.claude.json')).mcpServers).toEqual({});
+    expect(await config()).not.toHaveProperty('mcp_servers');
+  });
+
+  it('but not in place of a server of the same name from another account, or one Codex cannot have', async () => {
+    await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"}}}');
+    await buildOne();
+    await launch();
+    await servers((s) => (s.gh = { command: 'gh', env: { T: 'one' } }));
+    await buildOne();
+    // Another account's root: its .claude.json has its own server of that name, which never came from the hat.
+    const other = join(out, '.accounts/work');
+    const buildOther = () => buildOne('pm', other);
+    const file = join(other, 'pm/.claude/.claude.json');
+    const launchOther = async () => syncHatMcpServers({ serversFile: join(other, 'pm/.claude', CLAUDE_MCP_FILE), hatFile: file, own: JSON.parse(await readFile(join(other, 'pm/as-built.json'), 'utf8')).ownServers });
+    await buildOther();
+    const mine = { gh: { command: 'gh', env: { T: 'two' } }, b: { command: 'mine' }, old: { type: 'sse', url: 'https://x.test/sse' } };
+    await put(file, JSON.stringify({ mcpServers: mine }));
+    const { kept } = await buildOther();
+    expect(kept).toEqual([expect.stringMatching(/^only in this \.claude\.json: mcp-server gh, mcp-server b: the hat already has another/)]);
+    expect(kept!.join()).not.toContain('two');
+    for (let i = 0; i < 2; i++) {
+      expect(await launchOther()).toEqual([]);
+      expect(JSON.parse(await readFile(file, 'utf8')).mcpServers).toEqual(mine);
+      await touchLayer();
+      expect((await buildOther()).kept).toBeUndefined();
+    }
+    expect(await shared()).toEqual({ mcpServers: { gh: { command: 'gh', env: { T: 'one' } } } });
+    expect(await entry('old')).toMatchObject({ in: 'host', only: 'claude-code' });
+    // Taken out there, the hat's comes instead, and stays everywhere else.
+    await put(file, '{"mcpServers":{}}');
+    await buildOther();
+    await launchOther();
+    expect(JSON.parse(await readFile(file, 'utf8')).mcpServers).toEqual({ gh: { command: 'gh', env: { T: 'one' } }, b: { command: 'b' } });
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+  });
+
+  it('a hook beside the hat\'s own hooks/claude.yaml', async () => {
+    await put(join(repo, 'layers/pm/hooks/claude.yaml'), 'hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: yaml\n');
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => s.hooks.Stop.push({ hooks: [{ type: 'command', command: 'new' }] }));
+    await buildOne();
+    await touchLayer();
+    expect((await buildOne()).kept).toBeUndefined();
+    for (const hooks of [JSON.parse(await inOut('pm/.claude/settings.json')).hooks, (await config()).hooks]) expect(hooks.Stop.map((g: any) => g.hooks[0].command)).toEqual(['yaml', 'new']);
+  });
+
+  it('a hook, unless it is only for Claude', async () => {
+    const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ hooks: { Stop: [hook('claude-only')] } }));
+    await put(join(repo, 'layers/base/hooks/hooks.json'), JSON.stringify({ hooks: { Stop: [hook('both')] } }));
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => s.hooks.Stop.push(hook('new'), hook('$CLAUDE_PROJECT_DIR/x')));
+    await editJson('pm/.claude/settings.json', (s) => (s.hooks.PreToolUse = [{ hooks: [{ type: 'command', command: 'block', if: 'Bash(rm:*)' }] }]));
+    await buildOne();
+    expect((await config()).hooks).not.toHaveProperty('PreToolUse');
+    expect(await inOut('pm/.claude/settings.json')).toContain('block');
+    const commands = async () => [JSON.parse(await inOut('pm/.claude/settings.json')).hooks.Stop, (await config()).hooks?.Stop ?? []].map((list) => list.map((g: any) => g.hooks[0].command).sort());
+    expect(await commands()).toEqual([['$CLAUDE_PROJECT_DIR/x', 'both', 'claude-only', 'new'], ['both', 'new']]);
+    await editJson('pm/.claude/settings.json', (s) => {
+      s.hooks.Stop = s.hooks.Stop.filter((g: any) => !['both', 'new'].includes(g.hooks[0].command));
+    });
+    await buildOne();
+    expect(await commands()).toEqual([['$CLAUDE_PROJECT_DIR/x', 'claude-only'], []]);
+    await editJson('pm/.claude/settings.json', (s) => (s.hooks.Stop.find((g: any) => g.hooks[0].command === 'claude-only').hooks[0].command = 'edited'));
+    await buildOne();
+    expect(await commands()).toEqual([['$CLAUDE_PROJECT_DIR/x', 'edited'], []]);
+  });
+
+  it('and what stays in Codex is recorded as such', async () => {
+    await writeFile(join(out, 'pm/.codex/config.toml'), `${await inOut('pm/.codex/config.toml')}\n[mcp_servers.bar]\ncommand = "node"\n`);
+    await put(join(out, 'pm/.codex/agents/mine.toml'), 'name = "mine"\n');
+    await buildOne();
+    await buildOne();
+    expect(await entry('bar')).toMatchObject({ host: 'codex', only: 'codex', kept: true });
+    expect(await entry('mine')).toMatchObject({ host: 'codex', kind: 'subagent', only: 'codex', in: 'host' });
+    expect(await exists(join(out, 'pm/.codex/agents/mine.toml'))).toBe(true);
+  });
+});
+
 describe('what looks removed but only went missing', () => {
+  it('comes back when a file was reset and then saved again, deny rules first of all', async () => {
+    const DENY = ['Bash(rm:*)', 'WebFetch'];
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ env: { A: '1' }, permissions: { deny: DENY } }));
+    const save = async (next: object, options: object = {}) => {
+      await buildOne();
+      const settings = JSON.parse(await inOut('pm/.claude/settings.json'));
+      await writeFile(join(out, 'pm/.claude/settings.json'), JSON.stringify(typeof next === 'function' ? next(settings) : next));
+      const { lines } = await keepChanges({ repoDir: repo, hat: 'pm', hatOutDir: join(out, 'pm'), ...options });
+      await touchLayer();
+      await buildOne();
+      return lines.join('\n');
+    };
+    const now = async () => JSON.parse(await inOut('pm/.claude/settings.json'));
+    const LOOKS = 'looks like it was reset';
+    // Without the launcher's period there is no telling, so what protects stays unless it shows that it was taken out.
+    expect(await save({ permissions: { allow: ['Bash(ls)'] } })).toContain(LOOKS);
+    expect(await now()).toMatchObject({ env: { A: '1' }, permissions: { allow: expect.arrayContaining(['Bash(ls)']), deny: DENY } });
+    expect(await save({ model: (await now()).model, language: 'fr' })).toContain(LOOKS);
+    expect(await save((s: any) => ({ ...s, permissions: { allow: s.permissions.allow } }))).toContain(LOOKS);
+    // One that was there is missing now: a reset for sure, even with a list that looks edited.
+    expect(await save({ permissions: { deny: ['WebFetch'] } }, { periodWritten: true })).toContain(LOOKS);
+    expect((await now()).permissions.deny).toEqual(DENY);
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+    // And these are removals.
+    expect(await save((s: any) => ({ ...s, permissions: { ...s.permissions, deny: ['WebFetch'] } }))).not.toContain(LOOKS);
+    expect((await now()).permissions.deny).toEqual(['WebFetch']);
+    expect(await save((s: any) => ({ ...s, cleanupPeriodDays: 36500, permissions: { allow: s.permissions.allow } }), { periodWritten: true })).not.toContain(LOOKS);
+    expect((await now()).permissions).not.toHaveProperty('deny');
+  });
+
+  it('but not when everything was edited in one launched session', async () => {
+    const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] }, hooks: { Stop: [hook('a1'), hook('b1')] } }));
+    await buildOne();
+    const settings = join(out, 'pm/.claude/settings.json');
+    await writeFile(settings, JSON.stringify({ cleanupPeriodDays: 36500, permissions: { deny: ['Bash(rm -rf:*)'] }, hooks: { Stop: [hook('a2'), hook('b2')] } }));
+    expect((await buildOne()).kept!.join()).not.toContain('reset');
+    const now = JSON.parse(await readFile(settings, 'utf8'));
+    expect(now.permissions).toEqual({ deny: ['Bash(rm -rf:*)'] });
+    expect(now.hooks.Stop.map((g: any) => g.hooks[0].command)).toEqual(['a2', 'b2']);
+  });
+
   it('comes back when Claude takes out a rule it does not accept, and is said once', async () => {
     const good = ['WebFetch(*)', 'WebSearch(*)', '*', 'mcp__srv__*'];
     const bad = ['WebFetch(domain:https://x.com/a)', 'Bash(:*)', 'WebFetch(https://x.com/*)', 'Write(src/*:*)', 'mcp__srv__tool(arg)', 'WebSearch(foo *)', 'Bash()', 'webFetch'];
@@ -601,7 +793,7 @@ describe("an edit of something a layer brings", () => {
     expect(kept!.join('\n')).toBe(`kept in hat "pm": rule style, hook hooks.Stop (in ${join(repo, 'layers/pm')})`);
     await touchLayer();
     await buildOne();
-    expect(JSON.parse(await inOut('pm/.claude/settings.json')).hooks.Stop).toEqual([hook('b', 5), hook('a', 9)]);
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).hooks.Stop).toEqual(expect.arrayContaining([hook('b', 5), hook('a', 9)]));
     expect(await inOut('pm/.claude/rules/agent-hats/02-pm/style.md')).toBe('My rule.');
     expect(await exists(join(out, 'pm/.claude/rules/agent-hats/01-base/style.md'))).toBe(false);
     expect(await entry('style')).toMatchObject({ replaces: 'base' });

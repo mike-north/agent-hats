@@ -19,7 +19,7 @@ import { buildLocked } from '../core/build.ts';
 import { HatBusyError, withHatLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { readAsBuilt } from '../core/as-built.ts';
-import { canCompare, hasSettings, keepChanges } from '../keep/index.ts';
+import { canCompare, hasSettings, keepChanges, looksReset } from '../keep/index.ts';
 import { assertIsHat, loadRepoConfig } from '../core/load.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { extractAllowlisted, mergeAllowlisted, readClaudeJson, syncClaudeJsonIn, trustedSet, writeBackClaudeTrust } from '../sync/claude-json.ts';
@@ -137,6 +137,8 @@ export interface PreparedLaunch {
   record: SessionRecord;
   /** The file folder trust is written back to; undefined when this launch syncs none. */
   trustFile: string | undefined;
+  /** Whether the launcher wrote a transcript period in the root's settings.json, which a file that is reset loses. */
+  periodWritten: boolean;
   /** Folders the hat trusted when the session started; only later grants are written back. */
   trustedBefore: ReadonlySet<string>;
   notes: string[];
@@ -155,13 +157,17 @@ function missingBuildMessage(hat: string, host: HostId, build: BuildJson | undef
 }
 
 export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
-  if (options.rebuild === 'never') {
-    const existing = await readBuildJson(join(outDir, options.hat));
-    if (existing && !(await hasSettings(join(outDir, options.hat), existing, [options.host]))) {
-      throw new MissingBuildError(`The settings file is missing from the build of hat "${options.hat}" in ${outDir}, so a session would start without what its layers set. Launch it once without --no-rebuild.`);
-    }
-    return existing;
+  const build = await readyBuild(options, outDir, log);
+  const hatOut = join(outDir, options.hat);
+  // Also for a build used because the hat was busy, or couldn't be read or compared.
+  if (build && (!(await hasSettings(hatOut, build, [options.host])) || (await looksReset(hatOut, options.host)))) {
+    throw new MissingBuildError(`A settings file is missing from the build of hat "${options.hat}" in ${outDir}, or was reset, so a session would start without what its layers set. ${options.rebuild === 'never' ? 'Launch it once without --no-rebuild.' : 'It is written again at the next launch that can build the hat.'}`);
   }
+  return build;
+}
+
+async function readyBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
+  if (options.rebuild === 'never') return readBuildJson(join(outDir, options.hat));
   try {
     return await withHatLock(options.repoDir, options.hat, () => freshBuildLocked(options, outDir, log), 20_000);
   } catch (error) {
@@ -195,9 +201,13 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
     fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
     reasons = check.reasons ?? [];
     const existing = await readBuildJson(hatOut);
-    if (existing && (!(await hasSettings(hatOut, existing)) || (await readAsBuilt(hatOut))?.reset)) {
+    const asBuilt = await readAsBuilt(hatOut);
+    if (existing && (!(await hasSettings(hatOut, existing)) || asBuilt?.reset)) {
       fresh = false;
       reasons = [...reasons, 'a settings file is missing from the build, or was reset'];
+    } else if (fresh && asBuilt?.kept) {
+      fresh = false;
+      reasons = ['what was kept from this build may have been changed or removed since'];
     }
   } catch (error) {
     const existing = await readBuildJson(hatOut);
@@ -396,6 +406,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   // Printed now: the links have moved, so if something below stops the launch, the next one can't tell.
   if (home && !home.shared) for (const note of movedAwayNotes(linkOutcomes, options.host, real, home)) log(`hats: ${note}`);
   let hostOnlyArgs: string[] = [];
+  let periodWritten = false;
   let launcherSettings: Readonly<Record<string, unknown>> | undefined;
   if (options.host === 'claude-code') {
     const history = await historyPreflight({
@@ -410,6 +421,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     hostOnlyArgs = history.args;
     launcherSettings = history.settings;
     notes.push(...history.notes);
+    periodWritten = history.written === true;
   } else if (!home?.shared) {
     const skills = await ownSkillsOff({ userHome: real.home, root, cwd, resumedCwd: sessionNamedByArgs(records, 'codex', options.args ?? [])?.cwd, args: options.args ?? [], platform: options.platform ?? process.platform });
     hostOnlyArgs = skills.args;
@@ -437,7 +449,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
 
   // Not part of trust sync: these come from the layers, not from your own config.
   if (options.host === 'claude-code') {
-    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), hatFile: join(root, '.claude.json') })));
+    const own = (await readAsBuilt(hatOut))?.ownServers ?? {};
+    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), hatFile: join(root, '.claude.json'), own })));
   }
 
   if (remoteControl) {
@@ -499,7 +512,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     ...(home ? { home: home.id } : {}),
     ...(isolated ? { isolated: true as const } : {}),
   };
-  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, trustedBefore, notes, build: buildJson, ...(tempDir === undefined ? {} : { tempDir }) };
+  return { command: hostBinary(options.host, env), args, env: childEnv, cwd, root, real, login, links, linkOutcomes, record, trustFile, trustedBefore, notes, build: buildJson, periodWritten, ...(tempDir === undefined ? {} : { tempDir }) };
 }
 
 export interface FinishResult {
@@ -535,7 +548,7 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
     try {
       const { repoDir, hat } = prepared.record;
       const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
-      notes.push(...(await withHatLock(repoDir, hat, () => keepChanges({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog }))).lines);
+      notes.push(...(await withHatLock(repoDir, hat, () => keepChanges({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog, periodWritten: prepared.periodWritten }))).lines);
     } catch (error) {
       notes.push(`couldn't keep what the session changed yet; the next launch tries again: ${(error as Error).message}`);
     }
@@ -619,7 +632,7 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
       }
       const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
       if (!lines.length) return [];
-      return [`changed in this hat's .claude.json while the session ran (this run copied none of it to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
+      return [`changed in this hat's .claude.json while the session ran (apart from MCP servers the hat keeps, none of it was copied to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
     } catch {
       return failed;
     }

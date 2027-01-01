@@ -2,7 +2,7 @@
  * A layer's own content, one item at a time: which skills, commands, subagents, hooks, MCP servers and
  * supporting files a layer folder holds, in one host's form.
  */
-import { LAYER_ROOT_OF_REF, LAYER_ROOT_REF, PLUGIN_ROOT_REF, contentDir } from './paths.ts';
+import { LAYER_ROOT_OF_REF, LAYER_ROOT_REF, PLUGIN_ROOT_REF, SHARED_LOCAL_FILE, contentDir } from './paths.ts';
 import { isTemplate, TEMPLATE_SUFFIX } from '../core/templates.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { projectPlugin } from '../plugins/project.ts';
@@ -11,7 +11,7 @@ import type { Finding, HostId, LoadedLayer } from '../types.ts';
 import { HOST_ROOT_ENV } from '../types.ts';
 
 /** Top-level entries of a layer folder that this module reads. */
-export const CONTENT_ENTRIES: readonly string[] = ['skills', 'agents', 'commands', 'hooks', 'scripts', '.mcp.json'];
+export const CONTENT_ENTRIES: readonly string[] = ['skills', 'agents', 'commands', 'hooks', 'scripts', '.mcp.json', SHARED_LOCAL_FILE];
 
 export interface NamedItem {
   /** The name the host knows it by. Two items of one name can't both load. */
@@ -86,10 +86,23 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     const path = file.path.slice(0, -TEMPLATE_SUFFIX.length);
     return { ...file, path, content: new TextEncoder().encode(layer.templates!.get(path)!) };
   });
-  if (tree.length === 0) return findings.length > 0 ? { hosts, findings } : undefined;
+  let added: Record<string, unknown> | undefined;
+  const local = tree.find((file) => file.path === SHARED_LOCAL_FILE);
+  if (local !== undefined) {
+    tree = tree.filter((file) => file !== local);
+    added = jsonObject(decode(local.content));
+    const wrong = localProblem(added);
+    if (wrong !== undefined) {
+      hard('layer-local-invalid', `${SHARED_LOCAL_FILE} ${wrong}; repair it, or delete it to lose what sessions added there`, SHARED_LOCAL_FILE);
+      return { hosts, findings };
+    }
+    tree = withLocal(tree, '.mcp.json', 'mcpServers', added!);
+  }
+  if (tree.length === 0 && added === undefined) return findings.length > 0 ? { hosts, findings } : undefined;
   for (const path of ignoredFiles(tree)) soft('layer-content-ignored', `${path} is not something either host loads from there, so it is left out`, path);
 
-  const projected = await projectPlugin({
+  // With nothing but what sessions added there is no plugin to project.
+  const projected = tree.length === 0 ? { hosts: { 'claude-code': [], codex: [] } as Record<HostId, Tree | undefined> } : await projectPlugin({
     name: layer.name,
     version: '',
     layer: layer.name,
@@ -103,7 +116,8 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     const files = projected.hosts[host];
     if (files === undefined) continue;
     const problem = (code: string, message: string, path: string): void => hard(code, message, path, [host]);
-    const placed = files.map((file) => resolveLayerRoot(file, layer, host));
+    // After the projection, which makes hooks.json from hooks/claude.yaml.
+    const placed = withLocal(files, 'hooks/hooks.json', 'hooks', added ?? {}).map((file) => resolveLayerRoot(file, layer, host));
     for (const file of placed) {
       if (!isTextFile(file.path) || !PLUGIN_ROOT_REF.test(decode(file.content))) continue;
       const runs = file.path === 'hooks/hooks.json' || file.path === '.mcp.json';
@@ -128,6 +142,45 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     };
   }
   return { hosts, findings };
+}
+
+function jsonObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return isRecord(parsed) ? parsed : undefined;
+  } catch {
+    return undefined; // The parser's own message can quote a secret from the file.
+  }
+}
+
+function localProblem(added: Record<string, unknown> | undefined): string | undefined {
+  if (added === undefined) return 'is not a JSON object';
+  const { mcpServers: servers = {}, hooks = {} } = added;
+  if (!isRecord(servers) || !isRecord(hooks) || Object.values(hooks).some((groups) => !Array.isArray(groups))) return 'must hold "mcpServers" by name and lists of "hooks" by event';
+  for (const [name, server] of Object.entries(servers)) {
+    const wrong = isRecord(server) ? serverProblem(name, server) : 'is not an object';
+    if (wrong !== undefined) return `has a server ${name} that ${wrong}`;
+  }
+  for (const [event, groups] of Object.entries(hooks as Record<string, unknown[]>)) {
+    const wrong = groups.map(hookGroupProblem).find((message) => message !== undefined);
+    if (wrong !== undefined) return `has a ${event} entry that ${wrong}`;
+  }
+  return undefined;
+}
+
+/** The tree with what sessions added put into one of the files someone writes: a server takes the place of one of its name, hooks add up. */
+function withLocal(tree: Tree, path: string, key: 'mcpServers' | 'hooks', added: Record<string, unknown>): Tree {
+  if (!isRecord(added[key])) return tree;
+  const file = tree.find((f) => f.path === path);
+  const json = file === undefined ? {} : jsonObject(decode(file.content));
+  if (json === undefined || (json[key] !== undefined && !isRecord(json[key]))) return tree; // Reported when that file is read.
+  const all: Record<string, unknown> = { ...(json[key] as Record<string, unknown> | undefined) };
+  for (const [name, value] of Object.entries(added[key])) {
+    const prior = all[name];
+    all[name] = key === 'hooks' && Array.isArray(prior) && Array.isArray(value) ? [...prior, ...value] : value;
+  }
+  const content = new TextEncoder().encode(JSON.stringify({ ...json, [key]: all }));
+  return [...tree.filter((f) => f !== file), { ...file, path, content }];
 }
 
 /** `${LAYER_ROOT}` becomes the folder that holds the layer's hooks/ and scripts/ in the compiled root. */
@@ -250,7 +303,7 @@ function hookGroups(tree: Tree, problem: (code: string, message: string, path: s
 }
 
 /** The shapes both hosts insist on. One wrong hook can stop a host from reading the whole settings file. */
-function hookGroupProblem(group: unknown): string | undefined {
+export function hookGroupProblem(group: unknown): string | undefined {
   if (!isRecord(group) || !Array.isArray(group['hooks'])) return 'needs a "hooks" list';
   if (group['matcher'] !== undefined && typeof group['matcher'] !== 'string') return 'has a matcher that is not text';
   for (const handler of group['hooks']) {
@@ -306,7 +359,7 @@ const REQUIRED_BY_HOOK_TYPE: Readonly<Record<string, readonly string[]>> = {
 const KNOWN_HOOK_FIELDS: ReadonlySet<string> = new Set(['type', ...Object.keys(HOOK_FIELDS), ...Object.values(REQUIRED_BY_HOOK_TYPE).flat()]);
 
 /** What keeps a server from starting in either host. Codex would refuse its whole config over it. */
-function serverProblem(name: string, server: Record<string, unknown>): string | undefined {
+export function serverProblem(name: string, server: Record<string, unknown>): string | undefined {
   if (name === '__proto__') return 'has a name that can\'t be used';
   const { command, url, type } = server;
   if (type !== undefined && typeof type !== 'string') return 'has a type that is not text';
@@ -346,12 +399,8 @@ function mcpServers(tree: Tree, problem: (code: string, message: string, path: s
 function parseObject(tree: Tree, path: string, problem: (code: string, message: string, path: string) => void): Record<string, unknown> | undefined {
   const text = treeText(tree, path);
   if (text === undefined) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (isRecord(parsed)) return parsed;
-  } catch {
-    // Reported below. The parser's own message can quote a secret from the file.
-  }
+  const parsed = jsonObject(text);
+  if (parsed !== undefined) return parsed;
   problem(path === '.mcp.json' ? 'layer-mcp-invalid' : 'layer-hooks-invalid', `${path} is not a JSON object`, path);
   return undefined;
 }

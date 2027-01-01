@@ -143,6 +143,42 @@ describe('hats run --host claude', () => {
     expect(w.logs.join('\n')).toContain('a settings file is missing from the build');
   });
 
+  it('does not start on a reset file it cannot write again, so its own period never makes that look whole', async () => {
+    const w = await world();
+    const run = (rebuild: 'auto' | 'never') => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', rebuild, spawnHost: async () => 0 });
+    const settings = join(w.out, 'code-reviewer/.claude/settings.json');
+    await run('auto');
+    const built = JSON.parse(await readFile(settings, 'utf8'));
+    for (const left of [{}, { model: built.model }]) {
+      await writeFile(settings, JSON.stringify(left));
+      await expect(run('never')).rejects.toThrow(/was reset/);
+      expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(left);
+      await run('auto');
+      expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
+    }
+    // One the person changed by hand starts.
+    await writeFile(settings, JSON.stringify({ ...built, language: 'fr' }));
+    await run('never');
+  });
+
+  it('drops what was kept from a build and then taken out of the hat elsewhere', async () => {
+    const w = await world();
+    const launch = () => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: async () => 0 });
+    const settings = join(w.out, 'code-reviewer/.claude/settings.json');
+    await launch();
+    const json = JSON.parse(await readFile(settings, 'utf8'));
+    await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: async () => {
+      await writeFile(settings, JSON.stringify({ ...json, permissions: { ...json.permissions, allow: [...(json.permissions?.allow ?? []), 'Bash(danger:*)'] } }));
+      return 0;
+    } });
+    await rm(join(w.repo, 'layers/code-reviewer/settings.claude-code.local.json')); // As a session in another copy does.
+    await launch();
+    expect(await readFile(settings, 'utf8')).not.toContain('danger');
+    const before = w.logs.length;
+    await launch();
+    expect(w.logs.slice(before).join('\n')).not.toContain('rebuilding');
+  });
+
   it('keeps the login across a rebuild', async () => {
     const w = await world();
     const play: SpawnHost = async (_c, _a, { env }) => {
