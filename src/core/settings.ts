@@ -1,5 +1,6 @@
 import { stringify as stringifyToml } from 'smol-toml';
 import type { Finding, HostId, ModelChoice, PermissionFragments, ResolvedProfile } from '../types.ts';
+import { HOST_DEFAULT_MODEL } from './band.ts';
 import { canonicalJson } from './hash.ts';
 
 type Obj = Record<string, unknown>;
@@ -111,9 +112,10 @@ export interface ModelApplication {
 
 /**
  * Writes the band's choice into the merged settings, first in the file. A layer that set the keys
- * the band owns gets a soft `model-set-in-settings` finding and its value is replaced.
+ * the band owns gets a soft `model-set-in-settings` finding and its value is replaced. `pick` is what a
+ * session chose instead (pickedModel in band.ts).
  */
-export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[]): ModelApplication {
+export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice): ModelApplication {
   const findings: Finding[] = [];
   const env: Record<string, string> = {};
   const flag = (source: SettingsSource, path: string, why: string) =>
@@ -129,26 +131,30 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   if (host === 'codex') {
     for (const source of sources) {
       for (const key of ['model', 'model_reasoning_effort']) {
-        if (source.settings[key] !== undefined) flag(source, key, "the profile's model band decides it, so that value is replaced.");
+        if (source.settings[key] !== undefined && source.session?.[key] === undefined) flag(source, key, "the profile's model band decides it, so that value is replaced.");
       }
     }
     const rest = { ...settings };
     delete rest.model;
     delete rest.model_reasoning_effort;
     clear(settings);
-    settings.model = choice.model;
-    if (choice.effort !== undefined) settings.model_reasoning_effort = choice.effort;
+    settings.model = pick.model;
+    if (pick.effort !== undefined) settings.model_reasoning_effort = pick.effort;
     Object.assign(settings, rest);
     return { findings, env };
   }
 
+  // Claude keeps an effort for each model. What a session set there stands, for whichever model it is.
+  const picked = Object.assign({}, ...sources.map((s) => s.session?.modelSettings).filter(isRecord)) as Obj;
+  const sessionEffort = (model: string): unknown => (isRecord(picked[model]) ? (picked[model] as Obj).effortLevel : undefined);
+  const sessionTop = sources.map((s) => s.session?.effortLevel).findLast((level) => typeof level === 'string');
   for (const source of sources) {
-    if (source.settings.model !== undefined) flag(source, 'model', "the profile's model band decides it, so that value is replaced.");
-    if (source.settings.effortLevel !== undefined) {
+    if (source.settings.model !== undefined && source.session?.model === undefined) flag(source, 'model', "the profile's model band decides it, so that value is replaced.");
+    if (source.settings.effortLevel !== undefined && source.session?.effortLevel === undefined) {
       flag(source, 'effortLevel', "Claude ignores a top-level effortLevel in user settings for current models, and the band sets effort, so it is dropped.");
     }
     const ms = source.settings.modelSettings;
-    if (isRecord(ms) && isRecord(ms[choice.model]) && (ms[choice.model] as Obj).effortLevel !== undefined) {
+    if (isRecord(ms) && isRecord(ms[choice.model]) && (ms[choice.model] as Obj).effortLevel !== undefined && sessionEffort(choice.model) === undefined) {
       flag(source, `modelSettings.${choice.model}.effortLevel`, "the profile's model band decides it, so that value is replaced.");
     }
   }
@@ -156,18 +162,27 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   delete rest.model;
   delete rest.effortLevel;
   clear(settings);
-  settings.model = choice.model;
+  if (pick.model !== HOST_DEFAULT_MODEL) settings.model = pick.model;
+  if (sessionTop !== undefined) settings.effortLevel = sessionTop;
   Object.assign(settings, rest);
   const modelSettings: Obj = isRecord(settings.modelSettings) ? { ...settings.modelSettings } : {};
-  const entry: Obj = isRecord(modelSettings[choice.model]) ? { ...(modelSettings[choice.model] as Obj) } : {};
-  delete entry.effortLevel;
-  if (choice.effort !== undefined && CLAUDE_SETTINGS_EFFORTS.has(choice.effort)) {
-    entry.effortLevel = choice.effort;
-  } else if (choice.effort !== undefined) {
-    env.CLAUDE_CODE_EFFORT_LEVEL = choice.effort;
+  const setEffort = (model: string, effort: string | undefined): void => {
+    const entry: Obj = isRecord(modelSettings[model]) ? { ...(modelSettings[model] as Obj) } : {};
+    delete entry.effortLevel;
+    if (effort !== undefined) entry.effortLevel = effort;
+    if (Object.keys(entry).length > 0) modelSettings[model] = entry;
+    else delete modelSettings[model];
+  };
+  const inSettings = (effort: string | undefined): string | undefined => (effort !== undefined && CLAUDE_SETTINGS_EFFORTS.has(effort) ? effort : undefined);
+  setEffort(choice.model, inSettings(choice.effort));
+  const model = pick.model.replace(/\[1m\]$/, '');
+  if (Object.hasOwn(picked, model) || model.startsWith('claude-')) setEffort(model, inSettings(pick.effort));
+  for (const name of Object.keys(picked)) {
+    const effort = sessionEffort(name);
+    if (effort !== undefined) setEffort(name, typeof effort === 'string' ? effort : undefined);
   }
-  if (Object.keys(entry).length > 0) modelSettings[choice.model] = entry;
-  else delete modelSettings[choice.model];
+  // Only for an effort the settings can't hold. It would win over anything picked in a session.
+  if (pick.effort !== undefined && inSettings(pick.effort) === undefined) env.CLAUDE_CODE_EFFORT_LEVEL = pick.effort;
   if (Object.keys(modelSettings).length > 0) settings.modelSettings = modelSettings;
   else delete settings.modelSettings;
   return { findings, env };

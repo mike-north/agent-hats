@@ -67,5 +67,22 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       expect(theirs.includes('wornskill'), 'wornskill').toBe(false);
       expect(theirs.includes('file-deferred-bug'), 'file-deferred-bug').toBe(false);
     }, 120_000);
+
+    it('starts with the model and effort that were picked, also after a rebuild', async () => {
+      // What /model saves, as seen with Claude Code 2.1.358 and Codex 0.180.0.
+      const file = join(world.out, host === 'claude' ? 'p/.claude/settings.json' : 'p/.codex/config.toml');
+      const text = await readFile(file, 'utf8');
+      const [model, effort] = host === 'claude' ? ['claude-opus-5-5', 'high'] : ['gpt-6.1-astra', 'high'];
+      if (host === 'claude') await writeFile(file, JSON.stringify({ ...JSON.parse(text), model, modelSettings: { ...JSON.parse(text).modelSettings, [model]: { effortLevel: effort } } }));
+      else await writeFile(file, text.replace(/^model = .*$/m, `model = "${model}"`).replace(/^model_reasoning_effort = .*$/m, `model_reasoning_effort = "${effort}"`));
+      await put('hats/base/instructions.md', 'The hats changed again.');
+      const before = (await readLog(world)).length;
+      const p = run(world, host, 'p', { steps: [] }, [], repo);
+      expect(p.code, p.output).toBe(0);
+      expect(p.output).toContain("outside the profile's model band");
+      const main = (await readLog(world)).slice(before).find((entry) => JSON.stringify(entry).includes('The hats changed again'));
+      expect(main?.model).toBe(model);
+      expect(JSON.stringify(main?.body)).toMatch(new RegExp(`"effort":"${effort}"`));
+    }, 60_000);
   });
 }

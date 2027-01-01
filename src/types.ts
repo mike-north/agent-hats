@@ -332,7 +332,7 @@ export interface ModelChoice {
 export interface ContributorContext {
   host: HostId;
   profile: ResolvedProfile;
-  /** The band entry chosen for this host. */
+  /** The band entry chosen for this host, or what a session picked instead. */
   model: ModelChoice;
   /** Absolute path of out/<profile>/ (may not exist yet; do not write directly). */
   profileOutDir: string;

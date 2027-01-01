@@ -28,6 +28,12 @@ is one value: a session's replaces the hats'. An MCP server or plugin is kept as
 What a session set on a server, provider or marketplace that the hats later drop or change so that it no
 longer works is left out of the build and reported (`session-setting-unused`).
 
+A model or effort picked with `/model` or `/effort` is used instead of the band's from then on, also
+outside the band: one line says so when that happens, and each build reports it
+(`model-picked-in-session`). Picking Claude's "Default", or the effort "auto", is written down as `null`.
+Take the lines out of the `settings.*.local.*` file to go back to the band. Claude doesn't save the
+effort `max`, or a pick for one session only, so those end with the session.
+
 The profile is compiled with the changes on a copy before they land, using marketplaces as last
 fetched. A new file that would stop the build stays in the root, where the host deals with it as it
 would for a user. A setting that would is left out, and the others are kept.
@@ -54,7 +60,7 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 - **Removing what a hat brings**, or what you wrote in the profile by hand: a skill, a permission, a
   setting. Hats only add. Turning something off is a setting of its own, so that is kept.
 - **Editing a hat's instructions, rules file or hook in place.** A profile's version would load beside it.
-- **Model and effort**, which the model band decides, and the setting the profile's system prompt uses.
+- **The setting the profile's system prompt uses.**
 - **`cleanupPeriodDays`**, which the launcher sets so that no session deletes shared history. Nothing is said.
 - **A setting that would stop the profile from building.**
 - **Editing a file the build converted**, such as a skill with `${HAT_ROOT}` or a Codex subagent: the

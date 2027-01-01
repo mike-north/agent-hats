@@ -140,23 +140,81 @@ describe('a change made in a session', () => {
   });
 });
 
+describe('a model or effort picked in a session', () => {
+  const claude = async () => JSON.parse(await inOut('pm/.claude/settings.json'));
+  const pick = async (edit: (s: any) => void) => {
+    await editJson('pm/.claude/settings.json', edit);
+    await touchLayer();
+    return buildOne();
+  };
+
+  it('stays picked, with a note when it is outside the band', async () => {
+    let result = await pick((s) => (s.modelSettings['claude-sonnet-5-5'].effortLevel = 'high'));
+    expect((await claude()).modelSettings).toEqual({ 'claude-sonnet-5-5': { effortLevel: 'high' } });
+    expect(result.kept!.join('\n')).toContain("claude-sonnet-5-5 at high, now the model for claude-code in profile \"pm\", is outside the profile's model band");
+    result = await pick((s) => (s.modelSettings['claude-sonnet-5-5'].effortLevel = 'medium'));
+    expect(result.kept!.join('\n')).not.toContain('outside');
+
+    result = await pick((s) => Object.assign(s, { model: 'opus', modelSettings: { ...s.modelSettings, 'claude-opus-5-6': { effortLevel: 'low' } } }));
+    expect(await claude()).toMatchObject({ model: 'opus', modelSettings: { 'claude-opus-5-6': { effortLevel: 'low' } } });
+    expect(result.build.hosts['claude-code']).toMatchObject({ model: { model: 'opus', effort: 'low' } });
+    expect(result.build.findings.map((f) => f.code)).toContain('model-picked-in-session');
+    expect(await inRepo('profiles/dev/profile.json')).not.toContain('opus');
+    expect((await buildOne()).kept).toBeUndefined();
+
+    result = await pick((s) => (s.model = 'sonnet'));
+    expect(result.kept!.join('\n')).toContain('may be outside');
+  });
+
+  it("goes back to Claude's own default when that is the pick", async () => {
+    await pick((s) => (s.model = 'opus'));
+    await pick((s) => {
+      delete s.model;
+      s.modelSettings['claude-sonnet-5-5'] = {};
+    });
+    await buildOne();
+    expect(await claude()).not.toHaveProperty('model');
+    expect(await claude()).not.toHaveProperty('modelSettings');
+    await pick((s) => (s.model = 'claude-sonnet-5-5'));
+    expect((await claude()).model).toBe('claude-sonnet-5-5');
+  });
+
+  it('wins over an effort the launcher would set', async () => {
+    const band = (effort: string) => put(join(repo, 'profiles/pm/profile.json'), JSON.stringify({ name: 'pm', hats: ['base'], modelBand: [{ model: 'claude-opus-5-5', effort }] }));
+    await band('max');
+    const launch = (result: Awaited<ReturnType<typeof buildOne>>) => (result.build.hosts['claude-code'] as any).launch.env;
+    expect(launch(await buildOne())).toEqual({ CLAUDE_CODE_EFFORT_LEVEL: 'max' });
+    expect(launch(await pick((s) => (s.modelSettings = { 'claude-opus-5-5': { effortLevel: 'low' } })))).toBeUndefined();
+    expect((await claude()).modelSettings).toEqual({ 'claude-opus-5-5': { effortLevel: 'low' } });
+  });
+
+  it('keeps both of what Codex picked, also when only one changed', async () => {
+    const config = join(out, 'pm/.codex/config.toml');
+    await writeFile(config, (await inOut('pm/.codex/config.toml')).replace('gpt-6.1-sol', 'gpt-6.2-sol'));
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toContain('gpt-6.2-sol at medium');
+    await put(join(repo, 'profiles/pm/profile.json'), JSON.stringify({ name: 'pm', hats: ['base'], modelBand: [BAND[0], { model: 'gpt-6.1-sol', effort: 'high' }] }));
+    await buildOne();
+    expect(parseToml(await inOut('pm/.codex/config.toml'))).toMatchObject({ model: 'gpt-6.2-sol', model_reasoning_effort: 'medium' });
+  });
+});
+
 describe('what a session cannot change in the profile', () => {
   it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       s.permissions.allow = [];
-      s.model = 'claude-opus-5-5';
     });
     await rm(join(out, 'pm/.claude/skills/review'), { recursive: true });
     await writeFile(join(out, 'pm/.claude/rules/agent-hats/01-base/style.md'), 'My rule.');
     await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace('Base text.', 'My text.'));
     await touchLayer();
     const { kept } = await buildOne();
-    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ model: 'claude-sonnet-5-5', permissions: { allow: ['Read'] } });
+    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ permissions: { allow: ['Read'] } });
     expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('base review');
     expect(await inOut('pm/replaced/.claude/rules/agent-hats/01-base/style.md')).toBe('My rule.');
     expect(await inOut('pm/replaced/.claude/CLAUDE.md')).toContain('My text.');
     const said = kept!.join('\n');
-    for (const name of ['permission allow removed', 'setting model', 'skill review removed', 'rule style', 'CLAUDE.md']) expect(said).toContain(name);
+    for (const name of ['permission allow removed', 'skill review removed', 'rule style', 'CLAUDE.md']) expect(said).toContain(name);
     expect(await entry('review')).toMatchObject({ action: 'removed', kept: false });
     expect((await buildOne()).kept).toBeUndefined(); // Said once.
   });
@@ -306,6 +364,11 @@ describe('cases that lost or broke something once', () => {
     await put(join(repo, 'profiles/pm/skills/b/docs/r.md'), 'r');
     await symlink('docs/r.md', join(repo, 'profiles/pm/skills/b/ref.md'));
     await symlink(join(repo, 'profiles/pm/skills/b/docs/r.md'), join(repo, 'profiles/pm/skills/b/abs.md'));
+    await put(join(repo, 'profiles/pm/skills/b/node_modules/p/doc.md'), 'doc');
+    await symlink('node_modules/p/doc.md', join(repo, 'profiles/pm/skills/b/skipped.md'));
+    await put(join(repo, 'profiles/pm/skills/b/deep/er/x.md'), 'x');
+    await symlink('deep/er', join(repo, 'profiles/pm/skills/b/short'));
+    await symlink('short/../../docs/r.md', join(repo, 'profiles/pm/skills/b/up.md'));
     expect((await buildOne()).failed).toBe(false);
     await put(join(out, 'pm/.claude/skills/n/SKILL.md'), '---\nname: n\ndescription: Use when: the user asks\n---\nx\n');
     await put(join(out, 'pm/.claude/skills/ok/SKILL.md'), skill('ok', 'x'));
@@ -345,6 +408,19 @@ describe('cases that lost or broke something once', () => {
     await editJson('pm/.claude/settings.json', (s) => delete s.allowedMcpServers);
     await buildOne();
     expect(JSON.parse(await inOut('pm/.claude/settings.json'))).not.toHaveProperty('allowedMcpServers');
+  });
+
+  it("leaves another output folder's entry when an empty list is taken out", async () => {
+    const other = join(repo, 'out2');
+    await editJson('pm/.claude/settings.json', (s) => (s.deniedMcpServers = []));
+    await buildOne();
+    await buildOne('pm', other);
+    const file = join(other, 'pm/.claude/settings.json');
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), deniedMcpServers: [{ serverName: 'evil' }] }));
+    await buildOne('pm', other);
+    await editJson('pm/.claude/settings.json', (s) => delete s.deniedMcpServers);
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).deniedMcpServers).toEqual([{ serverName: 'evil' }]);
   });
 
   it("keeps an adjustment of Codex's built-in Bedrock provider, which has no name", async () => {
