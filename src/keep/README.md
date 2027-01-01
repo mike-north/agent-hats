@@ -16,7 +16,8 @@ A hat can have several copies in an output folder, one for each account. Setting
 there, because its session is open or crashed. A launch, a build and the end of a session take those in too, in the
 order the settings files were written, so that an older one can't undo a newer one later. The rest of what changed there,
 such as files and MCP servers, waits for that copy's own launch, build or session end, so if two copies changed the same
-skill or server, the one compared last counts. Copies in other output folders aren't looked at.
+server, the one compared last counts; of a skill, the first, and the other is copied to `replaced/`. A hook or setting that names the copy's own folder waits too, because it may run a
+file from there. Copies in other output folders aren't looked at.
 
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |

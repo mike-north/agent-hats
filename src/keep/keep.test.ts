@@ -649,6 +649,24 @@ describe('what a session added in Claude reaches Codex too', () => {
 });
 
 describe('copies of one hat', () => {
+  it('leaves a hook that may need a file of its copy for that copy', async () => {
+    const other = join(out, '.accounts/work');
+    await buildOne('pm', other);
+    const hook = (command: string) => ({ Stop: [{ hooks: [{ type: 'command', command }] }] });
+    await editJson('pm/.claude/settings.json', (s) => (s.hooks = hook('"$CLAUDE_CONFIG_DIR/skills/z/g.sh"')));
+    await put(join(out, 'pm/.claude/skills/z/SKILL.md'), skill('z', 'x'));
+    expect((await buildOne('pm', other)).kept).toBeUndefined();
+    expect((await buildOne()).kept!.join()).toMatch(/skill z.*hook|hook.*skill z/);
+    await buildOne('pm', other);
+    // Also when one takes the place of another. The rest doesn't wait.
+    await editJson('pm/.claude/settings.json', (s) => (s.hooks = hook('"$CLAUDE_CONFIG_DIR/skills/z/new.sh"')));
+    await writeFile(join(out, 'pm/.claude/settings.json'), `${JSON.stringify(JSON.parse(await inOut('pm/.claude/settings.json')), null, 2)}\n`);
+    expect((await buildOne('pm', other)).kept).toBeUndefined();
+    await buildOne();
+    await writeFile(join(out, 'pm/.claude/settings.json'), (await inOut('pm/.claude/settings.json')).replace('{', '{\n  "language": "fr",'));
+    expect((await buildOne('pm', other)).kept!.join()).toContain('setting language');
+  });
+
   it('leaves servers to the copy they were changed in, since no file says when that was', async () => {
     const other = join(out, '.accounts/work');
     await buildOne('pm', other);
