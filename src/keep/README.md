@@ -154,7 +154,7 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 - **Editing what no instructions file holds**: in AGENTS.md the first line, a heading with a layer's name or a rule; in
   CLAUDE.md the line `@AGENTS.md`; in either, text from a definition. Also an edit made after the hat or a layer changed
   but before it was rebuilt, one that leaves nothing of what the layers say, one that takes out all of the hat's own file
-  while that stands in for the layers' (theirs would come back), and the second of two different edits of
+  while that stands in for the layers' (theirs would come back; to get them, delete the hat's file), and the second of two different edits of
   the same file, one in each host.
 - **Removing what the hat's definition sets, what the build adds, or what is in one of the hat's own files in another
   form**: a template, TOML, YAML, a hook with `${LAYER_ROOT}` or a linked file. Take it out there.

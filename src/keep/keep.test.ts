@@ -535,7 +535,9 @@ describe('an edit inside CLAUDE.md or AGENTS.md', () => {
     for (const [path, line] of [[AGENTS, 'Mine.'], [CLAUDE, 'Mine for Claude.'], [CODEX, 'Mine for Codex.']] as const) {
       await buildOne();
       await edit(path, line, '');
-      expect(await keep()).toMatch(/^not kept.*get its layers' back/);
+      const said = await keep();
+      expect(said).toMatch(/^not kept.*get its layers' back/);
+      expect(said).toContain(`delete ${join(repo, 'layers/pm', path === CODEX ? 'AGENTS.codex.md' : path === CLAUDE ? 'CLAUDE.md' : 'AGENTS.md')}`);
     }
     for (const [file, content] of Object.entries(own)) expect(await inRepo(`layers/pm/${file}`)).toBe(content);
     await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base', 'more'], omit: { instructions: ['base', 'more'] } }));
