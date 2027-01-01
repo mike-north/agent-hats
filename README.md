@@ -245,8 +245,8 @@ has it, and hats built on this one get it too. No other hat or layer does, and n
 session and before each build. `hats build` does too.
 
 - Skills, subagents, commands, rules files and text added to CLAUDE.md or AGENTS.md go into the
-  hat's folder, beside what you wrote there. Added text goes to both hosts. Editing a layer's skill, subagent, command or rules file gives the
-  hat a version of its own.
+  hat's folder, beside what you wrote there. Added text goes to both hosts. Editing a layer's skill, subagent, command, rules file or
+  instructions gives the hat a version of its own, and later changes in the layer don't reach that.
 - MCP servers (`claude mcp add --scope user`) and hooks you add in Claude Code go into `settings.local.json` there, and
   Codex gets them at its next launch. What you add in Codex stays with Codex for now.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
@@ -258,8 +258,9 @@ session and before each build. `hats build` does too.
   `omit.local.json`; delete the line there to get it back. Something the hat itself had moves to `out/<hat>/replaced/hat/`.
 - `changes.local.json` lists what was changed, where it landed and which layers it could move to.
 
-**Not kept past the next rebuild:** editing a layer's instructions in place, and removing what the hat's own
-definition sets. `hats run` says so, and an edited file is copied to `out/<hat>/replaced/` first.
+**Not kept past the next rebuild:** removing what the hat's own definition sets, and editing what isn't from an
+instructions file in AGENTS.md or CLAUDE.md, such as a rule in AGENTS.md. `hats run` says so, and an edited file is
+copied to `out/<hat>/replaced/` first.
 Details: `src/keep/README.md`.
 
 ## Run

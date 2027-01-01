@@ -424,6 +424,187 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
   });
 });
 
+describe('an edit inside CLAUDE.md or AGENTS.md', () => {
+  const CLAUDE = 'pm/.claude/CLAUDE.md';
+  const AGENTS = 'pm/.claude/AGENTS.md';
+  const CODEX = 'pm/.codex/AGENTS.md';
+  const edit = async (path: string, from: string | RegExp, to: string) => {
+    const now = await inOut(path);
+    expect(now).toMatch(from);
+    await writeFile(join(out, path), now.replace(from, () => to));
+  };
+  /** Builds twice, and once more with another input, so what was kept is what the sources say. */
+  const keep = async () => {
+    const { kept = [] } = await buildOne();
+    await put(join(repo, 'layers/base/rules/style.md'), `Rule ${Math.random()}.`);
+    expect((await buildOne()).kept).toBeUndefined();
+    return kept.join('\n');
+  };
+  const files = async () => (await readdir(join(repo, 'layers/pm'))).filter((name) => /^(AGENTS|CLAUDE)/.test(name)).sort();
+  const LONG = '# Base\n\nUse npm.\n\n## Tests\n\nRun them.\nAlways.\n';
+  beforeEach(async () => {
+    await put(join(repo, 'layers/base/AGENTS.md'), LONG);
+    await put(join(repo, 'layers/base/AGENTS.added.md'), 'Base added.');
+    await put(join(repo, 'layers/base/CLAUDE.md'), '@AGENTS.md\n\nBase for Claude.');
+    await put(join(repo, 'layers/more/layer.json'), JSON.stringify({ name: 'more' }));
+    await put(join(repo, 'layers/more/AGENTS.md'), 'More text.');
+    await put(join(repo, 'layers/more/AGENTS.codex.md'), 'Codex only.');
+    await put(join(repo, 'layers/more/CLAUDE.md'), 'More for Claude.');
+    await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base', 'more'] }));
+    await rm(join(repo, 'layers/pm/AGENTS.md.tmpl'));
+  });
+
+  it("of a layer's text gives the hat its own version, and includes the rest", async () => {
+    await buildOne();
+    await edit(AGENTS, 'Use npm.', 'Use pnpm, not {{ include x }}.');
+    expect(await keep()).toMatch(/^kept in hat "pm": AGENTS\.md/);
+    expect(await files()).toEqual(['AGENTS.md.tmpl']);
+    expect(await inRepo('layers/pm/AGENTS.md.tmpl')).toBe(`${LONG.replace('Use npm.', 'Use pnpm, not \\{{ include x }}.').trim()}\n\n{{ include base/AGENTS.added.md }}\n\n{{ include more/AGENTS.md }}\n`);
+    for (const path of [AGENTS, CODEX]) {
+      expect(await inOut(path)).toContain('Use pnpm, not {{ include x }}.');
+      expect(await inOut(path)).not.toContain('Use npm.');
+      for (const once of ['More text.', 'Base added.']) expect((await inOut(path)).split(once)).toHaveLength(2);
+    }
+    expect(await inOut(CODEX)).toContain('Codex only.');
+    expect(await inOut(CLAUDE)).toContain('Base for Claude.');
+    expect(await inRepo('layers/base/AGENTS.md')).toBe(LONG);
+    expect(await entry('AGENTS.md')).toMatchObject({ kept: true, in: 'AGENTS.md.tmpl' });
+    expect(await entry('AGENTS.md')).not.toHaveProperty('only');
+
+    // The next one is in the hat's own template. What it includes still follows its layer.
+    await put(join(repo, 'layers/more/AGENTS.md'), 'More text, newer.');
+    await buildOne();
+    await edit(CODEX, 'Always.', 'Never.');
+    await keep();
+    expect(await inRepo('layers/pm/AGENTS.md.tmpl')).toMatch(/Never\.\n\n\{\{ include base\/AGENTS\.added\.md \}\}\n\n\{\{ include more\/AGENTS\.md \}\}\n$/);
+    expect(await inOut(AGENTS)).toMatch(/Never\.\n\nBase added\.\n\nMore text, newer\./);
+    expect(await readdir(join(out, 'pm/replaced/hat'))).toContain('AGENTS.md.tmpl');
+  });
+
+  it('of text one host has stays with that host', async () => {
+    await put(join(repo, 'layers/pm/CLAUDE.md'), '@AGENTS.md\n');
+    await buildOne();
+    await edit(CODEX, 'Codex only.', 'Only here.');
+    await edit(CLAUDE, 'Base for Claude.', 'For Claude.');
+    await keep();
+    expect(await files()).toEqual(['AGENTS.codex.md.tmpl', 'CLAUDE.md.tmpl']);
+    expect(await inRepo('layers/pm/AGENTS.codex.md.tmpl')).toBe('Only here.\n');
+    expect(await inRepo('layers/pm/CLAUDE.md.tmpl')).toBe('@AGENTS.md\n\nFor Claude.\n\n{{ include more/CLAUDE.md }}\n');
+    expect(await inOut(CLAUDE)).toMatch(/^@AGENTS\.md\n[^]*For Claude\.\n\nMore for Claude\.\n$/);
+    expect(await entry('AGENTS.md')).toMatchObject({ only: 'codex' });
+    expect(await entry('CLAUDE.md')).toMatchObject({ only: 'claude-code' });
+  });
+
+  it("of the hat's own file or template goes there, and an edited include is written out", async () => {
+    await put(join(repo, 'layers/pm/AGENTS.md.tmpl'), '\nMine \\{{ include y }}.\n\n{{ include more/AGENTS.md }}\n\nBetween.\n\n{{ include base/AGENTS.md#Tests }}\n\nEnd.\n');
+    await put(join(repo, 'layers/pm/CLAUDE.md'), '  Indented.\n\n@AGENTS.md\n\nFor Claude.\n\nLast.  \n\n@./AGENTS.md\n');
+    await buildOne();
+    await edit(AGENTS, 'Between.', 'In between.');
+    await edit(AGENTS, 'Run them.', 'Run some.');
+    await writeFile(join(out, AGENTS), `${await inOut(AGENTS)}\nAdded too.\n`);
+    await edit(CLAUDE, 'For Claude.', 'For Claude Code.');
+    expect(await keep()).not.toContain('not kept');
+    expect(await inRepo('layers/pm/AGENTS.md.tmpl')).toBe('\nMine \\{{ include y }}.\n\n{{ include more/AGENTS.md }}\n\nIn between.\n\n## Tests\n\nRun some.\nAlways.\n\nEnd.\n');
+    expect(await inRepo('layers/pm/CLAUDE.md')).toBe('  Indented.\n\n@AGENTS.md\n\nFor Claude Code.\n\nLast.  \n\n@./AGENTS.md\n');
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('Added too.\n');
+    expect(await inOut(CODEX)).toMatch(/Run some\.[^]*Added too\./);
+  });
+
+  it("changes what sessions added to the hat along with a layer's text", async () => {
+    await put(join(repo, 'layers/pm/AGENTS.added.md'), 'One.\nTwo.\n');
+    await buildOne();
+    await edit(AGENTS, 'Use npm.', 'Use pnpm.');
+    await edit(AGENTS, 'One.', 'Changed.');
+    expect(await keep()).not.toContain('not kept');
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('Changed.\nTwo.\n');
+    expect(await inOut(CODEX)).toMatch(/Use pnpm\.[^]*Changed\.\nTwo\./);
+  });
+
+  it('leaves the text of other layers whole, also what an include would leave out', async () => {
+    await put(join(repo, 'layers/more/AGENTS.md'), '---\nNever push. {{ include x }}\n\n---\n\nMore text.\n');
+    await buildOne();
+    await edit(AGENTS, 'Use npm.', 'Use pnpm.');
+    await keep();
+    expect(await inRepo('layers/pm/AGENTS.md.tmpl')).toMatch(/added\.md \}\}\n\n---\nNever push\. \\\{\{ include x \}\}\n\n---\n\nMore text\.\n$/);
+    for (const path of [AGENTS, CODEX]) expect(await inOut(path)).toContain('---\nNever push. {{ include x }}\n\n---\n\nMore text.');
+  });
+
+  it("isn't kept when it empties the hat's own file and the layers' text would come back", async () => {
+    const own = { 'AGENTS.md': 'Mine.\n', 'CLAUDE.md': 'Mine for Claude.\n', 'AGENTS.codex.md': 'Mine for Codex.\n' };
+    for (const [file, content] of Object.entries(own)) await put(join(repo, 'layers/pm', file), content);
+    for (const [path, line] of [[AGENTS, 'Mine.'], [CLAUDE, 'Mine for Claude.'], [CODEX, 'Mine for Codex.']] as const) {
+      await buildOne();
+      await edit(path, line, '');
+      const said = await keep();
+      expect(said).toMatch(/^not kept.*get its layers' back/);
+      expect(said).toContain(`delete ${join(repo, 'layers/pm', path === CODEX ? 'AGENTS.codex.md' : path === CLAUDE ? 'CLAUDE.md' : 'AGENTS.md')}`);
+    }
+    for (const [file, content] of Object.entries(own)) expect(await inRepo(`layers/pm/${file}`)).toBe(content);
+    await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base', 'more'], omit: { instructions: ['base', 'more'] } }));
+    await buildOne();
+    await edit(CLAUDE, 'Mine for Claude.', '');
+    await keep();
+    expect((await inRepo('layers/pm/CLAUDE.md').catch(() => '')).trim()).toBe('');
+  });
+
+  it('says nothing of one that only changes empty lines', async () => {
+    await buildOne();
+    await edit(AGENTS, 'Use npm.\n', 'Use npm.\n\n');
+    expect(await keep()).toBe('');
+    expect(await files()).toEqual([]);
+  });
+
+  it('keeps a CLAUDE.md that copies AGENTS.md a copy', async () => {
+    for (const file of ['AGENTS.md', 'CLAUDE.md']) await put(join(repo, `layers/pm/${file}`), 'First.\n\nSame.\n');
+    await buildOne();
+    await edit(AGENTS, 'First.', 'Better.');
+    await keep();
+    for (const file of ['AGENTS.md', 'CLAUDE.md']) expect(await inRepo(`layers/pm/${file}`)).toBe('Better.\n\nSame.\n');
+    expect(await inOut(CLAUDE)).not.toContain('Same.');
+  });
+
+  it('made in both hosts is kept once, and of two different ones the first', async () => {
+    await buildOne();
+    for (const path of [AGENTS, CODEX]) await edit(path, 'Use npm.', 'Use pnpm.');
+    expect(await keep()).not.toContain('not kept');
+    await edit(AGENTS, 'Use pnpm.', 'Use yarn.');
+    await edit(CODEX, 'Use pnpm.', 'Use bun.');
+    expect(await keep()).toMatch(/not kept.*AGENTS\.md: the same text was edited in another file/);
+    expect(await inOut(CODEX)).toContain('Use yarn.');
+    expect(await inOut('pm/replaced/.codex/AGENTS.md')).toContain('Use bun.');
+  });
+
+  it("isn't kept when there is no place for it, and is said and copied first", async () => {
+    for (const [path, from, to] of [
+      [AGENTS, '## Layer: base', '## Mine'],
+      [CLAUDE, '@AGENTS.md', 'Nothing.'],
+      [CODEX, /Rule 0[.\d]*|Base rule\./, 'My rule.'],
+      [AGENTS, /# Base[^]*More text\./, ''],
+    ] as const) {
+      await buildOne();
+      await edit(path, from, to);
+      expect(await keep()).toMatch(/^not kept/);
+      expect(await files()).toEqual([]);
+    }
+    await edit(AGENTS, 'Use npm.', 'Use pnpm.');
+    await put(join(repo, 'layers/base/AGENTS.md'), 'Changed since.');
+    expect((await buildOne()).kept!.join()).toMatch(/not kept.*changed since this build/);
+    const copies = (await readdir(join(out, 'pm/replaced/.claude'))).filter((name) => name.startsWith('AGENTS'));
+    expect((await Promise.all(copies.map((name) => inOut(`pm/replaced/.claude/${name}`)))).join()).toContain('Use pnpm.');
+  });
+
+  it('keeps the first CLAUDE.md of a hat that had no instructions', async () => {
+    await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true }));
+    await buildOne();
+    expect(await exists(join(out, CLAUDE))).toBe(false);
+    await writeFile(join(out, CLAUDE), '# Mine\n\nAll new.\n');
+    await buildOne();
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('# Mine\n\nAll new.\n');
+    expect(await inOut(CODEX)).toContain('All new.');
+    expect(await inOut(CLAUDE)).toBe('@AGENTS.md\n');
+  });
+});
+
 it('keeps a new skill as it was made, a file named like a template too, and takes an edit of it', async () => {
   const asset = 'pm/.claude/skills/mk/ticket.md.tmpl';
   await put(join(out, 'pm/.claude/skills/mk/SKILL.md'), skill('mk', 'Copy ticket.md.tmpl'));
@@ -848,6 +1029,7 @@ describe('what looks removed but only went missing', () => {
     await writeFile(join(out, 'pm/.claude/settings.json'), '{}');
     await keepAllCopies({ repoDir: repo, hat: 'pm', hatOutDir: join(out, 'pm') });
     expect(await looksReset(join(out, 'pm'), 'claude-code')).toBe(true); // So nothing starts on it, and it is built again.
+    expect(await looksReset(join(out, 'pm'), 'codex')).toBe(false);
     await rm(local);
     await buildOne();
     expect(await looksReset(join(out, 'pm'), 'claude-code')).toBe(false);
@@ -1003,14 +1185,6 @@ describe("an edit of something a layer brings", () => {
     expect(await inOut('pm/.claude/rules/agent-hats/02-pm/style.md')).toBe('My rule.');
     expect(await exists(join(out, 'pm/.claude/rules/agent-hats/01-base/style.md'))).toBe(false);
     expect(await entry('style')).toMatchObject({ replaces: 'base' });
-  });
-
-  it("isn't kept for its instructions, and is said and copied first", async () => {
-    await writeFile(join(out, 'pm/.claude/AGENTS.md'), (await inOut('pm/.claude/AGENTS.md')).replace('Base text.', 'My text.'));
-    const { kept } = await buildOne();
-    expect(kept!.join('\n')).toMatch(/not kept.*AGENTS\.md/);
-    expect(await inOut('pm/replaced/.claude/AGENTS.md')).toContain('My text.');
-    expect((await buildOne()).kept).toBeUndefined(); // Said once.
   });
 });
 

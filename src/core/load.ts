@@ -560,6 +560,8 @@ export interface ResolveOutcome {
   hat: ResolvedHat;
   /** Hard findings here have no host: they stop the whole hat. */
   findings: Finding[];
+  /** What the layers' instructions were made of. */
+  templates: Templates;
 }
 
 /** A rules file takes the place of one at the same path in an earlier layer. Changes `layers`; returns what to report. */
@@ -711,5 +713,5 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
     repoDir,
     repoConfig: repoConfig.config,
   };
-  return { hat, findings };
+  return { hat, findings, templates };
 }

@@ -17,11 +17,13 @@ export interface AsBuilt {
   text: Record<string, string>;
   /** Claude: servers of .claude.json that no build brought, by name, as a hash, when they were last compared; `here:` in front when it stays only there. */
   ownServers?: Record<string, string>;
-  /** A settings file was found reset, so it lacks what the layers set until the next build. */
-  reset?: true;
+  /** The hosts whose settings file was found reset, so it lacks what the layers set until the next build. Before 0.0.7: true, for any. */
+  reset?: true | HostId[];
   /** Something was kept from this root, so it holds what its recorded inputs don't say. Gone again with the next build. */
   kept?: true;
 }
+
+export const wasReset = ({ reset }: AsBuilt, host: HostId): boolean => reset === true || reset?.includes(host) === true;
 
 /** Every file of a host compared piece by piece: also the approvals Codex saves. */
 export function comparedPaths(host: HostId): string[] {
