@@ -68,12 +68,9 @@ export async function editedInstructions(options: { resolved: ResolveOutcome; ha
       below.set(kind, [...(below.get(kind) ?? []), part]);
     } else if (part.file === ADDED_INSTRUCTIONS) added = { was: part.text, is: text };
     else {
-      if (text === '' && replaces(resolved, part.file!)) {
-        const file = `${part.file}${templates.parts.has(`${hat.name}/${part.file}`) ? TEMPLATE_SUFFIX : ''}`;
-        return { reason: `without text of its own there, the hat would get its layers' back. If that is what you want, delete ${join(hatDir, file)}` };
-      }
       const own = await ownSource(hatDir, part, text, resolved);
       if (typeof own === 'string') return { reason: own };
+      if (text === '' && replaces(resolved, part.file!)) return { reason: `without text of its own there, the hat would get its layers' back. If that is what you want, delete ${join(hatDir, own.file)}` };
       files.push({ ...own, was: part.text, is: text });
     }
   }
