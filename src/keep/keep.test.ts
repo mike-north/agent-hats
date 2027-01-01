@@ -351,6 +351,22 @@ describe('something a session removed', () => {
   const claude = async () => JSON.parse(await inOut('pm/.claude/settings.json'));
   const omitted = async () => JSON.parse(await inRepo('layers/pm/omit.local.json'));
 
+  it("can be the hat's part of a setting whose rest was in a layer, which the new build leaves out", async () => {
+    await put(join(repo, 'layers/pm/settings.claude-code.json'), '{"statusLine":{"command":"z"},"language":"fr"}');
+    await buildOne();
+    // As an older build left it, when the rest still came from the layer.
+    const record = join(out, 'pm/as-built.json');
+    const old = { type: 'command', command: 'z' };
+    const text = { ...(await claude()), statusLine: old };
+    const built = JSON.parse(await readFile(record, 'utf8'));
+    built.text['.claude/settings.json'] = JSON.stringify(text);
+    await writeFile(record, JSON.stringify(built));
+    const { kept } = await buildOne(); // settings.json has no status line, so a session removed it.
+    expect((kept ?? []).join('\n')).not.toContain('not kept');
+    expect(JSON.parse(await inRepo('layers/pm/settings.claude-code.json'))).toEqual({ language: 'fr' });
+    expect(await claude()).not.toHaveProperty('statusLine');
+  });
+
   it('from a layer stays out of this hat on every host, and out of no other', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       s.permissions.allow = [];

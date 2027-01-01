@@ -105,7 +105,17 @@ describe('settings from lower layers', () => {
       await build({ baseline: { hat: true }, pm: pm() }, { 'baseline/settings.claude-code.local.json': JSON.stringify(whole), 'pm/settings.claude-code.local.json': half }),
     ]) {
       expect(claude(r)).toEqual({ permissions: { deny: ['Read(y)'] } });
-      expect(r.build.findings).toContainEqual(expect.objectContaining({ code: 'setting-needs-layer', path: 'statusLine', layer: 'pm' }));
+      expect(r.build.findings).toContainEqual(expect.objectContaining({ code: 'setting-incomplete', path: 'statusLine', layer: 'pm' }));
+      expect(notes(r)).toEqual([]);
+    }
+    // Also when nothing below has the rest any more, or the hat omits it.
+    for (const r of [
+      await build({ baseline: {}, pm: pm() }, { 'pm/settings.claude-code.local.json': half }),
+      await build({ baseline: { settings: { 'claude-code': whole } }, pm: pm({ omit: { settings: { 'claude-code': [['statusLine']] } } }) }, { 'pm/settings.claude-code.local.json': half }),
+    ]) {
+      expect(claude(r)).not.toHaveProperty('statusLine');
+      expect(r.build.findings.map((f) => f.code)).toEqual(['setting-incomplete']);
+      expect(r.build.findings[0]!.message).toContain('without type.');
     }
     const own = { statusLine: { type: 'command', command: 'mine' } };
     expect(claude(await build({ baseline: { settings: { 'claude-code': whole } }, pm: pm({ settings: { 'claude-code': own } }) }))).toEqual(own);
@@ -117,13 +127,21 @@ describe('settings from lower layers', () => {
       pm: pm({ settings: { codex: { model_provider: 'p', model_providers: { p: { base_url: 'https://x.test' }, q: { name: 'Q' } }, otel: { environment: 'x', exporter: { 'otlp-http': { protocol: 'binary' } } } } } }),
     });
     expect(codex(r)).toEqual({ model_provider: 'p', model_providers: { q: { name: 'Q' } }, otel: { environment: 'x' } });
-    const needs = r.build.findings.filter((f) => f.code === 'setting-needs-layer');
+    const needs = r.build.findings.filter((f) => ['setting-incomplete', 'codex-needs-layer-setting'].includes(f.code));
     expect(needs.map((f) => f.path)).toEqual(['model_providers.p', 'otel.exporter.otlp-http', 'model_provider']);
     expect(needs[2]!.message).toBe("Codex won't start with pm: it sets model_provider to p, but model_providers.p is in baseline, and taking that from a layer isn't supported yet. Set model_providers.p in pm too.");
-    const split = async (base: object, own: object) => (await build({ baseline: { settings: { codex: base } }, pm: pm({ settings: { codex: own } }) })).build.findings.filter((f) => f.code === 'setting-needs-layer').map((f) => f.path);
+    const split = async (base: object, own: object) => (await build({ baseline: { settings: { codex: base } }, pm: pm({ settings: { codex: own } }) })).build.findings.filter((f) => f.code === 'codex-needs-layer-setting').map((f) => f.path);
     const profile = { permissions: { dev: { filesystem: { '/x': 'read' } } } };
     expect(await split({ default_permissions: 'dev' }, profile)).toEqual(['permissions']);
     expect(await split(profile, { default_permissions: 'dev' })).toEqual(['default_permissions']);
     expect(await split(profile, { default_permissions: 'dev', ...profile })).toEqual([]);
+    expect(await split(profile, { default_permissions: 'x', permissions: { x: { extends: 'dev' } } })).toEqual(['permissions.x']);
+    const granular = { sandbox_approval: true, rules: true, mcp_elicitations: true };
+    expect(await split({ approval_policy: { granular } }, { approval_policy: { granular: { ...granular, rules: undefined } } })).toEqual(['approval_policy.granular']);
+  });
+
+  it("aren't said to stay when one layer omits them and another path brings them", async () => {
+    const r = await build({ baseline: { settings: { 'claude-code': { theme: 'dark', env: { A: '1' } } } }, mid: { layers: ['baseline'], omit: { settings: { 'claude-code': [['theme'], ['env', 'A']] } } }, pm: pm({ layers: ['baseline', 'mid'] }) });
+    expect(r.build.findings.filter((f) => f.code.startsWith('omit')).map((f) => f.message)).toEqual([expect.stringContaining('env.A')]);
   });
 });

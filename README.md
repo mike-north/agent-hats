@@ -345,7 +345,7 @@ blocking Bash for the reviewer subagent.
   launch. Below it the setting is left out: a soft `setting-not-combined` finding names the layer and the keys,
   unless the hat has the same itself (its own single value, or every entry of the list) or omits them. A
   part of a setting that works only whole, such as the command of a layer's status line changed in a session, is
-  left out of the hat too, with a `setting-needs-layer` finding. `build.json` lists them all under `leftOutSettings`, also those
+  left out of the hat too, with a `setting-incomplete` finding. `build.json` lists them all under `leftOutSettings`, also those
   that only a session saved in a lower hat, which get no finding. The keys are in `src/core/combined.ts`.
 - What is combined merges this way: objects deep merge, arrays concatenate (hooks from every layer all
   run), later scalars win. A scalar clash between layers is a soft `setting-conflict` finding for the

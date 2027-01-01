@@ -388,12 +388,15 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
     }
     return group;
   };
-  const rewritten = (built: BuildResult): string[] =>
-    [...items].filter(([, { entries: [entry], changes: wanted }]) => {
+  const rewritten = (built: BuildResult): string[] => {
+    // The build left these out of its files by itself, so that they aren't there says nothing about the hat's.
+    const incomplete = built.build.findings.filter((f) => f.code === 'setting-incomplete' && f.host === host).map((f) => `${f.path}.`);
+    return [...items].filter(([, { entries: [entry], changes: wanted }]) => {
       const gone = isTable(entry!) && valueAt(after, wanted[0]!.path.slice(0, 2)) === undefined;
       const paths = gone ? [wanted[0]!.path.slice(0, 2)] : wanted.filter((c) => c.type === 'unset').map((c) => c.path);
-      return paths.some((at) => isWritten(written, at) && !sameIn(built, path, (content) => parseSettings(host, content), at, valueAt(before, at)));
+      return paths.some((at) => !incomplete.some((path) => `${at.join('.')}.`.startsWith(path)) && isWritten(written, at) && !sameIn(built, path, (content) => parseSettings(host, content), at, valueAt(before, at)));
     }).map(([key]) => key);
+  };
   return { ...without(new Map()), parts: { keys: [...items.keys()], without }, rewritten };
 }
 

@@ -120,8 +120,8 @@ describe('omit', () => {
 
   it("says so when a layer beside it brings its own of what it omits", async () => {
     const r = await build(
-      { base: {}, mid: { layers: ['base'], omit: { skills: ['review'], rules: ['style.md'], permissions: { 'claude-code': { allow: ['Read'] } }, settings: { 'claude-code': [['theme']] } } }, side: {}, pm: pm({}, { layers: ['mid', 'side'] }) },
-      { ...BASE, 'layers/side/skills/review/SKILL.md': skill('review', 'side'), 'layers/side/rules/style.md': 'Side.', 'layers/side/settings.claude-code.json': JSON.stringify({ theme: 'light', permissions: { allow: ['Read'] } }) },
+      { base: {}, mid: { layers: ['base'], omit: { skills: ['review'], rules: ['style.md'], permissions: { 'claude-code': { allow: ['Read'] } }, settings: { 'claude-code': [['env', 'A']] } } }, side: {}, pm: pm({}, { layers: ['mid', 'side'] }) },
+      { ...BASE, 'layers/side/skills/review/SKILL.md': skill('review', 'side'), 'layers/side/rules/style.md': 'Side.', 'layers/side/settings.claude-code.json': JSON.stringify({ env: { A: '9' }, permissions: { allow: ['Read'] } }) },
     );
     expect(text(r, '.claude/skills/review/SKILL.md')).toContain('side');
     expect(notes(r, 'omit').map((f) => f.code)).toEqual(Array(4).fill('omit-still-there'));

@@ -17,7 +17,7 @@ const COMBINED: Readonly<Record<HostId, ReadonlySet<string>>> = {
     ...['enabledPlugins', 'pluginConfigs', 'extraKnownMarketplaces', 'strictKnownMarketplaces', 'blockedMarketplaces'],
     ...['remoteControlAtStartup', 'disableRemoteControl'],
     ...['mcpServers', 'allowedMcpServers', 'deniedMcpServers', 'enabledMcpjsonServers', 'disabledMcpjsonServers', 'enableAllProjectMcpServers'],
-    ...['model', 'effortLevel', 'modelSettings', 'maxEffortLevel', 'availableModels', 'fallbackModel', 'modelOverrides'],
+    ...['model', 'effortLevel', 'modelSettings', 'maxEffortLevel', 'availableModels', 'modelOverrides'],
     ...['skillOverrides', 'disableBundledSkills', 'disableSkillShellExecution'],
     'env',
   ]),
@@ -40,7 +40,7 @@ const SANDBOX: Readonly<Record<HostId, ReadonlySet<string>>> = {
 /**
  * Settings that work only whole, with the keys they need (`*` is any name). Over one without, Claude ignores the
  * whole settings file, permission rules included, and Codex doesn't start. A session that changes part of a
- * layer's leaves the hat with just that part.
+ * layer's leaves the hat with just that part. compile.ts has the same for Codex tables that do combine.
  */
 const WHOLE: Readonly<Record<HostId, readonly { at: readonly string[]; needs: readonly string[] }[]>> = {
   'claude-code': [
@@ -48,17 +48,18 @@ const WHOLE: Readonly<Record<HostId, readonly { at: readonly string[]; needs: re
     { at: ['subagentStatusLine'], needs: ['type', 'command'] },
     { at: ['fileSuggestion'], needs: ['type', 'command'] },
     { at: ['spinnerVerbs'], needs: ['mode', 'verbs'] },
+    { at: ['modelPicker'], needs: ['options'] },
     { at: ['sandbox', 'ripgrep'], needs: ['command'] },
   ],
   codex: [
     { at: ['model_providers', '*', 'auth'], needs: ['command'] },
     { at: ['model_providers', '*'], needs: ['name'] },
-    ...['exporter', 'trace_exporter', 'metrics_exporter'].map((kind) => ({ at: ['otel', kind, '*'], needs: ['endpoint', 'protocol'] })),
+    ...['exporter', 'trace_exporter', 'metrics_exporter'].flatMap((kind) => [
+      { at: ['otel', kind, 'otlp-http'], needs: ['endpoint', 'protocol'] },
+      { at: ['otel', kind, 'otlp-grpc'], needs: ['endpoint'] },
+    ]),
   ],
 };
-
-/** Codex settings that name an entry of a table. Codex doesn't start when the entry isn't there. */
-const NAMES_ENTRY = { model_provider: 'model_providers', default_permissions: 'permissions', profile: 'profiles' } as const;
 
 interface Leaf {
   path: string[];
@@ -117,38 +118,70 @@ function matches(settings: Readonly<Obj>, pattern: readonly string[]): string[][
   }), [[]]).filter((path) => isRecord(valueAt(settings, path)));
 }
 
-/** What the worn hat sets that needs something left out of a layer: a part of a setting is dropped, and the rest is reported. */
-function needingLayers(host: HostId, worn: LoadedLayer, lower: readonly LoadedLayer[]): { settings: Obj; findings: Finding[] } {
+/**
+ * The worn hat's settings without a part of one that works only whole, wherever the rest is or was; `dropped` has their
+ * paths. Settings that stop Codex because what they need is in a layer stay, since they can be about the sandbox.
+ */
+function needingLayers(host: HostId, worn: LoadedLayer, lower: readonly LoadedLayer[]): { settings: Obj; dropped: string[][]; findings: Finding[] } {
   let settings: Obj = { ...worn.settings[host] };
+  const dropped: string[][] = [];
   const findings: Finding[] = [];
   /** The nearest layer with something at a path that isn't combined. */
   const source = (path: readonly string[]): string | undefined => lower.findLast((layer) => valueAt(layer.settings[host], path) !== undefined)?.name;
-  const say = (path: string, message: string) => findings.push({ severity: 'soft', code: 'setting-needs-layer', message, host, layer: worn.name, path });
   for (const { at, needs } of WHOLE[host]) {
     for (const path of matches(settings, at)) {
       // The only built-in provider that Codex lets a config adjust. It takes no name.
       if (host === 'codex' && path.length === 2 && path[1] === 'amazon-bedrock') continue;
-      const from = needs.filter((key) => valueAt(settings, [...path, key]) === undefined).map((key) => source([...path, key])).find((name) => name !== undefined);
-      if (from === undefined) continue;
+      const missing = needs.filter((key) => valueAt(settings, [...path, key]) === undefined);
+      if (missing.length === 0) continue;
+      const from = missing.map((key) => source([...path, key])).find((name) => name !== undefined);
       const name = path.join('.');
+      const rest = from === undefined ? `without ${missing.join(' and ')}` : `and the rest is in ${from}, which it can't be taken from yet`;
       settings = without(settings, path);
-      say(name, `${worn.name} sets only part of ${name} for ${host}, and the rest is in ${from}. Taking it from a layer isn't supported yet, and ${host === 'codex' ? "Codex doesn't start" : 'Claude ignores all its settings'} over a part, so ${name} is left out. To have it, set all of it in ${worn.name}.`);
+      dropped.push(path);
+      findings.push({
+        severity: 'soft',
+        code: 'setting-incomplete',
+        message: `${worn.name} sets only part of ${name} for ${host}, ${rest}. ${host === 'codex' ? "Codex doesn't start" : 'Claude ignores all its settings'} over a part, so ${name} is left out. To have it, set all of it in ${worn.name}.`,
+        host,
+        layer: worn.name,
+        path: name,
+      });
     }
   }
-  if (host === 'codex') {
-    const stops = (path: string, from: string, set: string, needed: string) =>
-      say(path, `Codex won't start with ${worn.name}: it sets ${set}, but ${needed} is in ${from}, and taking that from a layer isn't supported yet. Set ${needed} in ${worn.name} too.`);
-    for (const [key, table] of Object.entries(NAMES_ENTRY)) {
-      const name = settings[key];
-      if (typeof name !== 'string' || valueAt(settings, [table, name]) !== undefined) continue;
-      const from = source([table, name]);
-      if (from !== undefined) stops(key, from, `${key} to ${name}`, `${table}.${name}`);
+  if (host !== 'codex') return { settings, dropped, findings };
+
+  const needs = (path: string, set: string, needed: readonly string[]): void => {
+    const from = valueAt(settings, needed) === undefined ? source(needed) : undefined;
+    if (from === undefined) return;
+    const name = needed.join('.');
+    findings.push({
+      severity: 'soft',
+      code: 'codex-needs-layer-setting',
+      message: `Codex won't start with ${worn.name}: it sets ${set}, but ${name} is in ${from}, and taking that from a layer isn't supported yet. Set ${name} in ${worn.name} too.`,
+      host,
+      layer: worn.name,
+      path,
+    });
+  };
+  const { model_provider: provider, default_permissions: profile, permissions, approval_policy: approval } = settings;
+  if (typeof provider === 'string') needs('model_provider', `model_provider to ${provider}`, ['model_providers', provider]);
+  if (typeof profile === 'string') needs('default_permissions', `default_permissions to ${profile}`, ['permissions', profile]);
+  if (isRecord(permissions)) {
+    needs('permissions', 'permissions', ['default_permissions']);
+    for (const [name, entry] of Object.entries(permissions)) {
+      if (isRecord(entry) && typeof entry.extends === 'string') needs(`permissions.${name}`, `permissions.${name} to extend ${entry.extends}`, ['permissions', entry.extends]);
     }
-    const from = settings.permissions !== undefined && settings.default_permissions === undefined ? source(['default_permissions']) : undefined;
-    if (from !== undefined) stops('permissions', from, 'permissions', 'default_permissions');
   }
-  return { settings, findings };
+  if (isRecord(approval) && isRecord(approval.granular)) {
+    for (const key of ['sandbox_approval', 'rules', 'mcp_elicitations']) needs('approval_policy.granular', 'only part of approval_policy.granular', ['approval_policy', 'granular', key]);
+  }
+  return { settings, dropped, findings };
 }
+
+/** Whether layers combine anything at a settings path as `omit` has it, which can be a whole table. */
+export const canCombine = (host: HostId, path: readonly string[]): boolean =>
+  isCombined(host, path) || (path.length === 1 && path[0] === 'shell_environment_policy') || (host === 'claude-code' && path[0] === 'permissions' && (path.length === 1 || ['allow', 'ask', 'deny'].includes(path[1]!)));
 
 /**
  * Takes what isn't combined out of every layer below the worn hat, which is the last of `layers`. `leftOut` lists
@@ -157,18 +190,11 @@ function needingLayers(host: HostId, worn: LoadedLayer, lower: readonly LoadedLa
 export function combinedSettings(layers: readonly LoadedLayer[]): { layers: LoadedLayer[]; leftOut: LeftOutSetting[]; findings: Finding[] } {
   const leftOut: LeftOutSetting[] = [];
   const findings: Finding[] = [];
-  const worn = layers.at(-1);
+  const worn = layers.at(-1)!;
   const hasPrompt = (host: HostId): boolean => layers.some(({ systemPrompt: text }) => `${text?.shared ?? ''}${text?.[host] ?? ''}`.trim() !== '');
+  const own = Object.fromEntries(HOST_IDS.map((host) => [host, needingLayers(host, worn, layers.slice(0, -1))])) as Record<HostId, ReturnType<typeof needingLayers>>;
   const result = layers.map((layer) => {
-    if (layer === worn) {
-      const own = { ...layer.settings };
-      for (const host of HOST_IDS) {
-        const needing = needingLayers(host, layer, layers.slice(0, -1));
-        own[host] = needing.settings;
-        findings.push(...needing.findings);
-      }
-      return { ...layer, settings: own };
-    }
+    if (layer === worn) return { ...layer, settings: { 'claude-code': own['claude-code'].settings, codex: own.codex.settings } };
     const settings = { ...layer.settings };
     const session = { ...layer.sessionSettings };
     for (const host of HOST_IDS) {
@@ -179,7 +205,9 @@ export function combinedSettings(layers: readonly LoadedLayer[]): { layers: Load
         const bySession = valueAt(layer.sessionSettings?.[host], path) !== undefined && valueAt(layer.writtenSettings?.[host], path) === undefined;
         // A system prompt takes the place of these, whoever sets them (system-prompt.ts).
         const replaced = (name === 'outputStyle' || name === 'developer_instructions') && hasPrompt(host);
-        const told = !bySession && !replaced && !covers(valueAt(worn?.settings[host], path), value);
+        // The finding about the hat's part says it all.
+        const said = own[host].dropped.some((part) => part.every((key, i) => path[i] === key));
+        const told = !bySession && !replaced && !said && !covers(valueAt(worn.settings[host], path), value);
         const prior = found.get(name);
         found.set(name, { path: name, session: bySession && prior?.session !== false, told: told || prior?.told === true });
       }
@@ -193,7 +221,7 @@ export function combinedSettings(layers: readonly LoadedLayer[]): { layers: Load
         findings.push({
           severity: 'soft',
           code: 'setting-not-combined',
-          message: `${layer.name} sets ${told.join(', ')} for ${host}, which ${worn!.name} doesn't get: taking ${told.length === 1 ? 'this setting' : 'these settings'} from a layer isn't supported yet.${sandbox}${provider} To have ${told.length === 1 ? 'it' : 'them'}, set ${told.length === 1 ? 'it' : 'them'} in ${worn!.name}.`,
+          message: `${layer.name} sets ${told.join(', ')} for ${host}, which ${worn.name} doesn't get: taking ${told.length === 1 ? 'this setting' : 'these settings'} from a layer isn't supported yet.${sandbox}${provider} To have ${told.length === 1 ? 'it' : 'them'}, set ${told.length === 1 ? 'it' : 'them'} in ${worn.name}.`,
           host,
           layer: layer.name,
         });
@@ -203,5 +231,5 @@ export function combinedSettings(layers: readonly LoadedLayer[]): { layers: Load
     }
     return { ...layer, settings, ...(layer.sessionSettings === undefined ? {} : { sessionSettings: session }) };
   });
-  return { layers: result, leftOut, findings };
+  return { layers: result, leftOut, findings: [...findings, ...HOST_IDS.flatMap((host) => own[host].findings)] };
 }

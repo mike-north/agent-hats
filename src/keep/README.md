@@ -28,8 +28,9 @@ sandbox lists, allowed and denied MCP servers, writable folders, tool lists, `sk
 compared entry by entry, and add to what the hat has without them, now and later. Any other list, such as a server's arguments,
 is one value: a session's replaces the layers'. An MCP server or plugin is kept as a whole or not at all.
 An edited hook takes the original's place: the original is omitted and the edited one added.
-What a session set on a server, provider or marketplace that the layers later drop or change so that it no
-longer works is left out of the build and reported (`session-setting-unused`).
+What a session set on a server or marketplace that the layers later drop or change so that it no
+longer works is left out of the build and reported (`session-setting-unused`), and so is
+a part of a setting that works only whole, such as a status line or a Codex provider (`setting-incomplete`).
 
 A model or effort picked with `/model` or `/effort` is kept when the hat's model band accepts it,
 and is then what the hat starts with (`model-picked-in-session` in each build). Claude saves names
