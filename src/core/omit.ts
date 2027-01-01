@@ -99,6 +99,32 @@ export async function readOmits(dir: string, definition: unknown, where: string)
   return [...omits, checkOmit(value, file, false)];
 }
 
+/** All of them as one, each thing once. */
+export function mergeOmits(...omits: readonly OmitInput[]): OmitInput {
+  return omits.reduce<OmitInput>((all, omit) => combine(all, omit, (a, b) => [...a, ...b.filter((item) => !has(a, item))]), {});
+}
+
+/** `omit` without what `other` has. */
+export function withoutOmits(omit: OmitInput, other: OmitInput): OmitInput {
+  return combine(omit, other, (a, b) => a.filter((item) => !has(b, item)));
+}
+
+const has = (list: readonly unknown[], item: unknown): boolean => list.some((other) => canonicalJson(other) === canonicalJson(item));
+
+/** Combines two omits list by list. Empty lists and objects are left out. */
+function combine(a: OmitInput, b: OmitInput, lists: (a: readonly unknown[], b: readonly unknown[]) => unknown[]): OmitInput {
+  const walk = (left: unknown, right: unknown): unknown => {
+    if (!isObj(left) && !isObj(right)) {
+      const list = lists((left ?? []) as unknown[], (right ?? []) as unknown[]);
+      return list.length > 0 ? list : undefined;
+    }
+    const [one, two] = [(left ?? {}) as Obj, (right ?? {}) as Obj];
+    const entries = [...new Set([...Object.keys(one), ...Object.keys(two)])].map((key) => [key, walk(one[key], two[key])] as const).filter(([, value]) => value !== undefined);
+    return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+  };
+  return (walk(a, b) ?? {}) as OmitInput;
+}
+
 // ---------------------------------------------------------------------------
 // Applying
 // ---------------------------------------------------------------------------
@@ -106,6 +132,8 @@ export async function readOmits(dir: string, definition: unknown, where: string)
 interface Omit {
   /** The layer that omits. */
   by: string;
+  /** This one alone, in the form it is written in. */
+  part: OmitInput;
   /** For a message. Never a value, which can be a secret. */
   what: string;
   /** Set when something it names was found in another layer: left out, or still there by another way. */
@@ -146,9 +174,9 @@ export class Omits {
   }
 
   #add(by: string, omit: OmitInput): void {
-    const add = (key: string, what: string, lookedAtBy?: string): void => {
+    const add = (key: string, part: OmitInput, what: string, lookedAtBy?: string): void => {
       const all = this.#byKey.get(key) ?? [];
-      if (!all.some((o) => o.by === by)) all.push({ by, what, ...(lookedAtBy === undefined ? {} : { lookedAtBy }) });
+      if (!all.some((o) => o.by === by)) all.push({ by, part, what, ...(lookedAtBy === undefined ? {} : { lookedAtBy }) });
       this.#byKey.set(key, all);
     };
     /** Who reads what is at a settings path, besides core. */
@@ -157,13 +185,13 @@ export class Omits {
       return top === 'hooks' || kind === 'mcpServers' || kind === 'agents' ? `content:${host}` : kind === 'plugins' ? `plugins:${host}` : undefined;
     };
     for (const kind of NAMED) {
-      for (const name of omit[kind] ?? []) add(nameKey(kind, name), `${WHAT[kind]} ${name}`, kind === 'rules' || kind === 'instructions' ? undefined : kind === 'plugins' || kind === 'marketplaces' ? 'plugins' : 'content');
+      for (const name of omit[kind] ?? []) add(nameKey(kind, name), { [kind]: [name] }, `${WHAT[kind]} ${name}`, kind === 'rules' || kind === 'instructions' ? undefined : kind === 'plugins' || kind === 'marketplaces' ? 'plugins' : 'content');
     }
-    for (const list of LISTS) for (const rule of omit.permissions?.['claude-code']?.[list] ?? []) add(permissionKey(list, rule), `a Claude Code ${list} rule`);
-    for (const rule of omit.permissions?.codex ?? []) add(`codex-rule:${codexRuleKey(rule)}`, 'a Codex rule');
+    for (const list of LISTS) for (const rule of omit.permissions?.['claude-code']?.[list] ?? []) add(permissionKey(list, rule), { permissions: { 'claude-code': { [list]: [rule] } } }, `a Claude Code ${list} rule`);
+    for (const rule of omit.permissions?.codex ?? []) add(`codex-rule:${codexRuleKey(rule)}`, { permissions: { codex: [rule] } }, 'a Codex rule');
     for (const host of HOST_IDS) {
-      for (const path of omit.settings?.[host] ?? []) add(settingKey(host, path), `the ${host} setting ${path.join('.')}`, reader(host, path[0]!));
-      for (const { at, value } of omit.entries?.[host] ?? []) add(entryKey(host, at, value), `an entry of ${at.join('.')} for ${host}`, reader(host, at[0]!));
+      for (const path of omit.settings?.[host] ?? []) add(settingKey(host, path), { settings: { [host]: [path] } }, `the ${host} setting ${path.join('.')}`, reader(host, path[0]!));
+      for (const { at, value } of omit.entries?.[host] ?? []) add(entryKey(host, at, value), { entries: { [host]: [{ at, value }] } }, `an entry of ${at.join('.')} for ${host}`, reader(host, at[0]!));
     }
   }
 
@@ -327,11 +355,20 @@ export class Omits {
     return dropped ? out.trim() : text;
   }
 
+  #unmatched(omit: Omit): boolean {
+    return omit.found === undefined && (omit.lookedAtBy === undefined || this.#looked.has(omit.lookedAtBy));
+  }
+
+  /** Of a layer's omits, those that matched nothing it builds on. Asked after a build. */
+  unused(by: string): OmitInput {
+    return mergeOmits(...[...this.#byKey.values()].flat().filter((omit) => omit.by === by && this.#unmatched(omit)).map((omit) => omit.part));
+  }
+
   /** Omits that did nothing, or not all they name. */
   findings(): Finding[] {
     const findings: Finding[] = [];
     for (const omit of [...this.#byKey.values()].flat()) {
-      if (omit.found === 'dropped' || (omit.found === undefined && omit.lookedAtBy !== undefined && !this.#looked.has(omit.lookedAtBy))) continue;
+      if (omit.found !== 'kept' && !this.#unmatched(omit)) continue;
       const message =
         omit.found === 'kept'
           ? `${omit.by} omits ${omit.what}, but the hat also gets it from a layer that ${omit.by} doesn't build on, or by another way, so it stays. Omit it in ${this.#hat} to leave it out.`

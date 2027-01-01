@@ -68,6 +68,25 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       expect(theirs.includes('file-deferred-bug'), 'file-deferred-bug').toBe(false);
     }, 120_000);
 
+    it('leaves out what was removed with the host, on both hosts after a rebuild', async () => {
+      await put('layers/base/.mcp.json', JSON.stringify({ mcpServers: { 'layer-one': { command: 'true' }, 'layer-two': { command: 'true' } } }));
+      command('mcp', 'list');
+      command('mcp', 'remove', ...(host === 'claude' ? ['--scope', 'user'] : []), 'layer-one');
+      command('plugin', host === 'claude' ? 'uninstall' : 'remove', 'bug-handoff@hats-examples');
+      await put('layers/base/instructions.md', 'The layers changed once more.');
+      command('mcp', 'list');
+      expect(JSON.parse(await readFile(join(repo, 'layers/p/omit.local.json'), 'utf8'))).toEqual({ mcpServers: ['layer-one'] });
+      const built = host === 'claude' ? 'p/.claude/.claude.json' : 'p/.codex/config.toml';
+      for (const file of [built, 'p/.claude/agent-hats/mcp-servers.json', 'p/.codex/config.toml']) {
+        const text = await readFile(join(world.out, file), 'utf8');
+        expect(text.includes('layer-two'), file).toBe(true);
+        expect(text.includes('layer-one'), file).toBe(false);
+      }
+      const before = (await readLog(world)).length;
+      expect(run(world, host, 'p', { steps: [] }, [], repo).code).toBe(0);
+      expect(JSON.stringify((await readLog(world)).slice(before)).includes('file-deferred-bug')).toBe(false);
+    }, 120_000);
+
     it('starts with what was picked when the hat accepts it, and with that instead of what the repo asks for outside the band', async () => {
       // What /model saves, as seen with Claude Code 2.1.358 and Codex 0.180.0.
       const file = join(world.out, host === 'claude' ? 'p/.claude/settings.json' : 'p/.codex/config.toml');

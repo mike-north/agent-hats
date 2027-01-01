@@ -4,8 +4,10 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { tempDir } from '../../test/helpers.ts';
 import { createContentContributor } from '../content/index.ts';
+import { CLAUDE_MCP_FILE } from '../content/paths.ts';
 import { defaultContributors } from '../contributors.ts';
 import { build } from '../core/build.ts';
+import { syncHatMcpServers } from '../sync/hat-mcp.ts';
 import { ownInstructions } from './keep.ts';
 import { readChanges } from './record.ts';
 import { applyChange, diffSettings } from './settings-diff.ts';
@@ -343,41 +345,258 @@ it('keeps a new skill as it was made, a file named like a template too, and take
   expect(await inRepo('layers/pm/skills/mk/ticket.md.tmpl.tmpl')).toBe('B \\{{ include base/instructions.md }}\n');
 });
 
-describe('what a session cannot change in the hat', () => {
-  it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
+const editToml = async (from: string | RegExp, to: string) => writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace(from, to));
+
+describe('something a session removed', () => {
+  const claude = async () => JSON.parse(await inOut('pm/.claude/settings.json'));
+  const omitted = async () => JSON.parse(await inRepo('layers/pm/omit.local.json'));
+
+  it('from a layer stays out of this hat on every host, and out of no other', async () => {
     await editJson('pm/.claude/settings.json', (s) => {
       s.permissions.allow = [];
+      delete s.theme;
     });
-    await rm(join(out, 'pm/.claude/skills/review'), { recursive: true });
-    await writeFile(join(out, 'pm/.claude/rules/agent-hats/01-base/style.md'), 'My rule.');
-    await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace('Base text.', 'My text.'));
-    await touchLayer();
+    for (const path of ['skills/review', 'agents/helper.md', 'rules/agent-hats/01-base/style.md']) await rm(join(out, 'pm/.claude', path), { recursive: true });
+    await writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace(/\[tui\]\ntheme = "x"/, ''));
     const { kept } = await buildOne();
-    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ permissions: { allow: ['Read'] } });
-    expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('base review');
-    expect(await inOut('pm/replaced/.claude/rules/agent-hats/01-base/style.md')).toBe('My rule.');
-    expect(await inOut('pm/replaced/.claude/CLAUDE.md')).toContain('My text.');
-    const said = kept!.join('\n');
-    for (const name of ['permission allow removed', 'skill review removed', 'rule style', 'CLAUDE.md']) expect(said).toContain(name);
-    expect(await entry('review')).toMatchObject({ action: 'removed', kept: false });
-    expect((await buildOne()).kept).toBeUndefined(); // Said once.
+    expect(kept!.join('\n')).toMatch(/^kept in hat "pm".*skill review removed/);
+    expect(kept!.join('\n')).not.toContain('not kept');
+    expect(await omitted()).toEqual({
+      skills: ['review'],
+      agents: ['helper'],
+      rules: ['style.md'],
+      permissions: { 'claude-code': { allow: ['Read'] } },
+      settings: { 'claude-code': [['theme']], codex: [['tui', 'theme']] },
+    });
+    expect((await stat(join(repo, 'layers/pm/omit.local.json'))).mode & 0o077).toBe(0);
+    await touchLayer();
+    const again = await buildOne();
+    expect(again.kept).toBeUndefined();
+    expect(again.build.findings.filter((f) => f.code.startsWith('omit'))).toEqual([]);
+    expect(await claude()).not.toHaveProperty('theme');
+    expect(JSON.stringify(await claude())).not.toContain('Read');
+    for (const path of ['.claude/skills/review', '.codex/skills/review', '.claude/agents/helper.md', '.codex/agents/helper.toml', '.claude/rules/agent-hats']) expect(await exists(join(out, 'pm', path)), path).toBe(false);
+    expect(await inOut('pm/.codex/AGENTS.md')).not.toContain('Base rule.');
+    expect(await entry('review')).toMatchObject({ action: 'removed', kept: true, in: 'omit.local.json' });
+    await buildOne('dev');
+    expect(await inOut('dev/.claude/skills/review/SKILL.md')).toContain('base review');
   });
 
-  it("is never deleted from the hat when a person wrote it there", async () => {
+  it("and that only the hat had leaves the hat's own files, which are copied first, and no omit", async () => {
     await put(join(repo, 'layers/pm/skills/own/SKILL.md'), skill('own', 'by hand'));
+    await put(join(repo, 'layers/pm/common/c.txt'), 'shared');
+    await symlink('../../common', join(repo, 'layers/pm/skills/own/lib'));
+    await put(join(repo, 'layers/pm/skills/own/node_modules/x.js'), 'x');
+    await put(join(repo, 'layers/pm/settings.claude-code.json'), '{\n    "env": { "A": "1", "B": "2" },\n    "permissions": { "deny": ["Bash(rm:*)"] }\n}\n');
+    await put(join(repo, 'layers/pm/permissions.claude-code.json'), '{"deny": ["WebFetch"]}');
     await buildOne();
-    await rm(join(out, 'pm/.claude/skills/own'), { recursive: true });
+    for (const root of ['.claude', '.codex']) await rm(join(out, 'pm', root, 'skills/own'), { recursive: true });
+    await editJson('pm/.claude/settings.json', (s) => {
+      delete s.env.A;
+      delete s.permissions.deny;
+    });
     await buildOne();
-    expect(await inRepo('layers/pm/skills/own/SKILL.md')).toContain('by hand');
+    expect(await exists(join(repo, 'layers/pm/skills/own'))).toBe(false);
+    expect(await inOut('pm/replaced/hat/skills/own/SKILL.md')).toContain('by hand');
+    expect(await inRepo('layers/pm/common/c.txt')).toBe('shared');
+    expect(await inRepo('layers/pm/settings.claude-code.json')).toBe('{\n    "env": {\n        "B": "2"\n    }\n}\n');
+    expect(await inOut('pm/replaced/hat/settings.claude-code.json')).toContain('"A": "1"');
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+    expect(await claude()).toMatchObject({ env: { B: '2' }, permissions: { allow: ['Read'] } });
+    expect((await claude()).permissions).not.toHaveProperty('deny');
   });
 
-  it("does not run an edited hook of a layer's beside the original", async () => {
-    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'a', timeout: 5 }] }] } }));
+  it("but that the hat's definition or the build brings is said once and comes back", async () => {
+    await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base'], modelBand: BAND, permissions: { 'claude-code': { deny: ['WebFetch'] } } }));
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => {
+      s.permissions = {};
+      s.language = 'fr';
+    });
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toMatch(/not kept.*permission deny removed: the hat's own files bring it/);
+    expect(await claude()).toMatchObject({ permissions: { deny: ['WebFetch'] }, language: 'fr' });
+    expect(await omitted()).toEqual({ permissions: { 'claude-code': { allow: ['Read'] } } }); // Nothing for the hat's own.
+    expect((await claude()).permissions).not.toHaveProperty('allow'); // The rest is kept.
+    expect((await buildOne()).kept).toBeUndefined();
+  });
+
+  it('and added back is there again', async () => {
+    const without = async (edit: (s: any) => void) => {
+      await editJson('pm/.claude/settings.json', edit);
+      await buildOne();
+    };
+    await without((s) => delete s.permissions);
+    await without((s) => (s.permissions = { allow: ['Read'] }));
+    expect((await claude()).permissions.allow).toEqual(['Read']);
+    await without((s) => delete s.permissions);
+    expect(await claude()).not.toHaveProperty('permissions');
+  });
+
+  it('leaves the same thing of another kind, and what the layer adds later', async () => {
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"permissions":{"deny":["Bash","Edit"]},"deniedMcpServers":[{"serverName":"a"}]}');
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => {
+      s.permissions.deny = ['Edit'];
+      s.deniedMcpServers = [];
+    });
+    await buildOne();
+    expect(await claude()).toMatchObject({ permissions: { deny: ['Edit'] }, deniedMcpServers: [] });
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"permissions":{"deny":["Bash","Edit","Write"]},"deniedMcpServers":[{"serverName":"a"},{"serverName":"b"}]}');
+    await buildOne();
+    expect(await claude()).toMatchObject({ permissions: { deny: ['Edit', 'Write'] }, deniedMcpServers: [{ serverName: 'b' }] });
+  });
+
+  it("as an MCP server with claude mcp remove stays removed, also from the hat's .mcp.json", async () => {
+    await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"a":{"command":"a"},"b":{"command":"b"}}}');
+    await put(join(repo, 'layers/pm/.mcp.json'), '{"mcpServers":{"c":{"command":"c"},"d":{"command":"d"},"e":{"command":"e"}}}');
+    await buildOne();
+    const launch = () => syncHatMcpServers({ serversFile: join(out, 'pm/.claude', CLAUDE_MCP_FILE), hatFile: join(out, 'pm/.claude/.claude.json') });
+    await launch();
+    const first = await inOut('pm/.claude/.claude.json');
+    await editJson('pm/.claude/.claude.json', (s) => (s.mcpServers = { b: s.mcpServers.b }));
+    await editToml(/\[mcp_servers\.e\]\n.*\n/, '');
+    const { kept } = await buildOne();
+    expect(kept).toHaveLength(1);
+    for (const name of 'acde') expect(kept![0]).toContain(`mcp-server ${name} removed`);
+    await launch();
+    expect(JSON.parse(await inOut('pm/.claude/.claude.json')).mcpServers).toEqual({ b: { command: 'b' } });
+    expect(await omitted()).toEqual({ mcpServers: ['a'] });
+    expect(await inRepo('layers/pm/.mcp.json')).toContain('"mcpServers": {}');
+    expect(Object.keys((parseToml(await inOut('pm/.codex/config.toml')) as any).mcp_servers)).toEqual(['b']);
+    expect((await buildOne()).kept).toBeUndefined();
+    // A file that was reset, which has no table of servers, says nothing about them.
+    await put(join(out, 'pm/.claude/.claude.json'), '{"numStartups":1}');
+    expect((await buildOne()).kept).toBeUndefined();
+    // Nor does one that was reset and had a server added, or an older one put back.
+    await put(join(out, 'pm/.claude/.claude.json'), '{"mcpServers":{"new":{"command":"n"}}}');
+    expect((await buildOne()).kept ?? []).toEqual([]);
+    await launch();
+    await put(join(repo, 'layers/base/.mcp.json'), '{"mcpServers":{"b":{"command":"b"},"later":{"command":"l"}}}');
+    await buildOne();
+    await launch();
+    await put(join(out, 'pm/.claude/.claude.json'), first);
+    await buildOne();
+    expect(await omitted()).toEqual({ mcpServers: ['a'] });
+  });
+});
+
+describe('what looks removed but only went missing', () => {
+  it('comes back when Claude takes out a rule it does not accept, and is said once', async () => {
+    const good = ['WebFetch(*)', 'WebSearch(*)', '*', 'mcp__srv__*'];
+    const bad = ['WebFetch(domain:https://x.com/a)', 'Bash(:*)', 'WebFetch(https://x.com/*)', 'Write(src/*:*)', 'mcp__srv__tool(arg)', 'WebSearch(foo *)', 'Bash()', 'webFetch'];
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ permissions: { deny: ['Bash(rm:*)', ...bad, ...good] } }));
+    await buildOne();
+    const save = () => editJson('pm/.claude/settings.json', (s) => (s.permissions.deny = ['Bash(rm:*)']));
+    await save();
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toContain("permission deny removed (8 entries): Claude Code doesn't accept");
+    await touchLayer();
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.deny).toEqual(['Bash(rm:*)', ...bad]);
+    await save();
+    expect((await buildOne()).kept ?? []).toEqual([]);
+    expect(JSON.parse(await inRepo('layers/pm/omit.local.json'))).toEqual({ permissions: { 'claude-code': { deny: good } } });
+  });
+
+  it('comes back when only what something else wrote is in the file, and when an equal entry is left', async () => {
+    await put(join(repo, 'layers/base/settings.claude-code.json'), '{"permissions":{"deny":["Bash(rm:*)","Bash(rm:*)"]}}');
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => (s.permissions.deny = ['Bash(rm:*)']));
+    await writeFile(join(out, 'pm/.codex/config.toml'), '[projects."/x"]\ntrust_level = "trusted"\n');
+    await buildOne();
+    await writeFile(join(out, 'pm/.claude/settings.json'), '{"cleanupPeriodDays":36500}');
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.deny).toContain('Bash(rm:*)');
+    expect(await inOut('pm/.codex/config.toml')).toContain('theme = "x"');
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+  });
+
+  it('loses only the removals when the file was reset, and nothing when it held one thing', async () => {
+    await editJson('pm/.claude/settings.json', (s) => {
+      for (const key of Object.keys(s)) delete s[key];
+      s.env = { NEW: '1' };
+    });
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toMatch(/setting env.NEW[^]*not kept[^]*it was reset/);
+    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ theme: 'dark', permissions: { allow: ['Read'] }, env: { NEW: '1' } });
+
+    await put(join(repo, 'layers/few/layer.json'), '{"name":"few","hat":true}');
+    await put(join(repo, 'layers/few/settings.claude-code.json'), '{"theme":"dark"}');
+    await put(join(repo, 'layers/few/.mcp.json'), '{"mcpServers":{"a":{"command":"a"}}}');
+    await buildOne('few');
+    await writeFile(join(out, 'few/.claude/settings.json'), '{"permissions":{"allow":["Bash(ls)"]}}');
+    await writeFile(join(out, 'few/.codex/config.toml'), '\n'); // As Codex leaves it after `codex mcp remove a`.
+    await buildOne('few');
+    expect(JSON.parse(await inOut('few/.claude/settings.json'))).toEqual({ permissions: { allow: ['Bash(ls)'] } });
+    expect(await inOut('few/.codex/config.toml')).not.toContain('mcp_servers');
+  });
+
+  it("leaves what was written in the hat's folder since the build, and keeps the rest", async () => {
+    await put(join(repo, 'layers/pm/settings.claude-code.json'), '{"language":"fr","env":{"A":"1"}}');
+    await put(join(repo, 'layers/pm/.mcp.json'), '{"mcpServers":{"c":{"command":"c"}}}');
+    await buildOne();
+    await syncHatMcpServers({ serversFile: join(out, 'pm/.claude', CLAUDE_MCP_FILE), hatFile: join(out, 'pm/.claude/.claude.json') });
+    await editJson('pm/.claude/.claude.json', (s) => (s.mcpServers = {}));
+    await editJson('pm/.claude/settings.json', (s) => {
+      delete s.language;
+      delete s.env;
+    });
+    await put(join(repo, 'layers/pm/settings.claude-code.json'), '{"language":"de","env":{"A":"1"}}');
+    await put(join(repo, 'layers/pm/.mcp.json'), '{"mcpServers":{"c":{"command":"mine"}}}');
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toMatch(/setting language removed.*mcp-server c removed: it was written in the hat's folder again|mcp-server c removed.*setting language removed: it was written/);
+    expect(JSON.parse(await inRepo('layers/pm/settings.claude-code.json'))).toEqual({ language: 'de' });
+    expect(await inRepo('layers/pm/.mcp.json')).toContain('mine');
+  });
+  it('comes back', async () => {
+    await rm(join(out, 'pm/.claude/skills'), { recursive: true });
+    await rm(join(out, 'pm/.claude/rules'), { recursive: true });
+    await writeFile(join(out, 'pm/.claude/settings.json'), '{}');
+    await writeFile(join(out, 'pm/.codex/config.toml'), '');
+    await rm(join(out, 'pm/.claude/CLAUDE.md'));
+    await buildOne();
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+    expect(await inOut('pm/.claude/skills/review/SKILL.md')).toContain('base review');
+    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).toMatchObject({ theme: 'dark', permissions: { allow: ['Read'] } });
+    expect(await inOut('pm/.codex/config.toml')).toContain('theme = "x"');
+    const config = await inOut('pm/.codex/config.toml');
+    await writeFile(join(out, 'pm/.codex/config.toml'), config.slice(0, config.indexOf('[tui]') + 5)); // Cut short, and still TOML.
+    await buildOne();
+    expect(await inOut('pm/.codex/config.toml')).toContain('theme = "x"');
+    expect(await exists(join(repo, 'layers/pm/omit.local.json'))).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("stops a build that can't read it", async () => {
+    await chmod(join(out, 'pm/.claude/skills'), 0o000);
+    await expect(buildOne()).rejects.toThrow('EACCES');
+    await chmod(join(out, 'pm/.claude/skills'), 0o755);
+  });
+});
+
+describe("an edit of something a layer brings", () => {
+  it('takes its place, for a rules file and a hook', async () => {
+    const hook = (command: string, timeout: number) => ({ hooks: [{ type: 'command', command, timeout }] });
+    await put(join(repo, 'layers/base/settings.claude-code.json'), JSON.stringify({ hooks: { Stop: [hook('a', 5), hook('b', 5)] } }));
     await buildOne();
     await editJson('pm/.claude/settings.json', (s) => (s.hooks.Stop[0].hooks[0].timeout = 9));
+    await writeFile(join(out, 'pm/.claude/rules/agent-hats/01-base/style.md'), 'My rule.');
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toBe(`kept in hat "pm": rule style, hook hooks.Stop (in ${join(repo, 'layers/pm')})`);
+    await touchLayer();
     await buildOne();
-    expect(JSON.parse(await inOut('pm/.claude/settings.json')).hooks.Stop).toHaveLength(1);
-    expect(await inOut('pm/replaced/.claude/settings.json')).toContain('"timeout":9');
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).hooks.Stop).toEqual([hook('b', 5), hook('a', 9)]);
+    expect(await inOut('pm/.claude/rules/agent-hats/02-pm/style.md')).toBe('My rule.');
+    expect(await exists(join(out, 'pm/.claude/rules/agent-hats/01-base/style.md'))).toBe(false);
+    expect(await entry('style')).toMatchObject({ replaces: 'base' });
+  });
+
+  it("isn't kept for its instructions, and is said and copied first", async () => {
+    await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace('Base text.', 'My text.'));
+    const { kept } = await buildOne();
+    expect(kept!.join('\n')).toMatch(/not kept.*CLAUDE\.md/);
+    expect(await inOut('pm/replaced/.claude/CLAUDE.md')).toContain('My text.');
+    expect((await buildOne()).kept).toBeUndefined(); // Said once.
   });
 });
 
@@ -424,7 +643,6 @@ describe('safety', () => {
 });
 
 describe('cases that lost or broke something once', () => {
-  const editToml = async (from: string | RegExp, to: string) => writeFile(join(out, 'pm/.codex/config.toml'), (await inOut('pm/.codex/config.toml')).replace(from, to));
   const addToml = async (text: string) => writeFile(join(out, 'pm/.codex/config.toml'), `${await inOut('pm/.codex/config.toml')}\n${text}`);
   const codex = async () => parseToml(await inOut('pm/.codex/config.toml')) as any;
 
@@ -472,12 +690,15 @@ describe('cases that lost or broke something once', () => {
     expect(await entry('disableAllHooks')).toMatchObject({ kept: false });
   });
 
-  it("keeps all of a change to a layer's server or none, and drops what is left when the layer drops it", async () => {
+  it("keeps a layer's server as a whole when part of it was taken out, and drops what is left when the layer drops it", async () => {
     await put(join(repo, 'layers/base/settings.codex.toml'), '[mcp_servers.foo]\ncommand = "node"\nargs = ["a"]\n');
     await buildOne();
     await editToml(/command = "node"\nargs = .*/, 'url = "https://x.test/mcp"');
     await buildOne();
-    expect((await codex()).mcp_servers.foo).toEqual({ command: 'node', args: ['a'] });
+    expect((await codex()).mcp_servers.foo).toEqual({ url: 'https://x.test/mcp' });
+    await rm(join(repo, 'layers/pm/settings.codex.local.toml'));
+    await rm(join(repo, 'layers/pm/omit.local.json'));
+    await buildOne();
     await editToml('command = "node"', 'enabled = false\ncommand = "node"');
     await buildOne();
     expect((await codex()).mcp_servers.foo.enabled).toBe(false);

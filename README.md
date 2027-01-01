@@ -231,19 +231,19 @@ has it, and hats built on this one get it too. No other hat or layer does, and n
 session and before each build. `hats build` does too.
 
 - Skills, subagents, commands, rules files and text added to CLAUDE.md or AGENTS.md go into the
-  hat's folder, beside what you wrote there. Added text goes to both hosts. Editing a layer's skill, subagent or command gives the
+  hat's folder, beside what you wrote there. Added text goes to both hosts. Editing a layer's skill, subagent, command or rules file gives the
   hat a version of its own.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
   `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
   adds them, and `.env` files, to a `.gitignore` in that folder.
 - So does a model or effort you pick with `/model`, if the hat's model band accepts it. One it
   doesn't accept lasts for that session and isn't saved; `hats run` says so.
+- Removing something a layer brings, such as a skill, a permission or an MCP server, leaves it out of this hat from then on. That goes into
+  `omit.local.json`; delete the line there to get it back. Something the hat itself had moves to `out/<hat>/replaced/hat/`.
 - `changes.local.json` lists what was changed, where it landed and which layers it could move to.
 
-**Not kept past the next rebuild:** removing something a layer brings (turning a plugin
-off does work), and editing a layer's instructions or rules in place. `hats run` says so, and an edited
-file is copied to `out/<hat>/replaced/` first.
-To leave something out for good, or replace a layer's rules file, see "Leave out or replace what a layer brings" above.
+**Not kept past the next rebuild:** editing a layer's instructions in place, and removing what the hat's own
+definition sets. `hats run` says so, and an edited file is copied to `out/<hat>/replaced/` first.
 Details: `src/keep/README.md`.
 
 ## Run
