@@ -221,7 +221,7 @@ export class Omits {
     this.#looked.add(contributor).add(`${contributor}:${host}`);
   }
 
-  /** A layer without the parts that core reads: settings, permissions, plugin references and rules files. */
+  /** A layer without the parts that core reads: settings, permissions and rules files. */
   apply(layer: LoadedLayer): LoadedLayer {
     if (!this.any) return layer;
     const { name } = layer;
@@ -237,7 +237,6 @@ export class Omits {
       settings,
       ...(layer.sessionSettings === undefined ? {} : { sessionSettings: session }),
       permissions: { 'claude-code': { allow: [], ask: [], deny: [], ...permissions }, codex: this.#codexRules(name, layer.permissions.codex) },
-      plugins: layer.plugins.filter((ref) => !this.drops(name, 'plugins', `${ref.plugin}@${ref.marketplace}`)),
       ...(layer.rules === undefined ? {} : { rules: layer.rules.filter((rule) => !this.drops(name, 'rules', rule.path)) }),
     };
   }
@@ -304,7 +303,7 @@ const itemKeys = (kind: NamedKind, name: string): string[] => [nameKey(kind, nam
 const permissionKey = (list: string, rule: string): string => `permission:${list}:${rule}`;
 const settingKey = (host: HostId, path: readonly string[]): string => `setting:${host}:${JSON.stringify(path)}`;
 /** By its JSON form, since that is how omit.local.json can write it. */
-const entryKey = (host: HostId, at: readonly string[], value: unknown): string => `entry:${host}:${JSON.stringify(at)}:${canonicalJson(JSON.parse(JSON.stringify(value)))}`;
+const entryKey = (host: HostId, at: readonly string[], value: unknown): string => `entry:${host}:${JSON.stringify(at)}:${canonicalJson(JSON.parse(JSON.stringify(value) ?? 'null'))}`;
 
 /** Rules text as its statements and what is between them. Joined, the parts are the text again. */
 export function splitCodexRules(text: string): { rule: boolean; text: string }[] {

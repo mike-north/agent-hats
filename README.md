@@ -89,11 +89,12 @@ export default defineLayer({
 
 - Names of items count for both hosts. For one host only, use the item's place in that host's settings:
   `settings: { codex: [['mcp_servers', 'docs']] }`, `agents` or `plugins` there, or `mcpServers` or
-  `enabledPlugins` for Claude Code.
+  `enabledPlugins` for Claude Code. A part of an `.mcp.json` server goes by its name there. Skills can only be
+  left out for both hosts.
 - It takes the item out of every layer below the one that has the `omit`, never out of that layer itself
   or the ones that build on it.
-- If the hat also gets the item from a layer that isn't below the `omit`, that layer's own included, it stays, and the build says
-  so. An `omit` in the hat itself covers everything.
+- If the hat also gets the item from a layer that isn't below the `omit`, or such a layer has its own, it stays, and the
+  build says so. An `omit` in the hat itself covers everything.
 - One that matches nothing gets a soft `omit-unused` finding. An unknown key stops the build.
 - `omit.local.json` in the layer's folder has the same form and adds to `omit`. If it can't be read or is a
   link, the build stops, because what it leaves out would come back.

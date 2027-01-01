@@ -243,6 +243,17 @@ it('keeps an edit of a skill that a nearer layer has too but another omits, and 
   await expect(buildOne()).rejects.toThrow(join(repo, 'layers/pm/omit.local.json'));
 });
 
+it("never writes over what a person put in the hat since the build", async () => {
+  await put(join(repo, 'layers/pm/skills/review/SKILL.md'), skill('review', 'by hand'));
+  await put(join(repo, 'layers/pm/agents/helper.md'), agent('helper', 'by hand'));
+  for (const path of ['pm/.claude/skills/review/SKILL.md', 'pm/.claude/agents/helper.md']) await writeFile(join(out, path), (await inOut(path)).replace(/base (review|helper)/, 'from session'));
+  await buildOne();
+  for (const path of ['skills/review/SKILL.md', 'agents/helper.md']) {
+    expect(await inRepo(`layers/pm/${path}`)).toContain('by hand');
+    expect(await inOut(`pm/replaced/.claude/${path}`)).toContain('from session');
+  }
+});
+
 describe('what a session cannot change in the hat', () => {
   it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
     await editJson('pm/.claude/settings.json', (s) => {

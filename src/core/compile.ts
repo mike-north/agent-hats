@@ -300,6 +300,9 @@ async function buildHost(
  */
 const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['command', 'url'], model_providers: ['name'], marketplaces: ['source'] };
 
+const works = (table: string, name: string, entry: Record<string, unknown>): boolean =>
+  (table === 'model_providers' && name === 'amazon-bedrock') || NEEDED[table]!.some((key) => entry[key] !== undefined);
+
 /**
  * A session can turn off or adjust a layer's MCP server. When the layer later drops the server, only what the
  * session set is left, which Codex can't use. The same goes for the other tables in NEEDED, and for
@@ -308,13 +311,13 @@ const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['com
 function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Finding[] {
   const findings: Finding[] = [];
   for (const layer of hat.layers) {
-    for (const [table, needed] of Object.entries(NEEDED)) {
+    for (const table of Object.keys(NEEDED)) {
       const [set, all] = [layer.sessionSettings?.codex?.[table], settings[table]];
       if (!isObject(set) || !isObject(all)) continue;
       const kept = { ...all };
       for (const name of Object.keys(set)) {
         const entry = kept[name];
-        if (!isObject(entry) || (table === 'model_providers' && name === 'amazon-bedrock') || needed.some((key) => entry[key] !== undefined)) continue;
+        if (!isObject(entry) || works(table, name, entry)) continue;
         delete kept[name];
         findings.push({ severity: 'soft', code: 'session-setting-unused', message: `A session changed ${table}.${name}, which no layer brings to Codex any more, so that change is left out.`, host: 'codex', layer: layer.name, path: `${table}.${name}` });
       }
@@ -322,10 +325,10 @@ function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Find
       else delete settings[table];
     }
   }
-  for (const [table, needed] of Object.entries(NEEDED)) {
+  for (const table of Object.keys(NEEDED)) {
     const all = settings[table];
     if (!isObject(all)) continue;
-    const kept = Object.fromEntries(Object.entries(all).filter(([name, entry]) => !isObject(entry) || needed.some((key) => entry[key] !== undefined) || hat.omits?.cut(table, name) !== true));
+    const kept = Object.fromEntries(Object.entries(all).filter(([name, entry]) => !isObject(entry) || works(table, name, entry) || hat.omits?.cut(table, name) !== true));
     for (const name of Object.keys(all)) {
       if (Object.hasOwn(kept, name)) continue;
       findings.push({ severity: 'soft', code: 'omitted-settings-unused', message: `${table}.${name} is omitted, so what is still set for it is left out too.`, host: 'codex', path: `${table}.${name}` });

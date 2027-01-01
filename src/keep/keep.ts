@@ -544,7 +544,7 @@ function frontmatterText(content: string, field: string): string | undefined {
 
 const isSubagent = (content: Uint8Array): boolean => ['name', 'description'].every((field) => frontmatterText(text(content), field) !== undefined);
 
-/** The layer folder a compiled skill was made from: the nearest whose SKILL.md is the built one, since a nearer one can be omitted. Else the nearest. */
+/** The layer folder a compiled skill was made from: the hat's own, else the nearest whose SKILL.md is the built one, since a nearer one can be omitted. Else the nearest. */
 async function findSkill(ctx: Ctx, host: HostId, name: string): Promise<{ folder: string; rel: string; from?: string } | undefined> {
   const was = ctx.asBuilt.files[`${HOST_ROOT_DIR[host]}/skills/${name}/SKILL.md`];
   let nearest: { folder: string; rel: string; from?: string } | undefined;
@@ -556,7 +556,8 @@ async function findSkill(ctx: Ctx, host: HostId, name: string): Promise<{ folder
       if (called.toLowerCase() !== name.toLowerCase()) continue;
       const found = { folder, rel: `skills/${entry.name}`, ...(from === undefined ? {} : { from }) };
       const content = await readFile(join(folder, 'SKILL.md')).catch(() => undefined);
-      if (content !== undefined && sha256(content) === was) return found;
+      // The hat's own can't be omitted. If it isn't the built one, it was written since, and no edit may land on it.
+      if (from === undefined || (content !== undefined && sha256(content) === was)) return found;
       nearest ??= found;
     }
   }
@@ -651,8 +652,8 @@ async function changedFile(ctx: Ctx, host: HostId, kind: ChangeKind, path: strin
     if (at === undefined) continue;
     const found = { file: join(dir, at), rel: at, ...(from === undefined ? {} : { from }) };
     source ??= found;
-    // A nearer one can be omitted.
-    if (sha256(await readFile(found.file)) !== was) continue;
+    // A layer's nearer one can be omitted. The hat's own can't, and no edit may land on one written since the build.
+    if (from !== undefined && sha256(await readFile(found.file)) !== was) continue;
     source = found;
     break;
   }
