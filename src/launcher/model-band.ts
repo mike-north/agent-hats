@@ -266,9 +266,10 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   }
   // One that can't be read is left for Claude to complain about.
   if (Object.keys(overlay).length === 0 || (given !== undefined && own === undefined)) return { args, userArgs: rest, dropEnv, notes };
-  // It reads the file after hats has exited and removed it, and again on every restart.
-  if (given !== undefined && !isInlineJson(given) && flags.some((arg) => arg === '--bg' || arg === '--background')) {
-    throw new Error(`"${build.profile}" has to add the effort or models it accepts to your --settings file, and can't for a background session. Pass the settings as JSON text instead, or leave out --bg. Nothing was started.`);
+  // These hand the session to another process, which reads the file after hats has exited and removed it.
+  const detached = flags.find((arg) => /^--(bg|background|tmux)(=|$)/.test(arg))?.replace(/=.*/, '');
+  if (given !== undefined && !isInlineJson(given) && detached !== undefined) {
+    throw new Error(`"${build.profile}" has to add the effort or models it accepts to your --settings file, and can't with ${detached}. Pass the settings as JSON text instead, or leave out ${detached}. Nothing was started.`);
   }
   const settings = { json: JSON.stringify({ ...options.launcherSettings, ...own, ...overlay }), secret: given !== undefined && !isInlineJson(given) };
   return { args, settings, userArgs: settingsArg.rest, dropEnv, notes };

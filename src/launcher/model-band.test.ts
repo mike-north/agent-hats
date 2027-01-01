@@ -119,7 +119,8 @@ describe('the settings files Claude reads', () => {
     await put('repo/packages/a/mine.json', { theme: 'dark' });
     expect((await launch('claude-code', ['--bg', '--settings', 'mine.json'])).settings).toBeUndefined();
     await put('repo/packages/a/.claude/settings.json', effort('low'));
-    await expect(launch('claude-code', ['--bg', '--settings', 'mine.json'])).rejects.toThrow(/background session.*Nothing was started/);
+    await expect(launch('claude-code', ['--bg', '--settings', 'mine.json'])).rejects.toThrow(/can't with --bg.*Nothing was started/);
+    await expect(launch('claude-code', ['-w', 'x', '--tmux=classic', '--settings', 'mine.json'])).rejects.toThrow(/can't with --tmux\..*Nothing was started/);
     expect((await launch('claude-code', ['--bg', '--settings', '{"theme":"dark"}'])).settings?.secret).toBe(false);
   });
 
