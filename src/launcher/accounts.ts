@@ -9,11 +9,11 @@
  * Names and defaults live in $XDG_CONFIG_HOME/agent-hats/accounts.json on the person's machine,
  * never in a hats repo, and hold no credentials.
  */
-import { readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { readTextIfExists } from '../sync/fsutil.ts';
 import type { Env } from './paths.ts';
+import { ACCOUNTS_DIR } from '../keep/index.ts';
 
 export const ACCOUNT_ENV = 'AGENT_HATS_ACCOUNT';
 
@@ -92,13 +92,7 @@ export async function checkAccount(name: string, env: Env, options: { home?: str
 
 /** Build output for one account. The dot keeps it apart from hats, whose names can't start with one. */
 export function accountOutDir(outDir: string, account: string | undefined): string {
-  return account === undefined ? outDir : join(outDir, '.accounts', account);
-}
-
-/** Every output folder that can hold a copy of a hat: the plain one, then one per account. */
-export async function outDirsOfAccounts(outDir: string): Promise<string[]> {
-  const names = await readdir(join(outDir, '.accounts')).catch(() => []);
-  return [outDir, ...names.sort().map((name) => accountOutDir(outDir, name))];
+  return account === undefined ? outDir : join(outDir, ACCOUNTS_DIR, account);
 }
 
 /** Login state for one account. Session records stay in the shared state folder. */

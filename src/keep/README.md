@@ -10,7 +10,13 @@ A build writes `out/<hat>/as-built.json`: a hash of each file it wrote, and the 
 settings and instructions. `keepChanges()` compares the roots with it after a session, before the
 launcher's freshness check and before every build. What differs goes into the hat's folder, and
 `as-built.json` then describes the root as it is now, so nothing is found twice. A change made without
-`hats run`, or in a session that crashed, is found at the next launch, whichever account that is on, or the next build of that copy.
+`hats run`, or in a session that crashed, is found at the next launch or build.
+
+A hat can have several copies in an output folder, one for each account. Settings changed in another copy may still wait
+there, because its session is open or crashed. A launch, a build and the end of a session take those in too, in the
+order the settings files were written, so that an older one can't undo a newer one later. The rest of what changed there,
+such as files and MCP servers, waits for that copy's own launch, build or session end, so if two copies changed the same
+skill or server, the one compared last counts. Copies in other output folders aren't looked at.
 
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |
@@ -104,7 +110,8 @@ These don't count as removals:
 
 How a reset is told: it also takes out the transcript period that the launcher puts in `settings.json`, and the comment at
 the top of `config.toml`. While those are there, whatever is missing was removed, unless the period is all
-that is left. The launcher refuses to start on a file that looks reset, so it never puts the period in one. Where neither is there to tell, as in a
+that is left. The launcher writes a file that looks reset again before it starts, or doesn't start, so
+it never puts the period in one. Where neither is there to tell, as in a
 root used without `hats run` or after `codex mcp remove` of the last server:
 
 - permissions, hooks, the sandbox and the approval policy count as removed only when that shows: their list is there,

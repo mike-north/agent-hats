@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path';
-import { keepChanges } from '../keep/index.ts';
+import { keepAllCopies, keepChanges } from '../keep/index.ts';
 import type { BuildResult } from '../types.ts';
 import { compile, type CompileOptions } from './compile.ts';
 import { DEFAULT_CATALOG } from './catalog.ts';
@@ -17,7 +17,13 @@ export interface BuildOptions extends Omit<CompileOptions, 'hat'> {
 /** Keeps what was changed in the roots since the last build (src/keep/), then compile() and writeBuild() for one hat. */
 export async function build(options: CompileOptions & { dryRun?: boolean }): Promise<BuildResult> {
   if (options.dryRun) return compile(options);
-  return withHatLock(options.repoDir, options.hat, () => buildLocked(options));
+  return withHatLock(options.repoDir, options.hat, async () => {
+    const { lines, failed } = await keepAllCopies({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: join(resolve(options.outDir), options.hat), ...(options.catalog === undefined ? {} : { catalog: options.catalog }) });
+    if (failed) throw failed;
+    const result = await buildLocked(options);
+    const kept = [...lines, ...(result.kept ?? []).filter((line) => !lines.includes(line))];
+    return kept.length === 0 ? result : { ...result, kept };
+  });
 }
 
 /** build() for a caller that holds the hat's lock. */
