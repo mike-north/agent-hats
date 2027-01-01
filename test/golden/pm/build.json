@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.5"
+    "version": "0.0.6"
   },
   "hat": "pm",
-  "inputsHash": "2f3746546c14b25fcad7bca5b118ebbcc6316407cea68c3e29831185251d0d9e",
+  "inputsHash": "b76040ff18bf0614b80cd00166caf36c18165c3d177fecd4d191bb86431244be",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -107,7 +107,60 @@
       }
     ]
   },
+  "leftOutSettings": [
+    {
+      "host": "claude-code",
+      "layer": "baseline",
+      "path": "cleanupPeriodDays"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "approval_policy"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "sandbox_mode"
+    },
+    {
+      "host": "claude-code",
+      "layer": "product-manager",
+      "path": "cleanupPeriodDays"
+    },
+    {
+      "host": "claude-code",
+      "layer": "product-manager",
+      "path": "permissions.defaultMode"
+    },
+    {
+      "host": "codex",
+      "layer": "product-manager",
+      "path": "features.web_search"
+    }
+  ],
   "findings": [
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets approval_policy, sandbox_mode for codex, which pm doesn't get: taking these settings from a layer isn't supported yet. So sandbox rules from baseline don't apply. To have them, set them in pm.",
+      "host": "codex",
+      "layer": "baseline"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "product-manager sets permissions.defaultMode for claude-code, which pm doesn't get: taking this setting from a layer isn't supported yet. To have it, set it in pm.",
+      "host": "claude-code",
+      "layer": "product-manager"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "product-manager sets features.web_search for codex, which pm doesn't get: taking this setting from a layer isn't supported yet. To have it, set it in pm.",
+      "host": "codex",
+      "layer": "product-manager"
+    },
     {
       "severity": "soft",
       "code": "model-set-in-settings",

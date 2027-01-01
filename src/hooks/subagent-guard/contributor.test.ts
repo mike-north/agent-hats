@@ -91,8 +91,7 @@ describe('subagent guard contributor in compile()', () => {
     const result = await compile({
       repoDir: repo({
         ...baseRepo,
-        'layers/quiet/layer.json': { name: 'quiet', settings: { 'claude-code': { disableAllHooks: true } } },
-        'layers/code-reviewer/layer.json': { name: 'code-reviewer', hat: true, layers: ['baseline', 'review-duty', 'quiet'], modelBand: band },
+        'layers/code-reviewer/layer.json': { name: 'code-reviewer', hat: true, layers: ['baseline', 'review-duty'], modelBand: band, settings: { 'claude-code': { disableAllHooks: true } } },
       }),
       hat: 'code-reviewer',
       outDir: mkdtempSync(join(tmpdir(), 'guard-out-')),

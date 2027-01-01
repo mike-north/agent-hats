@@ -54,7 +54,8 @@ export default defineLayer({ name: 'release-pm', hat: true, layers: ['pm'] });
 
 `release-pm` gets everything `pm` has: what it builds on, what you wrote in its folder, and the
 changes your sessions made while wearing it, saved approvals included, once `hats run` or `hats build`
-has kept them in `pm`. Nothing goes the other way.
+has kept them in `pm`. Some settings, such as a theme or the sandbox, work only in the hat that sets them (see
+Merge rules). Nothing goes the other way.
 
 Each layer comes after everything it builds on, and once, however many layers list it. The hat you
 launch is always last. Where that means a list can't be kept in the order you wrote it, the build says
@@ -62,7 +63,7 @@ so; layers that build on each other in a loop stop it.
 
 ### Leave out or replace what a layer brings
 
-A layer gets everything in the layers it builds on. To leave something out, name it in `omit`:
+A layer gets what the layers it builds on bring, apart from some settings (see Merge rules). To leave something out, name it in `omit`:
 
 ```ts
 export default defineLayer({
@@ -74,7 +75,7 @@ export default defineLayer({
     plugins: ['figma@team', 'notes@agent-hats'],
     rules: ['style.md'],
     permissions: { 'claude-code': { deny: ['Bash(git push:*)'] } },
-    settings: { 'claude-code': [['env', 'TEAM']], codex: [['tui', 'theme']] },
+    settings: { 'claude-code': [['env', 'TEAM']], codex: [['mcp_servers', 'docs', 'env']] },
   },
 });
 ```
@@ -171,7 +172,7 @@ MCP servers and settings sit in its root, and a session treats them as it treats
 | Commands | `commands/` | yes | no; Codex has none (soft finding) |
 | Hooks | `hooks/claude.yaml` or `hooks/hooks.json` | yes | yes, once trusted; what Codex doesn't have is dropped with a soft finding |
 | MCP servers | `.mcp.json` | yes, with `hats run` | yes; `${VAR}` works only as a whole `env` value of the same name or a whole header |
-| Settings | `settings.claude-code.json`, `settings.codex.toml` | yes | yes |
+| Settings | `settings.claude-code.json`, `settings.codex.toml` | yes; only some from a layer below the hat (see Merge rules) | the same |
 | Embedded plugins | `plugins/<plugin>/` | yes | yes |
 | Marketplace plugins | `plugins: ['<plugin>@<marketplace>']` | yes | yes |
 
@@ -338,7 +339,15 @@ blocking Bash for the reviewer subagent.
   that builds on both has its own.
 - Plugins: a union; when two layers bring the same plugin name, the later layer's wins and a soft
   `plugin-shadowed` finding says so.
-- Settings: each host's own format. Objects deep merge, arrays concatenate (hooks from every layer all
+- Settings: each host's own format. From the layers below it a hat gets those for hooks, plugins and
+  marketplaces, MCP servers, skills, subagents, model and effort, and environment variables. Any other setting, such
+  as a theme, a status line, the sandbox, the default permission mode or a Codex feature, works only in the hat you
+  launch. Below it the setting is left out: a soft `setting-not-combined` finding names the layer and the keys,
+  unless the hat has the same itself (its own single value, or every entry of the list) or omits them. A
+  part of a setting that works only whole, such as the command of a layer's status line changed in a session, is
+  left out of the hat too, with a `setting-incomplete` finding. `build.json` lists them all under `leftOutSettings`, also those
+  that only a session saved in a lower hat, which get no finding. The keys are in `src/core/combined.ts`.
+- What is combined merges this way: objects deep merge, arrays concatenate (hooks from every layer all
   run), later scalars win. A scalar clash between layers is a soft `setting-conflict` finding for the
   curator; a clash is not reported when a layer that builds on both sides sets the value.
 - Permissions: every rule concatenated as written (Claude `permissions.allow/ask/deny`, Codex

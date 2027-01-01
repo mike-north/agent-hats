@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.5"
+    "version": "0.0.6"
   },
   "hat": "empty-band",
-  "inputsHash": "e477c97f9c226366f2c51d66a4ebc396f3fd0c35bcdf178bbd608f5e66c96f0d",
+  "inputsHash": "1324e5c37f50afe0fcd44ba8d5d069c2fc6513b60632262b945abcbe89aac4a9",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -44,7 +44,38 @@
     "claude-code": [],
     "codex": []
   },
+  "leftOutSettings": [
+    {
+      "host": "claude-code",
+      "layer": "baseline",
+      "path": "cleanupPeriodDays"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "approval_policy"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "sandbox_mode"
+    }
+  ],
   "findings": [
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets cleanupPeriodDays for claude-code, which empty-band doesn't get: taking this setting from a layer isn't supported yet. To have it, set it in empty-band.",
+      "host": "claude-code",
+      "layer": "baseline"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets approval_policy, sandbox_mode for codex, which empty-band doesn't get: taking these settings from a layer isn't supported yet. So sandbox rules from baseline don't apply. To have them, set them in empty-band.",
+      "host": "codex",
+      "layer": "baseline"
+    },
     {
       "severity": "hard",
       "code": "empty-model-band",
