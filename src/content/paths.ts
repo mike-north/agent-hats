@@ -3,6 +3,8 @@ import type { LoadedLayer } from '../types.ts';
 
 /** Written `${LAYER_ROOT}` or `$LAYER_ROOT` in a layer's hooks, MCP servers, skills, subagents and commands. */
 export const LAYER_ROOT_REF = /\$\{LAYER_ROOT\}|\$LAYER_ROOT\b/g;
+/** The same for another layer, which a template's included text can name. */
+export const LAYER_ROOT_OF_REF = /\$\{LAYER_ROOT:([A-Za-z0-9._-]+)\}/g;
 export const PLUGIN_ROOT_REF = /\$\{?CLAUDE_PLUGIN_ROOT\b/;
 
 /** The Claude root's file of layer MCP servers. The launcher copies them into .claude.json, where Claude keeps a user's own. */

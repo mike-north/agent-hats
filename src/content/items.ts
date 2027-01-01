@@ -2,7 +2,8 @@
  * A layer's own content, one item at a time: which skills, commands, subagents, hooks, MCP servers and
  * supporting files a layer folder holds, in one host's form.
  */
-import { LAYER_ROOT_REF, PLUGIN_ROOT_REF, contentDir } from './paths.ts';
+import { LAYER_ROOT_OF_REF, LAYER_ROOT_REF, PLUGIN_ROOT_REF, contentDir } from './paths.ts';
+import { isTemplate, TEMPLATE_SUFFIX } from '../core/templates.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { projectPlugin } from '../plugins/project.ts';
 import { readTree, TreeError, treeText, type Tree, type TreeFile } from '../plugins/tree.ts';
@@ -76,6 +77,15 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
     hard('layer-content-unreadable', error.message, error.path);
     return { hosts, findings };
   }
+  const compiled = new Set([...(layer.templates?.keys() ?? [])].map((path) => `${path}${TEMPLATE_SUFFIX}`));
+  tree = tree.map((file) => {
+    if (!compiled.has(file.path)) {
+      if (isTemplate(file.path) && /^(skills|agents|commands)\//.test(file.path)) hard('template-not-compiled', `${file.path} is in a linked folder, where templates aren't compiled; put the folder itself in the layer`, file.path);
+      return file;
+    }
+    const path = file.path.slice(0, -TEMPLATE_SUFFIX.length);
+    return { ...file, path, content: new TextEncoder().encode(layer.templates!.get(path)!) };
+  });
   if (tree.length === 0) return findings.length > 0 ? { hosts, findings } : undefined;
   for (const path of ignoredFiles(tree)) soft('layer-content-ignored', `${path} is not something either host loads from there, so it is left out`, path);
 
@@ -124,7 +134,8 @@ export async function readLayerItems(layer: LoadedLayer): Promise<LayerItemsByHo
 function resolveLayerRoot(file: TreeFile, layer: LoadedLayer, host: HostId): TreeFile {
   if (!isTextFile(file.path)) return file;
   const text = decode(file.content);
-  const next = text.replace(LAYER_ROOT_REF, () => `\${${HOST_ROOT_ENV[host]}}/${contentDir(layer)}`);
+  const root = (name: string): string => `\${${HOST_ROOT_ENV[host]}}/${contentDir({ name })}`;
+  const next = text.replace(LAYER_ROOT_REF, () => root(layer.name)).replace(LAYER_ROOT_OF_REF, (_, name: string) => root(name));
   return next === text ? file : { ...file, content: new TextEncoder().encode(next) };
 }
 

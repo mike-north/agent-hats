@@ -16,7 +16,8 @@ launcher's freshness check and before every build. What differs goes into the ha
 | --- | --- |
 | a new skill, subagent, command or rules file | `skills/`, `agents/`, `commands/`, `rules/` |
 | an edit to one of those that a layer brought | the same, as the hat's own version |
-| text added to CLAUDE.md or AGENTS.md, or an edit to the hat's own last part | `instructions.claude-code.md`, `instructions.codex.md` |
+| text added to CLAUDE.md or AGENTS.md | `instructions.added.md`, which both hosts get |
+| an edit of the hat's own text for one host | `instructions.claude-code.md`, `instructions.codex.md` |
 | `settings.json`: settings, permissions, hooks, plugins, marketplaces | `settings.claude-code.local.json` |
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
 | Codex's `rules/default.rules` | `rules.codex.local.rules`, put back under its own name |
@@ -48,6 +49,10 @@ taken in the same build or the next, or copied to `out/<hat>/replaced/`.
 
 A new rules file with the path of one a layer brings is kept under another name (`style-2.md`), because in
 the session both loaded, and at the same path the hat's would replace the layer's.
+
+Added text has a file of its own because instructions a hat has written take the place of the layers'; added text
+replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If the build says that file replaces the layers'
+instructions and a session wrote it, rename it to `instructions.added.md`.) A file compiled from a template can't take an edit, since the source holds another form of it.
 
 ## Removals
 
@@ -90,7 +95,7 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 
 - **Editing a layer's instructions in place.**
 - **Removing what the hat's definition sets, what the build adds, or what is in one of the hat's own files in another
-  form**: TOML, YAML, `hooks/hooks.json` or a linked file. Take it out there.
+  form**: a template, TOML, YAML, `hooks/hooks.json` or a linked file. Take it out there.
 - **Removing the hat's model**, when it has a model band.
 - **A model or effort the hat's model band doesn't accept.**
 - **The setting the hat's system prompt uses.**

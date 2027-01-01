@@ -14,13 +14,15 @@ agent-hats composes those plugins, with root-level config, into per-role config 
 ```
 hats.config.ts                 optional: marketplaces for plugin references, where sessions are kept
 layers/<name>/layer.ts           defineLayer({...}) (or layer.json / layer.mjs / layer.js)
-layers/<name>/instructions.md    optional fragment; also instructions.claude-code.md, instructions.codex.md
+layers/<name>/instructions.md    what goes in CLAUDE.md and AGENTS.md; also instructions.claude-code.md, instructions.codex.md
+layers/<name>/instructions.added.md  what sessions added to either; replaces nothing
 layers/<name>/settings.claude-code.json, settings.codex.toml
 layers/<name>/permissions.claude-code.json, rules.codex.rules
 layers/<name>/rules/**/*.md      rules files in Claude Code's format, optionally scoped with `paths`
 layers/<name>/skills/, agents/, commands/, hooks/claude.yaml or hooks/hooks.json, scripts/, .mcp.json
                                the layer's own content, loaded like your user-level configuration
 layers/<name>/plugins/<plugin>/  whole plugins that are part of the layer, each under its own name
+layers/<name>/**/*.md.tmpl       a template for the file without `.tmpl`, which can include text of other layers
 layers/<name>/omit.local.json    more to leave out of the layers below, in the form of `omit`
 ```
 
@@ -35,19 +37,19 @@ export default defineLayer({
     { model: 'claude-sonnet-5-5', effort: 'medium' },
     { model: 'gpt-6.1-sol', effort: 'medium' },
   ],
-  instructions: 'You shape specs and plans for the agent-hats repo.',
 });
 ```
 
 `hat: true` is what makes a layer launchable; `hats run` and `hats build` refuse one without it.
-`layers` lists what this one builds on, and any layer can have it.
+`layers` lists what this one builds on, and any layer can have it. This hat has no instructions of its own, so it
+gets those of its layers; see "Reuse part of what a layer brings" for adding some.
 
 ### A hat built on another hat
 
 List the hat like any other layer:
 
 ```ts
-export default defineLayer({ name: 'release-pm', hat: true, layers: ['pm'], instructions: 'You also run releases.' });
+export default defineLayer({ name: 'release-pm', hat: true, layers: ['pm'] });
 ```
 
 `release-pm` gets everything `pm` has: what it builds on, what you wrote in its folder, and the
@@ -83,6 +85,7 @@ export default defineLayer({
 | `plugins` | `name@marketplace`; one from a layer's `plugins/` folder is `name@agent-hats` |
 | `marketplaces` | the marketplace; its plugins go with it |
 | `rules` | the file's path under `rules/` |
+| `instructions` | the layer whose instructions to leave out, all of them |
 | `permissions` | `claude-code`: `allow`, `ask` and `deny` lists; `codex`: a list; each rule as it is written |
 | `settings` | for each host, a list of key paths; everything under one goes, from any file of a layer |
 | `entries` | for each host, one entry of a list: `{ at: ['hooks', 'Stop'], value: <the entry as written> }` |
@@ -101,6 +104,58 @@ export default defineLayer({
 
 To replace something, give the layer its own under the same name: a skill, subagent, command or MCP
 server, or a rules file at the same path. The later layer's is used whole.
+
+### Reuse part of what a layer brings
+
+A markdown file with `.tmpl` at the end of its name is a template: `instructions.md.tmpl` compiles to
+`instructions.md`. Every other file is used exactly as it is. A template has one instruction, which puts in
+text from a layer below:
+
+```
+{{ include baseline/instructions.md }}
+{{ include baseline/skills/review/SKILL.md#Checklist }}
+```
+
+With a heading, it is that heading and all that is under it; without one, the whole file. Frontmatter is
+left out either way.
+
+**Instructions.** A hat with no instructions of its own gets those of all its layers. Once it has its own, they
+take the place of the others', and it includes what it wants to keep. The same goes for any layer
+that builds on others. Here `pm` keeps all of `repo-map`'s instructions and the testing part of `baseline`'s:
+
+```
+layers/pm/instructions.md.tmpl
+
+You shape specs and plans.
+
+{{ include repo-map/instructions.md }}
+
+{{ include baseline/instructions.md#Testing }}
+```
+
+- The build and `hats run` name the files it replaces and takes nothing from (`instructions-replaced`). To leave
+  something out on purpose without that, add `omit: { instructions: ['<layer>'] }`.
+- `instructions.claude-code.md` and `instructions.codex.md` are parts of their own: include those too, from the
+  file of the same host. A hat that only has text for Codex replaces nothing in Claude Code.
+- `<layer>/instructions.md` also gives what that layer's `layer.ts` has in `instructions`. Text there isn't a
+  template, so an include has to be in a file.
+
+In the same way, a `skills/review/SKILL.md.tmpl` takes the place of `baseline`'s `review` and can include the
+parts to keep.
+
+- Templates work for `instructions.md`, `system-prompt.md`, those two for one host, and the markdown files in `rules/`, `skills/`,
+  `agents/` and `commands/`. Embedded plugins are taken as they are.
+- Name the file as it is in the other layer's folder, without `.tmpl` if it is a template there too; what that
+  one compiles to is used. Only `.md` files can be included, and only from layers that this one builds on.
+  What a hat omits can still be included.
+- A file, heading or layer that isn't there stops the build, and so does a layer with both `x.md` and
+  `x.md.tmpl`. Headings match in any case; one that occurs twice in the file can't be used.
+- Something that looks like an include but isn't one stays as text, with a note. To write one out, put a
+  backslash before it: `\{{ include ... }}`.
+- In a skill, subagent or command, `${LAYER_ROOT}` in included text still means the folder of the layer it
+  comes from. Elsewhere it stays as text, as it does without a template. Relative links in it
+  aren't changed.
+- To ship a file named `x.md.tmpl` in a skill, name it `x.md.tmpl.tmpl`. Files such as `x.json.tmpl` are left alone there.
 
 ## What a layer can contain
 
@@ -176,7 +231,7 @@ has it, and hats built on this one get it too. No other hat or layer does, and n
 session and before each build. `hats build` does too.
 
 - Skills, subagents, commands, rules files and text added to CLAUDE.md or AGENTS.md go into the
-  hat's folder, beside what you wrote there. Editing a layer's skill, subagent, command or rules file gives the
+  hat's folder, beside what you wrote there. Added text goes to both hosts. Editing a layer's skill, subagent, command or rules file gives the
   hat a version of its own.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
   `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
@@ -270,8 +325,9 @@ blocking Bash for the reviewer subagent.
 ## Merge rules (crawl)
 
 - Layers apply in wearing order: each after everything it builds on, the hat you launch last.
-- Instructions: each layer's fragment under a `## Layer: <name>` heading, and the worn hat's own under
-  `## Hat: <name>`. A hat it builds on counts as a layer here.
+- Instructions: a layer's own take the place of those of the layers it builds on, host by host. Those that are
+  left go under a `## Layer: <name>` heading each, and the worn hat's own under `## Hat: <name>`. A hat it
+  builds on counts as a layer here.
 - Rules files: every layer's, side by side, in folders numbered by wearing order
   (`rules/agent-hats/02-<layer>/`). One at the same path as an earlier layer's replaces it, with a
   `layer-content-replaced` finding as below. The numbers only keep layers apart: Claude

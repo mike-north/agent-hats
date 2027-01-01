@@ -202,7 +202,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
-    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'instructions-replaced' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;

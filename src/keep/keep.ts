@@ -19,8 +19,9 @@ import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
+import { escapeIncludes, isTemplate, literalText, TEMPLATE_SUFFIX } from '../core/templates.ts';
 import { HatsError } from '../core/errors.ts';
-import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
+import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, ADDED_INSTRUCTIONS, LOCAL_FILES } from '../core/load.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
 import { mergeOmits, OMIT_FILE, readOmits, withoutOmits } from '../core/omit.ts';
 import type { BuildJson, BuildResult, FileChange, HarnessCatalog, HostId, ModelBand, OmitInput } from '../types.ts';
@@ -145,7 +146,7 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
   groups.push(...servers.groups);
   if (groups.length === 0 && servers.entries.length === 0) return { lines: [], landed: false };
 
-  const { kept, refused } = await settle(ctx, groups, { hat: options.hat, catalog: options.catalog ?? DEFAULT_CATALOG });
+  const { kept, refused } = await settle(ctx, await joinAdded(ctx, groups), { hat: options.hat, catalog: options.catalog ?? DEFAULT_CATALOG });
   const lines: string[] = [];
   const entries: NewEntry[] = [];
   const done: string[] = [];
@@ -491,6 +492,10 @@ const STILL_THERE = "the hat's own files bring it in a way that can't be edited 
 // Instructions
 // ---------------------------------------------------------------------------
 
+/**
+ * Text a session adds goes in a file of its own, which both hosts get and which replaces nothing. (Instructions
+ * of the hat's own would take the place of the layers'.) An edit of the hat's own file for the host goes there.
+ */
 async function changedInstructions(ctx: Ctx, host: HostId): Promise<Group | undefined> {
   const path = comparedText(host).instructions;
   const was = ctx.asBuilt.text[path] ?? '';
@@ -498,27 +503,66 @@ async function changedInstructions(ctx: Ctx, host: HostId): Promise<Group | unde
   const now = await rootBytes(ctx, path);
   const is = now === undefined ? undefined : text(now);
   if (is === was || (is === undefined && was === '')) return undefined;
-  const file = `instructions.${host}.md`;
-  const entry: NewEntry = { host, kind: 'instructions', name: basename(path), action: 'changed', kept: true, in: file };
+  const hosts = `instructions.${host}.md`;
+  const entry: NewEntry = { host, kind: 'instructions', name: basename(path), action: 'changed', kept: true, in: ADDED_INSTRUCTIONS };
   const group: Group = { entries: [entry], writes: new Map(), covers: [path], isNew: was === '' };
   if (is === undefined) {
     Object.assign(entry, { action: 'removed', kept: false, reason: 'the whole file is gone, which is not taken as a wish to remove all of it' });
     return group;
   }
-  const own = ((await readTextIfExists(join(ctx.hatDir, file))) ?? '').trim();
-  const next = ownInstructions(was, is, own);
+  const read = async (file: string): Promise<string> => ((await readTextIfExists(join(ctx.hatDir, file))) ?? '').trim();
+  const [added, own] = [await read(ADDED_INSTRUCTIONS), await read(hosts)];
+  const edited = own === '' ? undefined : editedPart(was, is, own, added);
+  const file = edited === undefined ? ADDED_INSTRUCTIONS : hosts;
+  const [before, next] = edited === undefined ? [added, ownInstructions(was, is, added)] : [own, edited];
+  entry.in = file;
   if (next === undefined) Object.assign(entry, { kept: false, reason: "it edits text from the layers or the hat as written; only added text and edits to the hat's own last part are kept" });
-  else if (next !== own) group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
+  else if (next !== before) group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
   return group;
+}
+
+/** Text added in both hosts since the last build goes in the one file, so it is one change. */
+async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
+  const [first, second, ...rest] = groups.filter((g) => g.writes.has(ADDED_INSTRUCTIONS));
+  if (first === undefined || second === undefined || rest.length > 0) return [...groups];
+  const was = ((await readTextIfExists(join(ctx.hatDir, ADDED_INSTRUCTIONS))) ?? '').trim();
+  const [a, b] = [first, second].map((g) => text(g.writes.get(ADDED_INSTRUCTIONS)?.content ?? new Uint8Array()).trim());
+  const onlyAdds = (next: string): boolean => was === '' || next === was || next.startsWith(`${was}\n`);
+  const addedBy = (next: string): string => (onlyAdds(next) ? next.slice(was.length).trim() : '');
+  const startsWith = (one: string, other: string): boolean => one === other || one.startsWith(`${other}\n`);
+  /** `to` with what `from` adds, whole unless one begins with the other: a part put elsewhere could land under another heading. */
+  const more = (to: string, from: string): string => {
+    const [theirs, ours] = [addedBy(to), addedBy(from)];
+    if (ours === '' || startsWith(theirs, ours)) return to;
+    return theirs !== '' && startsWith(ours, theirs) ? from : [to, ours].filter(Boolean).join('\n\n');
+  };
+  const both = a === b ? a! : onlyAdds(b!) ? more(a!, b!) : onlyAdds(a!) ? more(b!, a!) : undefined;
+  // Two different edits of the same text. The first is kept, and the other is said to be refused.
+  if (both === undefined) return groups.map((g) => (g === second ? { ...g, writes: new Map(), entries: g.entries.map((e) => ({ ...e, kept: false, reason: 'the other host edited the same text' })) } : g));
+  const joined: Group = { entries: [...first.entries, ...second.entries], writes: new Map([[ADDED_INSTRUCTIONS, both === '' ? null : { content: bytes(`${both}\n`) }]]), covers: [...first.covers, ...second.covers], isNew: first.isNew && second.isNew };
+  return [...groups.filter((g) => g !== first && g !== second), joined];
+}
+
+/** The hat's own text for a host after an edit of it, when all that is around it is as it was. */
+function editedPart(was: string, is: string, own: string, added: string): string | undefined {
+  const end = added === '' ? '' : `\n\n${added}`;
+  const [built, now] = [was.trimEnd(), is.trimEnd()];
+  if (!built.endsWith(`${own}${end}`)) return undefined;
+  const start = built.slice(0, built.length - own.length - end.length);
+  // What only follows it was added, not edited.
+  if (now.startsWith(`${built}\n`) || !now.startsWith(start) || !now.endsWith(end) || now.length < start.length + end.length) return undefined;
+  const part = now.slice(start.length, now.length - end.length).trim();
+  return part === own || part.startsWith(`${own}\n`) ? undefined : part;
 }
 
 /**
  * The hat's own text after an edit to the composed file, or undefined when other layers' text was
- * edited. The hat's host-specific text is the end of the file, so what follows the rest is its own.
+ * edited. `own` is the end of the file, so what follows the rest is its own.
  */
 export function ownInstructions(was: string, is: string, own: string): string | undefined {
   const built = was.trimEnd();
-  if (built.endsWith(own)) {
+  // Without text of its own, more on the last line is an edit of someone else's.
+  if (built.endsWith(own) && (own !== '' || !is.startsWith(built) || /^\s*(\n|$)/.test(is.slice(built.length)))) {
     const inherited = built.slice(0, built.length - own.length);
     if (is.startsWith(inherited)) return is.slice(inherited.length).trim();
   }
@@ -747,7 +791,7 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
 
   if (before.length === 0) {
     if (!now.has(`${base}SKILL.md`)) return undefined; // Not a skill yet.
-    const writes = new Map<string, FileWrite | null>(files.map((f) => [`skills/${name}/${f.path.slice(base.length)}`, { content: f.content, ...(f.mode === undefined ? {} : { mode: f.mode }) }]));
+    const writes = new Map<string, FileWrite | null>(files.map((f) => [`skills/${name}/${inSource(f.path.slice(base.length))}`, { content: asSource(f.path, f.content), ...(f.mode === undefined ? {} : { mode: f.mode }) }]));
     return { entries: [{ host, kind: 'skill', name, action: 'added', kept: true, in: `skills/${name}` }], writes, covers, isNew: true };
   }
 
@@ -775,14 +819,15 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
   for (const path of covers) {
     const rel = path.slice(base.length);
     const built = ctx.asBuilt.files[path];
-    const original = theirs.get(rel);
+    const target = `${to}/${inSource(rel)}`;
+    const original = builtFrom(theirs, rel);
     // Only a file the build copied as it was can take the edit.
     if (built === undefined ? original !== undefined && sha256(original.content) !== sha256(now.get(path)!.content) : original === undefined || sha256(original.content) !== built) {
       return refusal(host, 'skill', name, covers, CONVERTED);
     }
     const file = now.get(path);
-    if (file === undefined && source.from !== undefined) writes.delete(`${to}/${rel}`);
-    else writes.set(`${to}/${rel}`, file === undefined ? null : { content: file.content, ...(file.mode === undefined ? {} : { mode: file.mode }) });
+    if (file === undefined && source.from !== undefined) writes.delete(target);
+    else writes.set(target, file === undefined ? null : { content: asSource(rel, file.content), ...(file.mode === undefined ? {} : { mode: file.mode }) });
   }
   return { entries: [{ host, kind: 'skill', name, action: 'changed', kept: true, in: to, ...(source.from === undefined ? {} : { replaces: source.from }) }], writes, covers, isNew: false };
 }
@@ -800,6 +845,17 @@ function fromSegment(name: string): string {
   } catch {
     return name;
   }
+}
+
+// A session's file is text, also when it is named like a template. In the hat's folder it is written so that it compiles to itself.
+const inSource = (path: string): string => (isTemplate(path) ? `${path}${TEMPLATE_SUFFIX}` : path);
+const asSource = (path: string, content: Uint8Array): Uint8Array => (isTemplate(path) ? bytes(escapeIncludes(text(content))) : content);
+/** The source of a built file as it was built, when only its includes were written out. */
+function builtFrom(files: ReadonlyMap<string, FileWrite>, path: string): FileWrite | undefined {
+  const file = files.get(inSource(path));
+  if (file === undefined || !isTemplate(path)) return file;
+  const literal = literalText(text(file.content));
+  return literal === undefined ? undefined : { ...file, content: bytes(literal) };
 }
 
 const usesLayerRoot = (content: Uint8Array): boolean => text(content).search(LAYER_ROOT_REF) >= 0;
