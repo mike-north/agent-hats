@@ -37,6 +37,9 @@ const SANDBOX: Readonly<Record<HostId, ReadonlySet<string>>> = {
   codex: new Set(['sandbox_mode', 'sandbox_workspace_write', 'permissions', 'default_permissions', 'windows.sandbox']),
 };
 
+/** The built-in providers that Codex (0.180.0) lets a config adjust. They take no `name`. */
+export const ADJUSTABLE_PROVIDERS: ReadonlySet<string> = new Set(['amazon-bedrock', 'amazon-bedrock-runtime']);
+
 /**
  * Settings that work only whole, with the keys they need (`*` is any name). Over one without, Claude ignores the
  * whole settings file, permission rules included, and Codex doesn't start. A session that changes part of a
@@ -45,7 +48,6 @@ const SANDBOX: Readonly<Record<HostId, ReadonlySet<string>>> = {
 const WHOLE: Readonly<Record<HostId, readonly { at: readonly string[]; needs: readonly string[] }[]>> = {
   'claude-code': [
     { at: ['statusLine'], needs: ['type', 'command'] },
-    { at: ['subagentStatusLine'], needs: ['type', 'command'] },
     { at: ['fileSuggestion'], needs: ['type', 'command'] },
     { at: ['spinnerVerbs'], needs: ['mode', 'verbs'] },
     { at: ['modelPicker'], needs: ['options'] },
@@ -130,8 +132,7 @@ function needingLayers(host: HostId, worn: LoadedLayer, lower: readonly LoadedLa
   const source = (path: readonly string[]): string | undefined => lower.findLast((layer) => valueAt(layer.settings[host], path) !== undefined)?.name;
   for (const { at, needs } of WHOLE[host]) {
     for (const path of matches(settings, at)) {
-      // The only built-in provider that Codex lets a config adjust. It takes no name.
-      if (host === 'codex' && path.length === 2 && path[1] === 'amazon-bedrock') continue;
+      if (path[0] === 'model_providers' && path.length === 2 && ADJUSTABLE_PROVIDERS.has(path[1]!)) continue;
       const missing = needs.filter((key) => valueAt(settings, [...path, key]) === undefined);
       if (missing.length === 0) continue;
       const from = missing.map((key) => source([...path, key])).find((name) => name !== undefined);

@@ -127,6 +127,8 @@ describe('settings from lower layers', () => {
       pm: pm({ settings: { codex: { model_provider: 'p', model_providers: { p: { base_url: 'https://x.test' }, q: { name: 'Q' } }, otel: { environment: 'x', exporter: { 'otlp-http': { protocol: 'binary' } } } } } }),
     });
     expect(codex(r)).toEqual({ model_provider: 'p', model_providers: { q: { name: 'Q' } }, otel: { environment: 'x' } });
+    const aws = { model_provider: 'amazon-bedrock-runtime', model_providers: { 'amazon-bedrock-runtime': { aws: { region: 'r' } }, 'amazon-bedrock': { aws: { region: 'r' } } } };
+    expect(codex(await build({ pm: { hat: true, settings: { codex: aws } } }))).toEqual(aws);
     const needs = r.build.findings.filter((f) => ['setting-incomplete', 'codex-needs-layer-setting'].includes(f.code));
     expect(needs.map((f) => f.path)).toEqual(['model_providers.p', 'otel.exporter.otlp-http', 'model_provider']);
     expect(needs[2]!.message).toBe("Codex won't start with pm: it sets model_provider to p, but model_providers.p is in baseline, and taking that from a layer isn't supported yet. Set model_providers.p in pm too.");
