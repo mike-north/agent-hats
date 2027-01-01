@@ -679,6 +679,8 @@ async function changedInstructions(ctx: Ctx, host: HostId, path: string, options
   const hosts = isClaudeMd || host === 'codex' ? INSTRUCTION_FILES[host] : undefined;
   const entry: NewEntry = { host, kind: 'instructions', name: basename(path), action: 'changed', kept: true, in: ADDED_INSTRUCTIONS };
   const group: Group = { entries: [entry], writes: new Map(), covers: [path], isNew: was === '' };
+  // For a change that says nothing, such as an empty line: it is only taken as seen.
+  const nothing: Group = { ...group, entries: [] };
   if (is === undefined) {
     Object.assign(entry, { action: 'removed', kept: false, reason: 'the whole file is gone, which is not taken as a wish to remove all of it' });
     return [group];
@@ -688,7 +690,8 @@ async function changedInstructions(ctx: Ctx, host: HostId, path: string, options
   if (was.trim() === '') {
     // A hat and layers with nothing to say: no file was built, and all of this one is new.
     const all = [added, isClaudeMd ? withoutImport(is) : is.trim()].filter(Boolean).join('\n\n');
-    if (all !== added) group.writes.set(ADDED_INSTRUCTIONS, { content: bytes(`${all}\n`) });
+    if (all === added) return [nothing];
+    group.writes.set(ADDED_INSTRUCTIONS, { content: bytes(`${all}\n`) });
     return [group];
   }
   const source = hosts === undefined ? '' : await read(hosts);
@@ -699,13 +702,15 @@ async function changedInstructions(ctx: Ctx, host: HostId, path: string, options
   const file = edited === undefined ? ADDED_INSTRUCTIONS : hosts!;
   const [before, next] = edited === undefined ? [added, ownInstructions(was, is, added)] : [source, source.slice(0, at) + edited + source.slice(at + own.length)];
   entry.in = file;
-  if (next !== undefined) {
-    if (next !== before) group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
+  if (next !== undefined && edited !== '') {
+    if (next === before) return [nothing];
+    group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
     return [group];
   }
 
   const edits = await editedInstructions({ resolved: await resolveHat({ repoDir: ctx.repoDir, ...options }), hatDir: ctx.hatDir, host, path: basename(path), was, is });
   if ('reason' in edits) return [{ ...group, entries: [{ ...entry, kept: false, reason: edits.reason }] }];
+  if (edits.files.length === 0) return [nothing];
   return edits.files.map((edit) => ({
     ...group,
     entries: [{ ...entry, in: edit.file }],

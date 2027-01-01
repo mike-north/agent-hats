@@ -520,6 +520,38 @@ describe('an edit inside CLAUDE.md or AGENTS.md', () => {
     expect(await inOut(CODEX)).toMatch(/Use pnpm\.[^]*Changed\.\nTwo\./);
   });
 
+  it('leaves the text of other layers whole, also what an include would leave out', async () => {
+    await put(join(repo, 'layers/more/AGENTS.md'), '---\nNever push. {{ include x }}\n\n---\n\nMore text.\n');
+    await buildOne();
+    await edit(AGENTS, 'Use npm.', 'Use pnpm.');
+    await keep();
+    expect(await inRepo('layers/pm/AGENTS.md.tmpl')).toMatch(/added\.md \}\}\n\n---\nNever push\. \\\{\{ include x \}\}\n\n---\n\nMore text\.\n$/);
+    for (const path of [AGENTS, CODEX]) expect(await inOut(path)).toContain('---\nNever push. {{ include x }}\n\n---\n\nMore text.');
+  });
+
+  it("isn't kept when it empties the hat's own file and the layers' text would come back", async () => {
+    const own = { 'AGENTS.md': 'Mine.\n', 'CLAUDE.md': 'Mine for Claude.\n', 'AGENTS.codex.md': 'Mine for Codex.\n' };
+    for (const [file, content] of Object.entries(own)) await put(join(repo, 'layers/pm', file), content);
+    for (const [path, line] of [[AGENTS, 'Mine.'], [CLAUDE, 'Mine for Claude.'], [CODEX, 'Mine for Codex.']] as const) {
+      await buildOne();
+      await edit(path, line, '');
+      expect(await keep()).toMatch(/^not kept.*get its layers' back/);
+    }
+    for (const [file, content] of Object.entries(own)) expect(await inRepo(`layers/pm/${file}`)).toBe(content);
+    await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base', 'more'], omit: { instructions: ['base', 'more'] } }));
+    await buildOne();
+    await edit(CLAUDE, 'Mine for Claude.', '');
+    await keep();
+    expect((await inRepo('layers/pm/CLAUDE.md').catch(() => '')).trim()).toBe('');
+  });
+
+  it('says nothing of one that only changes empty lines', async () => {
+    await buildOne();
+    await edit(AGENTS, 'Use npm.\n', 'Use npm.\n\n');
+    expect(await keep()).toBe('');
+    expect(await files()).toEqual([]);
+  });
+
   it('keeps a CLAUDE.md that copies AGENTS.md a copy', async () => {
     for (const file of ['AGENTS.md', 'CLAUDE.md']) await put(join(repo, `layers/pm/${file}`), 'First.\n\nSame.\n');
     await buildOne();

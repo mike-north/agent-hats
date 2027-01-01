@@ -86,7 +86,8 @@ replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If a sessio
 
 An edit inside CLAUDE.md or AGENTS.md goes in the file that the text came from, if that is the hat's own. If it is a
 layer's, the hat gets a template under that file's name, such as `AGENTS.md.tmpl`. The text of the edited layer is
-written out in it, and that of the others is included, so it still follows them. Later changes to the edited layer's
+written out in it, and that of the others is included, so it still follows them. (A file that starts with a part between
+`---` lines is written out as well, because an include leaves that part out.) Later changes to the edited layer's
 file don't reach the hat, which the build says (`instructions-replaced`). Likewise, an include in the hat's template is
 written out when the text in it is edited. An edit of text that both hosts have reaches both, and one of CLAUDE.md or
 `AGENTS.codex.md` only that host. What was in the hat's file before is copied to `out/<hat>/replaced/hat/`.
@@ -152,7 +153,8 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 
 - **Editing what no instructions file holds**: in AGENTS.md the first line, a heading with a layer's name or a rule; in
   CLAUDE.md the line `@AGENTS.md`; in either, text from a definition. Also an edit made after the hat or a layer changed
-  but before it was rebuilt, one that leaves nothing of what the layers say, and the second of two different edits of
+  but before it was rebuilt, one that leaves nothing of what the layers say, one that takes out all of the hat's own file
+  while that stands in for the layers' (theirs would come back), and the second of two different edits of
   the same file, one in each host.
 - **Removing what the hat's definition sets, what the build adds, or what is in one of the hat's own files in another
   form**: a template, TOML, YAML, a hook with `${LAYER_ROOT}` or a linked file. Take it out there.

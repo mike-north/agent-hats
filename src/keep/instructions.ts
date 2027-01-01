@@ -6,6 +6,7 @@
 import { lstat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ADDED_INSTRUCTIONS, AGENTS_IMPORT, composeInstructions, importLines, INSTRUCTION_FILES, withoutImport } from '../core/instructions.ts';
+import { splitFrontmatter } from '../core/frontmatter.ts';
 import type { ResolveOutcome } from '../core/load.ts';
 import { codexRulesText } from '../core/rules.ts';
 import { escapeIncludes, TEMPLATE_SUFFIX, type TemplatePart } from '../core/templates.ts';
@@ -67,6 +68,7 @@ export async function editedInstructions(options: { resolved: ResolveOutcome; ha
       below.set(kind, [...(below.get(kind) ?? []), part]);
     } else if (part.file === ADDED_INSTRUCTIONS) added = { was: part.text, is: text };
     else {
+      if (text === '' && replaces(resolved, part.file!)) return { reason: `without text of its own in ${part.file}, the hat would get its layers' back` };
       const own = await ownSource(hatDir, part, text, resolved);
       if (typeof own === 'string') return { reason: own };
       files.push({ ...own, was: part.text, is: text });
@@ -74,7 +76,9 @@ export async function editedInstructions(options: { resolved: ResolveOutcome; ha
   }
   for (const [kind, changed] of below) {
     const all = parts.filter((part) => part.layer !== undefined && part.layer !== hat.name && (part.file === kind || (kind === INSTRUCTION_FILES.shared && part.file === ADDED_INSTRUCTIONS)));
-    const source = all.map((part) => (edited.has(part) ? escapeIncludes(edited.get(part)!) : `{{ include ${part.layer}/${part.file} }}`)).filter(Boolean).join('\n\n');
+    // An include leaves out what stands between --- lines at the top. A part with that is written out too, or it would go.
+    const whole = (part: Part): boolean => splitFrontmatter(part.text).body.trim() === part.text;
+    const source = all.map((part) => (edited.has(part) || !whole(part) ? escapeIncludes(edited.get(part) ?? part.text) : `{{ include ${part.layer}/${part.file} }}`)).filter(Boolean).join('\n\n');
     // With nothing in it the layers' own would come back.
     if (source === '') return { reason: `all that the layers' ${kind} files say is gone, which is not taken as a wish to remove all of it` };
     const there = await blankSource(hatDir, kind);
@@ -87,6 +91,16 @@ export async function editedInstructions(options: { resolved: ResolveOutcome; ha
     files.push({ file: ADDED_INSTRUCTIONS, source: now === '' ? null : `${now}\n`, was: added.was, is: now });
   }
   return { files };
+}
+
+/** Whether a file of the hat keeps out text of the layers below it. */
+function replaces({ hat, templates }: ResolveOutcome, file: string): boolean {
+  return hat.layers.some(({ name }) => {
+    if (name === hat.name || hat.omits?.drops(name, 'instructions', name)) return false;
+    const text = (of: string): string => templates.instructions.get(`${name}/${of}`)?.trim() ?? '';
+    if (file === INSTRUCTION_FILES.shared) return text(file) !== '' || text(ADDED_INSTRUCTIONS) !== '';
+    return text(file) !== '' && (file !== INSTRUCTION_FILES['claude-code'] || text(file) !== text(INSTRUCTION_FILES.shared));
+  });
 }
 
 /** What the composed file is made of, in order. Between two parts there is one empty line. */
