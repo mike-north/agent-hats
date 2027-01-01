@@ -43,6 +43,8 @@ export interface KeepOptions {
   catalog?: HarnessCatalog;
   /** After a session: whether the launcher had put a transcript period in Claude's settings.json. */
   periodWritten?: boolean;
+  /** Only this host's settings file. */
+  settingsOf?: HostId;
 }
 
 interface FileWrite {
@@ -147,13 +149,15 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     if (build.hosts[host].status !== 'built') continue;
     // Every build writes settings, so without them the root was wiped, which isn't a wish to remove everything.
     if ((await rootBytes(ctx, comparedText(host).settings)) === undefined) continue;
-    groups.push(...(await changedFiles(ctx, host)));
-    const instructions = await changedInstructions(ctx, host);
-    if (instructions) groups.push(instructions);
+    if (options.settingsOf === undefined) {
+      groups.push(...(await changedFiles(ctx, host)));
+      const instructions = await changedInstructions(ctx, host);
+      if (instructions) groups.push(instructions);
+    } else if (host !== options.settingsOf) continue;
     const settings = await changedSettings(ctx, host);
     if (settings) groups.push(settings);
   }
-  const servers = await ownMcpServers(ctx);
+  const servers: Awaited<ReturnType<typeof ownMcpServers>> = options.settingsOf === undefined ? await ownMcpServers(ctx) : { groups: [] };
   groups.push(...servers.groups);
   if (groups.length === 0) return { lines: [], landed: false };
 

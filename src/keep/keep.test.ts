@@ -649,6 +649,32 @@ describe('what a session added in Claude reaches Codex too', () => {
 });
 
 describe('copies of one hat', () => {
+  it('leaves servers to the copy they were changed in, since no file says when that was', async () => {
+    const other = join(out, '.accounts/work');
+    await buildOne('pm', other);
+    const server = (command: string) => JSON.stringify({ mcpServers: { x: { command } } });
+    await put(join(other, 'pm/.claude/.claude.json'), server('newer'));
+    await put(join(out, 'pm/.claude/.claude.json'), server('older'));
+    await buildOne();
+    expect(await inRepo('layers/pm/settings.local.json')).toContain('older');
+    expect(await readFile(join(other, 'pm/as-built.json'), 'utf8')).not.toContain('ownServers');
+  });
+
+  it('orders each host by its own file, and says where a change was made', async () => {
+    const other = join(out, '.accounts/work');
+    await buildOne('pm', other);
+    const at = (file: string, seconds: number) => utimes(file, new Date(), new Date(Date.now() + seconds * 1000));
+    await editJson('pm/.claude/settings.json', (s) => (s.env.TONE = 'older'));
+    await at(join(out, 'pm/.claude/settings.json'), 5);
+    await writeFile(join(out, 'pm/.codex/config.toml'), `${await inOut('pm/.codex/config.toml')}\n[projects."/x"]\ntrust_level = "trusted"\n`);
+    await at(join(out, 'pm/.codex/config.toml'), 20);
+    await editJson('.accounts/work/pm/.claude/settings.json', (s) => (s.env.TONE = 'newer'));
+    await at(join(other, 'pm/.claude/settings.json'), 10);
+    expect((await buildOne('pm', other)).kept!.join('\n')).toContain(`(changed in ${join(out, 'pm')})`);
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).env.TONE).toBe('newer');
+  });
+
   it.each(['pm', '.accounts/work/pm'])('compares the one that was changed first before %s', async (ended) => {
     await put(join(repo, 'layers/base/settings.claude-code.json'), '{"env":{"A":"1"},"permissions":{"deny":["Bash(rm:*)","WebFetch"]}}');
     const older = ended === 'pm' ? '.accounts/work/pm' : 'pm';

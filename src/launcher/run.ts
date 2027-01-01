@@ -188,8 +188,10 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   // Before the freshness check: what it keeps goes into the hat, so the hat is then newer than its build.
   let said: string[] = [];
   try {
-    said = (await keepAllCopies({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: hatOut, catalog })).lines;
+    const kept = await keepAllCopies({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: hatOut, catalog });
+    said = kept.lines;
     for (const line of said) log(`hats: ${line}`);
+    if (kept.failed) throw kept.failed;
   } catch (error) {
     log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
     return readBuildJson(hatOut);
@@ -548,7 +550,9 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
     try {
       const { repoDir, hat } = prepared.record;
       const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
-      notes.push(...(await withHatLock(repoDir, hat, () => keepAllCopies({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog, periodWritten: prepared.periodWritten }))).lines);
+      const kept = await withHatLock(repoDir, hat, () => keepAllCopies({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog, periodWritten: prepared.periodWritten }));
+      notes.push(...kept.lines);
+      if (kept.failed) throw kept.failed;
     } catch (error) {
       notes.push(`couldn't keep what the session changed yet; the next launch tries again: ${(error as Error).message}`);
     }

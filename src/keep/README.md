@@ -12,9 +12,11 @@ launcher's freshness check and before every build. What differs goes into the ha
 `as-built.json` then describes the root as it is now, so nothing is found twice. A change made without
 `hats run`, or in a session that crashed, is found at the next launch or build.
 
-A hat can have several copies in an output folder, one for each account. A launch and the end of a session compare them
-all, the one whose settings were written first going first. So a change that still waits in one, because its session is
-open or crashed, can't undo a newer one later. Copies in other output folders aren't compared.
+A hat can have several copies in an output folder, one for each account. Settings changed in another copy may still wait
+there, because its session is open or crashed. A launch, a build and the end of a session take those in too, in the
+order the settings files were written, so that an older one can't undo a newer one later. The rest of what changed there,
+such as files and MCP servers, waits for that copy's own launch, build or session end, so if two copies changed the same
+skill or server, the one compared last counts. Copies in other output folders aren't looked at.
 
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |
