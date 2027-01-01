@@ -27,7 +27,7 @@ the first, and the other is copied to `replaced/`. Copies in other output folder
 | a new skill, subagent, command or rules file | `skills/`, `agents/`, `commands/`, `rules/` |
 | an edit to one of those that a layer brought | the same, as the hat's own version |
 | text added to CLAUDE.md or AGENTS.md, in either host | `AGENTS.added.md`, which both hosts get in AGENTS.md |
-| an edit of the hat's own text for one host, in Claude's CLAUDE.md or Codex's AGENTS.md | `CLAUDE.md`, `AGENTS.codex.md` |
+| an edit of other text in them | the hat's own `AGENTS.md`, `CLAUDE.md` or `AGENTS.codex.md`, or its template |
 | Claude's MCP servers (`claude mcp add --scope user`) and hooks | `settings.local.json`, which both hosts get |
 | `settings.json`: settings, permissions, plugins, marketplaces | `settings.claude-code.local.json` |
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
@@ -82,8 +82,16 @@ the session both loaded, and at the same path the hat's would replace the layer'
 
 Added text has a file of its own because instructions a hat has written take the place of the layers'; added text
 replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If a session wrote that file, rename it to
-`AGENTS.added.md`.) Taking the line `@AGENTS.md` out of Claude's CLAUDE.md isn't kept, and neither is an edit of a layer's
-own CLAUDE.md that has text on both sides of that line. A file compiled from a template can't take an edit, since the source holds another form of it.
+`AGENTS.added.md`.)
+
+An edit inside CLAUDE.md or AGENTS.md goes in the file that the text came from, if that is the hat's own. If it is a
+layer's, the hat gets a template under that file's name, such as `AGENTS.md.tmpl`. The text of the edited layer is
+written out in it, and that of the others is included, so it still follows them. Later changes to the edited layer's
+file don't reach the hat, which the build says (`instructions-replaced`). Likewise, an include in the hat's template is
+written out when the text in it is edited. An edit of text that both hosts have reaches both, and one of CLAUDE.md or
+`AGENTS.codex.md` only that host. What was in the hat's file before is copied to `out/<hat>/replaced/hat/`.
+
+Any other file compiled from a template can't take an edit, since the source holds another form of it.
 
 ## Removals
 
@@ -142,7 +150,10 @@ offered later. Nothing reads it yet.
 
 These hold until the next rebuild. Each is said once and recorded with `kept: false`.
 
-- **Editing a layer's instructions in place.**
+- **Editing what no instructions file holds**: in AGENTS.md the first line, a heading with a layer's name or a rule; in
+  CLAUDE.md the line `@AGENTS.md`; in either, text from a definition. Also an edit made after the hat or a layer changed
+  but before it was rebuilt, one that leaves nothing of what the layers say, and the second of two different edits of
+  the same file, one in each host.
 - **Removing what the hat's definition sets, what the build adds, or what is in one of the hat's own files in another
   form**: a template, TOML, YAML, a hook with `${LAYER_ROOT}` or a linked file. Take it out there.
 - **Removing the hat's model**, when it has a model band.

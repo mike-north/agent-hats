@@ -40,6 +40,12 @@ export function literalText(text: string): string | undefined {
 /** Something in braces that was probably meant as one. */
 const NEARLY = /\{\{[^{}\r\n]*\binclude[sd]?\b[^{}\r\n]*(?:\}\}?)?|\{%[^\r\n]*\binclude\b/i;
 
+/** A piece of a template: what it compiles to and, for an include, how that is written. */
+export interface TemplatePart {
+  text: string;
+  include?: string;
+}
+
 interface From {
   name: string;
   dir: string;
@@ -54,6 +60,8 @@ export class Templates {
    * An include of one of these gives all of it, wherever it was written.
    */
   readonly instructions = new Map<string, string>();
+  /** The pieces of each layer's instructions that are templates, by `<layer>/<file>`. */
+  readonly parts = new Map<string, TemplatePart[]>();
   /** The instructions that a layer's own include, as `<layer>/<its file> <other layer>/<file>`. */
   readonly included = new Set<string>();
   /** Layers that couldn't be loaded. That stops the build by itself, so an include from one says nothing more. */
@@ -109,24 +117,25 @@ export class Templates {
       throw new HatsError('invalid-template', `layer "${layer.name}": ${source}: ${message}`, layer.dir);
     };
     if (chain.includes(here)) return fail(`includes itself: ${[...chain.slice(chain.indexOf(here)), here].join(' -> ')}`);
-    let out = '';
+    const parts: TemplatePart[] = [];
     let rest = '';
     let at = 0;
     for (const match of text.matchAll(INCLUDE)) {
       const between = text.slice(at, match.index);
-      out += between;
+      parts.push({ text: between });
       rest += `${between} `;
       at = match.index + match[0].length;
-      if (match[1] === '\\') out += match[0].slice(1);
-      else if (this.#others) out += await this.#include(layer, match[2]!, content, [...chain, here], fail);
+      if (match[1] === '\\') parts.push({ text: match[0].slice(1) });
+      else if (this.#others) parts.push({ text: await this.#include(layer, match[2]!, content, [...chain, here], fail), include: match[0] });
     }
-    out += text.slice(at);
+    parts.push({ text: text.slice(at) });
+    if (chain.length === 0 && INSTRUCTIONS.test(path)) this.parts.set(here, parts);
     rest += text.slice(at);
     const nearly = chain.length === 0 ? NEARLY.exec(rest)?.[0] : undefined;
     if (nearly !== undefined) {
       this.#note(layer.name, 'include-not-recognized', source, `${source} has "${nearly.slice(0, 80)}", which stays as text. An include is written {{ include <layer>/<path>#<Heading> }}`);
     }
-    return out;
+    return parts.map((part) => part.text).join('');
   }
 
   async #include(layer: From, target: string, content: boolean, chain: readonly string[], fail: (message: string) => never): Promise<string> {
