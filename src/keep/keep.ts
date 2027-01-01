@@ -43,6 +43,8 @@ export interface KeepOptions {
   catalog?: HarnessCatalog;
   /** After a session: whether the launcher had put a transcript period in Claude's settings.json. */
   periodWritten?: boolean;
+  /** Only this host's settings file. */
+  settingsOf?: HostId;
 }
 
 interface FileWrite {
@@ -147,13 +149,15 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     if (build.hosts[host].status !== 'built') continue;
     // Every build writes settings, so without them the root was wiped, which isn't a wish to remove everything.
     if ((await rootBytes(ctx, comparedText(host).settings)) === undefined) continue;
-    groups.push(...(await changedFiles(ctx, host)));
-    const instructions = await changedInstructions(ctx, host);
-    if (instructions) groups.push(instructions);
+    if (options.settingsOf === undefined) {
+      groups.push(...(await changedFiles(ctx, host)));
+      const instructions = await changedInstructions(ctx, host);
+      if (instructions) groups.push(instructions);
+    } else if (host !== options.settingsOf) continue;
     const settings = await changedSettings(ctx, host);
     if (settings) groups.push(settings);
   }
-  const servers = await ownMcpServers(ctx);
+  const servers: Awaited<ReturnType<typeof ownMcpServers>> = options.settingsOf === undefined ? await ownMcpServers(ctx) : { groups: [] };
   groups.push(...servers.groups);
   if (groups.length === 0) return { lines: [], landed: false };
 
@@ -1104,15 +1108,16 @@ async function ownMcpServers(ctx: Ctx): Promise<{ groups: Group[]; now?: Record<
       groups.push({ entries: [entry], writes: new Map(), covers: [], isNew: false, staysInHost: true, shares: stays ? [] : [change] });
       if (stays) now[name] = `${ONLY_HERE}${hash}`;
     }
+    for (const [name, last] of Object.entries(was)) {
+      if (!last.startsWith(ONLY_HERE) || Object.hasOwn(servers, name) || (isObj(record) && Object.hasOwn(record, name))) continue;
+      const comes = [shared, built].some((json) => valueAt(json, ['mcpServers', name]) !== undefined);
+      groups.push({ entries: [{ host: 'claude-code', kind: 'mcp-server', name, action: 'removed', kept: true, in: 'host', ...(comes ? { reason: HATS_COMES } : {}) }], writes: new Map(), covers: [], isNew: false });
+    }
     if (isObj(parsed) && isObj(record) && hasRecordedServers(parsed, record)) {
       for (const name of new Set([...Object.keys(record), ...Object.keys(was)])) {
         const brought = valueAt(built, ['mcpServers', name]);
-        if (was[name]?.startsWith(ONLY_HERE) && !Object.hasOwn(record, name) && !Object.hasOwn(servers, name)) {
-          const comes = [shared, built].some((json) => valueAt(json, ['mcpServers', name]) !== undefined);
-          groups.push({ entries: [{ host: 'claude-code', kind: 'mcp-server', name, action: 'removed', kept: true, in: 'host', ...(comes ? { reason: HATS_COMES } : {}) }], writes: new Map(), covers: [], isNew: false });
-          continue;
-        }
         // One that was added, kept and removed again since the last launch isn't in a build yet.
+        if (was[name]?.startsWith(ONLY_HERE) && !Object.hasOwn(record, name)) continue; // Above.
         if (Object.hasOwn(servers, name) || (brought === undefined && (was[name] ?? REMOVED) === REMOVED)) continue;
         now[name] = REMOVED;
         if (was[name] !== REMOVED) groups.push(removedServer(name, brought, await writtenJson(ctx.hatDir, 'codex')));

@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { readTextIfExists } from '../sync/fsutil.ts';
 import type { Env } from './paths.ts';
+import { ACCOUNTS_DIR } from '../keep/index.ts';
 
 export const ACCOUNT_ENV = 'AGENT_HATS_ACCOUNT';
 
@@ -89,7 +90,7 @@ export async function chooseAccount(options: { requested?: string; hat: string; 
 
 /** Build output for one account. The dot keeps it apart from hats, whose names can't start with one. */
 export function accountOutDir(outDir: string, account: string | undefined): string {
-  return account === undefined ? outDir : join(outDir, '.accounts', account);
+  return account === undefined ? outDir : join(outDir, ACCOUNTS_DIR, account);
 }
 
 /** Login state for one account. Session records stay in the shared state folder. */
