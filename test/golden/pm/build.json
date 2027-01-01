@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.6"
+    "version": "0.0.7"
   },
   "hat": "pm",
-  "inputsHash": "b76040ff18bf0614b80cd00166caf36c18165c3d177fecd4d191bb86431244be",
+  "inputsHash": "15d332c7bc92709a73710095c4df5e334da0d65e1b547059fa6b48a2849e2484",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -22,12 +22,12 @@
       {
         "kind": "layer",
         "name": "product-manager",
-        "hash": "7d611dbb7659640451eb12bbcec4b5dd20a455603de44d917205b4f79b036989"
+        "hash": "0ba656af09197f99be40ea6e8e96eb46910ac9e197fbe782d38edb46923a781e"
       },
       {
         "kind": "hat",
         "name": "pm",
-        "hash": "4ec180a22f65804a479f5a4cc630775e44fb42dc0ed4dd2360bb4a00e53d3e71"
+        "hash": "0bb59478c190f90604a83d4496cb74df6b26241cf74baf43dad3dfbdf362d95a"
       }
     ],
     "marketplaces": {}
@@ -51,6 +51,7 @@
         "effort": "medium"
       },
       "files": [
+        ".claude/AGENTS.md",
         ".claude/CLAUDE.md",
         ".claude/output-styles/agent-hats-pm.md",
         ".claude/settings.json"

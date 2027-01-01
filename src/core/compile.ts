@@ -271,10 +271,7 @@ async function buildHost(
     changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(hat, settings), mode: 0o600 });
   }
 
-  const instructions = composeInstructions(hat, host);
-  if (instructions !== undefined) {
-    changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES[host].instructions), content: instructions });
-  }
+  for (const [file, content] of composeInstructions(hat, host)) changes.push({ type: 'write', path: posix.join(rootDir, file), content });
 
   findings.push(...ruleImportFindings(hat, host));
   if (host === 'claude-code') {

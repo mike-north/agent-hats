@@ -18,10 +18,11 @@ import { catalogHash } from './catalog.ts';
 import { combinedSettings } from './combined.ts';
 import { HatsError } from './errors.ts';
 import { hashDir, hashParts, sha256 } from './hash.ts';
+import { ADDED_INSTRUCTIONS, INSTRUCTION_FILES, OLD_INSTRUCTION_FILES, withoutImport } from './instructions.ts';
 import { Omits, readOmits } from './omit.ts';
 import { loadRules, lostRuleImports } from './rules.ts';
 import { isEntryList } from './settings.ts';
-import { Templates } from './templates.ts';
+import { TEMPLATE_SUFFIX, Templates } from './templates.ts';
 import { COMPILER_VERSION } from './version.ts';
 
 const MODULE_EXTENSIONS = ['ts', 'mts', 'mjs', 'js', 'json'] as const;
@@ -209,9 +210,6 @@ export const LOCAL_FILES = {
   codex: { settings: 'settings.codex.local.toml', rules: 'rules.codex.local.rules' },
 } as const;
 
-/** What sessions added to CLAUDE.md or AGENTS.md, for both hosts. */
-export const ADDED_INSTRUCTIONS = 'instructions.added.md';
-
 const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl', 'keepCodingInstructions', 'hat', 'layers', 'omit']);
 
 /**
@@ -242,6 +240,9 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     throw new HatsError('invalid-definition', `${where}: description must be a string`, dir);
   }
 
+  // resolveHat has checked the whole repo already; this is for other callers.
+  const old = await oldInstructions(dir);
+  if (old.length > 0) throw new HatsError('old-instructions', `${where}: instruction files have new names; rename ${old.join(', ')}`, dir);
   const plugins = checkStringArray(value.plugins, `${where}: plugins`).map((raw) => parsePluginRef(raw, where));
 
   const compiled = await templates.compile({ name: folderName, dir });
@@ -250,20 +251,22 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
   // Instructions: inline first, then files.
   const inline = resolveInstructionsInput(value.instructions as InstructionsInput | undefined, `${where}: instructions`);
   const instructions: ResolvedInstructions = {
-    shared: joinText(inline.shared, await markdown('instructions.md')),
-    'claude-code': joinText(inline['claude-code'], await markdown('instructions.claude-code.md')),
-    codex: joinText(inline.codex, await markdown('instructions.codex.md')),
+    shared: joinText(inline.shared, await markdown(INSTRUCTION_FILES.shared)),
+    'claude-code': withoutImport(joinText(inline['claude-code'], await markdown(INSTRUCTION_FILES['claude-code']))),
+    codex: joinText(inline.codex, await markdown(INSTRUCTION_FILES.codex)),
   };
 
   const added = (await readOptional(join(dir, ADDED_INSTRUCTIONS)))?.trim() ?? '';
   for (const [file, text] of [
-    ['instructions.md', instructions.shared],
-    ['instructions.claude-code.md', instructions['claude-code']],
-    ['instructions.codex.md', instructions.codex],
+    [INSTRUCTION_FILES.shared, instructions.shared],
+    [INSTRUCTION_FILES['claude-code'], instructions['claude-code']],
+    [INSTRUCTION_FILES.codex, instructions.codex],
     [ADDED_INSTRUCTIONS, added],
   ] as const) {
     if (text.trim() !== '') templates.instructions.set(`${folderName}/${file}`, text);
   }
+  // A link or a copy, as repos have for hosts that read only one of the two.
+  if (instructions['claude-code'] === instructions.shared) instructions['claude-code'] = '';
 
   const inlinePrompt = resolveInstructionsInput(value.systemPrompt as InstructionsInput | undefined, `${where}: systemPrompt`);
   const systemPrompt: ResolvedInstructions = {
@@ -370,7 +373,7 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     permissions: { 'claude-code': claudePermissions, codex: codexRules },
     systemPrompt,
   };
-  if (added !== '') layer.addedInstructions = { 'claude-code': added, codex: added };
+  if (added !== '') layer.addedInstructions = added;
   if (compiled.size > 0) layer.templates = compiled;
   if (omits.length > 0) layer.omits = omits;
   if (Object.keys(session).length > 0) {
@@ -496,8 +499,35 @@ const OLD_TO_NEW =
   'defineHat and defineProfile are now defineLayer, and a hat you launch has hat: true and lists what it builds on in layers, not hats. ' +
   "In a layer's files, ${HAT_ROOT} is now ${LAYER_ROOT}.";
 
+/** The renames a layer's folder needs, such as `layers/base/instructions.md to AGENTS.md`. */
+async function oldInstructions(dir: string, prefix = ''): Promise<string[]> {
+  const entries = new Set(await readdir(dir).catch(() => []));
+  return Object.entries(OLD_INSTRUCTION_FILES).flatMap(([from, to]) =>
+    ['', TEMPLATE_SUFFIX].filter((end) => entries.has(from + end)).map((end) => `${prefix}${from}${end} to ${to}${end}`),
+  );
+}
+
+/**
+ * Instruction files were named by what was in them, and are now named by what they build. Looks at the whole repo, so
+ * that one message has every file and no hat is taken apart because a layer below it can't be used.
+ */
+async function refuseOldInstructions(repoDir: string): Promise<void> {
+  const old: string[] = [];
+  // A layer's folder can be a link.
+  for (const name of (await readdir(join(repoDir, 'layers')).catch(() => [])).sort()) {
+    const dir = join(repoDir, 'layers', name);
+    if (await findDefinitionFile(dir, 'layer').catch(() => dir)) old.push(...(await oldInstructions(dir, `layers/${name}/`)));
+  }
+  if (old.length === 0) return;
+  const oneHost = old.some((line) => /\/instructions\.(claude-code|codex)\.md/.test(line))
+    ? ` A file for one host now adds to ${INSTRUCTION_FILES.shared} and no longer takes its place. If a session wrote it, call it ${ADDED_INSTRUCTIONS} instead.`
+    : '';
+  throw new HatsError('old-instructions', `instruction files have new names. In ${repoDir}, rename ${old.join(', ')}, and change includes of these files to match.${oneHost}`, repoDir);
+}
+
 /** Before layers/, shared pieces were hats/<name>/hat.* and what you launch was profiles/<name>/profile.*. */
 async function refuseOldLayout(repoDir: string): Promise<void> {
+  await refuseOldInstructions(repoDir);
   for (const name of await listDirs(join(repoDir, 'layers'))) {
     const dir = join(repoDir, 'layers', name);
     // Several layer files are for the build that uses them to report.

@@ -50,7 +50,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
         await writeFile(join(world.out, 'p/.codex/skills/wornskill/SKILL.md'), SKILL);
       }
 
-      await put('layers/base/instructions.md', 'The layers changed, so this rebuilds.');
+      await put('layers/base/AGENTS.md', 'The layers changed, so this rebuilds.');
       const before = (await readLog(world)).length;
       const p = run(world, host, 'p', { steps: [] }, [], repo);
       expect(p.code, p.output).toBe(0);
@@ -74,7 +74,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       command('mcp', 'remove', ...(host === 'claude' ? ['--scope', 'user'] : []), 'layer-one');
       if (host === 'claude') command('mcp', 'add', '--scope', 'user', 'mine', '--', 'true');
       command('plugin', host === 'claude' ? 'uninstall' : 'remove', 'bug-handoff@hats-examples');
-      await put('layers/base/instructions.md', 'The layers changed once more.');
+      await put('layers/base/AGENTS.md', 'The layers changed once more.');
       command('mcp', 'list');
       expect(JSON.parse(await readFile(join(repo, 'layers/p/omit.local.json'), 'utf8'))).toEqual({ mcpServers: ['layer-one'] });
       const built = host === 'claude' ? 'p/.claude/.claude.json' : 'p/.codex/config.toml';
@@ -105,7 +105,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       await writeFile(join(world.home, '.codex/config.toml'), `[projects.${JSON.stringify(world.work)}]\ntrust_level = "trusted"\n`);
       await writeFile(join(world.work, '.claude/settings.json'), '{"model":"claude-haiku-5-5","env":{"CLAUDE_CODE_EFFORT_LEVEL":"low"}}');
       await writeFile(join(world.work, '.codex/config.toml'), 'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\n');
-      await put('layers/base/instructions.md', 'The layers changed again.');
+      await put('layers/base/AGENTS.md', 'The layers changed again.');
       const before = (await readLog(world)).length;
       const p = run(world, host, 'p', { steps: [] }, [], repo);
       expect(p.code, p.output).toBe(0);

@@ -34,7 +34,7 @@ export const HOST_ROOT_ENV: Readonly<Record<HostId, 'CLAUDE_CONFIG_DIR' | 'CODEX
   codex: 'CODEX_HOME',
 };
 
-/** Fixed file names the compiler writes inside each root. */
+/** Fixed file names the compiler writes inside each root. Claude's also has an AGENTS.md, which its CLAUDE.md imports. */
 export const HOST_FILES = {
   'claude-code': { instructions: 'CLAUDE.md', settings: 'settings.json', outputStylesDir: 'output-styles', rulesDir: 'rules/agent-hats' },
   codex: { instructions: 'AGENTS.md', settings: 'config.toml', rules: 'rules/agent-hats.rules', sessionRules: 'rules/default.rules' },
@@ -123,7 +123,7 @@ export interface PermissionFragments {
   codex?: string;
 }
 
-/** Instruction text. A plain string is shared by every host; the object form adds per-host text. */
+/** Instruction text. A plain string is shared by every host (AGENTS.md); the object form adds text for one host alone. */
 export type InstructionsInput =
   | string
   | {
@@ -137,7 +137,7 @@ export type InstructionsInput =
  *
  * File conventions inside a layer's folder, read in addition to the inline fields
  * (inline text comes first, then the file):
- * - instructions.md, instructions.claude-code.md, instructions.codex.md
+ * - AGENTS.md for every host, CLAUDE.md and AGENTS.codex.md for one alone
  * - settings.claude-code.json, settings.codex.toml
  * - permissions.claude-code.json ({allow, ask, deny}), rules.codex.rules
  * - system-prompt.md, system-prompt.claude-code.md, system-prompt.codex.md
@@ -306,7 +306,7 @@ export interface LoadedLayer {
   /** `settings` without what came from a session. Only there when `sessionSettings` is. */
   writtenSettings?: LoadedLayer['settings'];
   /** What sessions added to CLAUDE.md or AGENTS.md. It comes after the layer's instructions and isn't a version of its own. */
-  addedInstructions?: Readonly<Partial<Record<HostId, string>>>;
+  addedInstructions?: string;
   /** What it leaves out of the layers below it: the definition's `omit`, then omit.local.json. */
   omits?: readonly OmitInput[];
   /** Its template files, compiled, by the path each stands for. */
