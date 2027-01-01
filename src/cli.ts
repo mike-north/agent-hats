@@ -19,8 +19,8 @@ Usage:
   hats catalog [--catalog file]    Print the harness catalog in use
   hats run <hat> --host claude|codex [options] [-- host args...]
                                    Start a session on a compiled hat (rebuilds when stale)
-  hats resume [session] [-- host args...] | hats resume --list
-                                   Resume a session the launcher recorded
+  hats resume [session] [--hat <other hat>] [-- host args...] | hats resume --list
+                                   Resume a session the launcher recorded, in the same hat or another
 
 Build options:
   --repo <dir>        Hats repo with layers/ (default: current folder)

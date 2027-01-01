@@ -149,7 +149,7 @@ Details: `src/keep/README.md`.
 
 ```
 hats run <hat> --host claude|codex [--account name] [--repo dir] [--out dir] [--home where] [--codex-bypass-hook-trust] [-- host args]
-hats resume [session] [-- host args]      hats resume --list
+hats resume [session] [--hat <other hat>] [-- host args]      hats resume --list
 ```
 
 Rebuilds when the layers changed, points the host at the compiled root (`CLAUDE_CONFIG_DIR` /
@@ -166,12 +166,15 @@ You wear one hat at a time, and a session can outlive it. Leave the session, the
 another hat, with the conversation so far:
 
 ```
-hats run code-reviewer --host claude -- --resume <session id>
+hats resume --hat code-reviewer
 ```
 
-`hats resume --list` shows the ids. This starts Claude again with the other hat's instructions, skills,
-settings and permissions. Claude keeps the model the session already had, so add `--model` and
-`--effort` after the `--` if the new hat should use its own.
+That opens the newest session of the folder you are in; name another with an id from
+`hats resume --list`. Claude or Codex starts again with the other hat's instructions, skills, settings,
+permissions and sign-in. What the first hat said stays in the conversation, and Claude Code tells the
+model that the new instructions replace it. If the hat has a model band, the session goes on with a model it accepts.
+Without one, Claude keeps the model the session had; pass `--model` and `--effort` after a `--` to
+change that.
 
 ### Claude accounts
 

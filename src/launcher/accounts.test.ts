@@ -342,6 +342,28 @@ describe('hats run --account', () => {
     expect(w.logs.join('\n')).toContain('ran on account work; resuming on personal sends the whole conversation');
   });
 
+  it('keeps the account last used when a session moves to another hat, and uses the default when it had none', async () => {
+    const w = await world({ accounts: ['work', 'personal'], default: 'personal' }, false);
+    const latest = async () => (await listSessions(w.state))[0];
+    await w.hats([...RUN, '--account', 'work']);
+    await w.hats(['resume', '--hat', 'pm']);
+    expect(await latest()).toMatchObject({ hat: 'pm', account: 'work' });
+    await w.hats(['resume', '--account', 'personal']);
+    await w.hats(['resume', '--hat', 'code-reviewer']);
+    expect(await latest()).toMatchObject({ hat: 'code-reviewer', account: 'personal' });
+
+    await w.hats([...RUN, '--no-account']);
+    await w.hats(['resume', '--hat', 'pm']);
+    expect(await latest()).toMatchObject({ hat: 'pm', account: 'personal' });
+  });
+
+  it("uses the other hat's own way to sign in, not the one the session ran with", async () => {
+    const w = await world({ accounts: ['work'] }, false);
+    await w.hats([...RUN, '--login', 'link-real']);
+    await w.hats(['resume', '--hat', 'pm']);
+    expect((await listSessions(w.state)).map((r) => r.login)).toEqual(['per-root', 'link-real']);
+  });
+
   it('keeps a session from before accounts on its own login', async () => {
     const w = await world({ accounts: ['work'] });
     await w.hats(RUN);

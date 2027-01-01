@@ -17,7 +17,7 @@ import { findSession, listSessions } from './state.ts';
 
 export const LAUNCHER_HELP = `Usage:
   hats run <hat> --host claude|codex [options] [-- host args...]
-  hats resume [session] [options] [-- host args...]
+  hats resume [session] [--hat <other hat>] [options] [-- host args...]
   hats resume --list
 
 Run options:
@@ -45,6 +45,8 @@ Run options:
 
 Resume: [session] is a hats session id, a host session id, or a unique prefix. With none, the
 newest session recorded for the current folder. It keeps the session's account; --account changes it.
+--hat opens the session in another hat: the host starts again with that hat's instructions, skills,
+settings and sign-in, and the conversation so far.
 `;
 
 const RUN_OPTIONS = {
@@ -57,6 +59,7 @@ const RUN_OPTIONS = {
   home: { type: 'string' },
   account: { type: 'string' },
   'no-account': { type: 'boolean', default: false },
+  hat: { type: 'string' },
   isolated: { type: 'boolean', default: false },
   'no-rebuild': { type: 'boolean', default: false },
   'no-watch': { type: 'boolean', default: false },
@@ -108,6 +111,7 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (command === 'run') {
       const [hat] = positionals;
       if (!hat) throw new Error('hats run needs a hat name.');
+      if (values.hat !== undefined) throw new Error('--hat is for hats resume. hats run takes the hat as its first argument.');
       const host = hostFromCli(values.host);
       if (values['no-account'] && values.account !== undefined) throw new Error('--account and --no-account choose different logins; pass one.');
       // Codex has no accounts here: runHat ignores a default and refuses an explicit one.
@@ -141,22 +145,31 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (values.host && hostFromCli(values.host) !== record.host) throw new Error(`Session ${record.id} ran on ${HOST_LABEL[record.host]}.`);
     if (record.hostSessionIdSource === 'ambiguous') log(`hats: the ${HOST_LABEL[record.host]} session id for ${record.id} was a best guess; check it's the right conversation.`);
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
+    const hat = values.hat ?? record.hat;
+    const switched = hat !== record.hat;
+    if (switched) {
+      const found = await homeOfSession(records, record, { real, stateDir: state });
+      if (found.isolated) throw new Error(`Session ${record.id} ran with --isolated, which keeps it to "${record.hat}", so it can't be opened in "${hat}".`);
+      log(`hats: this session ran in "${record.hat}"; opening it in "${hat}" sends the conversation so far to that hat's sign-in.`);
+    }
     let account = record.account;
     if (values.account !== undefined && values.account !== record.account) {
       if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(positionals[0] ?? record.id));
-      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat: record.hat, env }) : values.account;
+      account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
       log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the hat's own login"}; resuming on ${account} sends the whole conversation to that account.`);
     }
     return await runHat({
       ...seams,
       ...common,
       account,
+      // A session without an account goes to the sign-in the other hat normally uses.
+      ...(switched ? { defaultAccount: () => chooseAccount({ hat, env }) } : {}),
       out: values.out ?? record.outDir,
-      hat: record.hat,
+      hat,
       host: record.host,
       repoDir: resolve(values.repo ?? record.repoDir),
       cwd: record.cwd,
-      login: values.login ?? record.login,
+      login: values.login ?? (switched ? undefined : record.login),
       resume: { hostSessionId: record.hostSessionId, from: record },
     });
   } catch (error) {

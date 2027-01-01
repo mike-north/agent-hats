@@ -55,8 +55,8 @@ export async function markerCount(world: World): Promise<number> {
   return text.split('\n').filter(Boolean).length;
 }
 
-/** `script` is the stub's step list, or a prompt to send as it is. `extraHostArgs` go right before the prompt. */
-export function run(world: World, host: 'claude' | 'codex', hat: string, script: unknown, launcherFlags: string[] = [], repo = REPO, extraHostArgs: string[] = []) {
+/** `hat` is the hat to run, or a whole `hats` command. `script` is the stub's step list, or a prompt to send as it is. `extraHostArgs` go right before the prompt. */
+export function run(world: World, host: 'claude' | 'codex', hat: string | string[], script: unknown, launcherFlags: string[] = [], repo = REPO, extraHostArgs: string[] = []) {
   const prompt = typeof script === 'string' ? script : `E2E ${JSON.stringify(script)}`;
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
@@ -65,7 +65,7 @@ export function run(world: World, host: 'claude' | 'codex', hat: string, script:
     AGENT_HATS_E2E_MARKERS: world.markers,
   };
   let hostArgs: string[];
-  const launcher = ['run', hat, '--host', host, '--repo', repo, '--out', world.out, ...launcherFlags];
+  const launcher = [...(typeof hat === 'string' ? ['run', hat] : hat), '--host', host, '--repo', repo, '--out', world.out, ...launcherFlags];
   if (host === 'claude') {
     Object.assign(env, {
       AGENT_HATS_CLAUDE_BIN: CLAUDE!,
