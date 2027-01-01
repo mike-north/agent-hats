@@ -115,7 +115,7 @@ are refused.
 ## Build
 
 ```
-node src/cli.ts build [hat ...] --repo <hats repo> [--out <dir>] [--catalog <file>] [--dry-run] [--json]
+node src/cli.ts build [hat ...] --repo <hats repo> [--out <dir>] [--account <name>] [--catalog <file>] [--dry-run] [--json]
 ```
 
 Output, per hat: `out/<hat>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/,skills/,agents/,commands/}`,
@@ -173,7 +173,25 @@ hats run code-reviewer --host claude -- --resume <session id>
 settings and permissions. Claude keeps the model the session already had, so add `--model` and
 `--effort` after the `--` if the new hat should use its own.
 
-### Remote Control and Claude accounts
+### Claude accounts
+
+If you have more than one Claude account, choose one when you launch. List your names for them in
+`~/.config/agent-hats/accounts.json`, on your machine only. It holds no credentials:
+
+```json
+{ "accounts": ["work", "personal"], "default": "personal", "hats": { "pm": "work" } }
+```
+
+```
+hats run pm --host claude --account work
+```
+
+Claude keeps one sign-in for each config folder, so each hat and account has its own, on each machine.
+Sign in with `/login` the first time you use a pair. Without `--account` and without a default, a hat
+uses the one sign-in it has always had. Each account has its own build too: `hats run` makes it when
+it's missing or out of date, or make it ahead of time with `hats build pm --account work`.
+
+### Remote Control
 
 A layer can say that its Claude sessions need
 [Remote Control](https://code.claude.com/docs/en/remote-control), which steers a running session
@@ -188,19 +206,6 @@ still start Remote Control yourself. **It costs sign-ins:** Remote Control only 
 `/login` sign-in, and Claude keeps one for each config folder, so you sign in separately
 for each hat, account and machine. Two such hats on two accounts and two machines are eight
 sign-ins. Each one expires, and you then make it again.
-
-In return, you can choose the account when you launch. List your names for them in
-`~/.config/agent-hats/accounts.json`, on your machine only. It holds no credentials:
-
-```json
-{ "accounts": ["work", "personal"], "default": "personal", "hats": { "pm": "work" } }
-```
-
-```
-hats run pm --host claude --account work
-```
-
-A hat without the option keeps one sign-in of its own, and `--account` refuses it.
 
 ## Example: PM and code reviewer
 

@@ -172,8 +172,7 @@ export interface LayerContent {
    *
    * It costs sign-ins. Remote Control only works with a `/login` sign-in, and Claude Code keeps one
    * per config folder, so you sign in separately for each hat, account and machine, and again when a sign-in
-   * expires. In return the
-   * hat can use `hats run --account`. It states a need: it doesn't start Remote Control.
+   * expires. It states a need: it doesn't start Remote Control.
    */
   remoteControl?: boolean;
   /**

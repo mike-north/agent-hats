@@ -86,7 +86,7 @@ describe('hats run --host claude', () => {
 
     const code = await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--verbose'], spawnHost });
     expect(code).toBe(0);
-    expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
+    expect(w.logs.some((l) => l.includes("isn't built in"))).toBe(true);
 
     const root = await realpath(join(w.out, 'code-reviewer', '.claude'));
     expect(seen?.command).toBe('claude');
@@ -275,7 +275,7 @@ describe('hats run --host claude', () => {
     await launch();
     await writeFile(join(w.repo, 'layers', 'code-reviewer', 'instructions.md'), 'Changed.\n');
     await launch();
-    expect(w.logs.filter((l) => l.includes('rebuilding'))).toHaveLength(2);
+    expect(w.logs.filter((l) => l.includes('building'))).toHaveLength(2);
     expect(seen).toEqual([KEEP_ALL_DAYS, KEEP_ALL_DAYS]);
   });
 

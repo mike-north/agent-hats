@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createContentContributor } from '../src/content/index.ts';
 import { build } from '../src/core/build.ts';
 import { readBuildJson } from '../src/core/freshness.ts';
-import { freshBuild, type RunOptions } from '../src/launcher/run.ts';
+import { ensureBuilt } from '../src/core/ensure-built.ts';
 import { findSession, listSessions, saveSession } from '../src/launcher/state.ts';
 import { testCatalog } from './helpers.ts';
 
@@ -52,7 +52,7 @@ describe('files from before layers', () => {
     await move('layers/pm', 'pm');
     await put('profiles/pm/profile.json', '{}');
     await writeFile(settings, JSON.stringify({ ...JSON.parse(await readFile(settings, 'utf8')), theme: 'light' }));
-    const launch = () => freshBuild({ repoDir, outDir, hat: 'pm', host: 'claude-code' } as RunOptions, outDir, () => {});
+    const launch = () => ensureBuilt({ repoDir, outDir, hat: 'pm', log: () => {} });
     await expect(launch()).rejects.toMatchObject({ code: 'old-layout' });
     await expect(once()).rejects.toMatchObject({ code: 'old-layout' });
     await rm(join(repoDir, 'profiles'), { recursive: true });

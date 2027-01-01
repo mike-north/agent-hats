@@ -32,8 +32,7 @@ Run options:
                             Default comes from home in hats.config
   --isolated                Keep this hat's sessions to itself and sync no trust
   --account <name>          Claude account to sign in with, listed in
-                            ~/.config/agent-hats/accounts.json. Only for hats that need
-                            Remote Control (remoteControl: true); you sign in separately for
+                            ~/.config/agent-hats/accounts.json. You sign in separately for
                             each hat, account and machine (default: AGENT_HATS_ACCOUNT, then
                             the defaults in that file, then the hat's own login)
   --no-watch                Sync trust at launch and exit only, not while the session runs

@@ -2,9 +2,10 @@
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
 import { accountsFile, chooseAccount, OVERRIDING_AUTH_ENV, readAccounts, remoteControlBlockers } from './accounts.ts';
+import { main } from '../cli.ts';
 import { launcherMain } from './cli.ts';
 import type { SpawnHost } from './run.ts';
 import { listSessions } from './state.ts';
@@ -162,20 +163,73 @@ describe('hats run --account', () => {
     expect(w.logs.join('\n')).toContain(cost);
   });
 
-  it('keeps one sign-in, and the shell credentials, for a hat without the option', async () => {
-    const w = await world({ accounts: ['work'], default: 'work' }, false);
-    const run = () => w.hats(RUN, 'a@b.example', { ANTHROPIC_API_KEY: 'k', AGENT_HATS_ACCOUNT: 'gone' });
-    expect(await w.hats([...RUN, '--account', 'work'])).toBe(1);
-    expect(w.logs.join('\n')).toContain('set remoteControl: true in one of its layers');
-    expect(w.seen).toHaveLength(0);
+  it('works for a hat that needs no Remote Control, and says nothing about Remote Control', async () => {
+    const w = await world({ accounts: ['work', 'personal'], default: 'personal' }, false);
+    const shell = { ANTHROPIC_API_KEY: 'hunter2' };
+    expect(await w.hats([...RUN, '--account', 'work'], 'me@work.example', shell)).toBe(0);
+    expect(w.seen[0]?.root).toContain(join('.accounts', 'work'));
+    expect(w.seen[0]?.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    const said = w.logs.join('\n');
+    expect(said).toContain('sign in with /login');
+    expect(said).toContain('left ANTHROPIC_API_KEY out of the session: account work needs the /login sign-in');
+    expect(said).not.toMatch(/Remote Control|hunter/);
+    await w.hats(RUN);
+    expect(w.seen[1]?.root).toContain(join('.accounts', 'personal'));
+    await w.hats([...RUN, '--account', 'work']);
+    expect(w.logs.join('\n')).toContain('on account work (last signed in as me@work.example)');
+    expect(w.logs.join('\n')).not.toContain('sign in with /login');
+  });
 
-    expect(await run()).toBe(0);
-    expect(w.logs.join('\n')).not.toMatch(/account (work|gone)|sign-in/);
+  it("names what in the hat's own settings replaces the account's sign-in", async () => {
+    const w = await world(undefined, false);
+    const file = join(w.repo, 'layers', 'code-reviewer', 'layer.json');
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), settings: { 'claude-code': { apiKeyHelper: './key.sh' } } }));
+    await w.hats([...RUN, '--account', 'work']);
+    expect(w.logs.join('\n')).toContain("won't use account work's sign-in while the hat sets apiKeyHelper");
+  });
+
+  it('keeps one sign-in, and the shell credentials, when no account is named', async () => {
+    const w = await world({ accounts: ['work'] }, false);
+    expect(await w.hats(RUN, 'a@b.example', { ANTHROPIC_API_KEY: 'k' })).toBe(0);
+    expect(w.logs.join('\n')).not.toMatch(/on account|sign-in/);
     expect(w.seen[0]?.root).not.toContain('.accounts');
     expect(w.seen[0]?.env.ANTHROPIC_API_KEY).toBe('k');
     expect((await listSessions(w.state))[0]).not.toHaveProperty('account');
-    await writeFile(accountsFile(w.env), '{ broken');
-    expect(await run()).toBe(0);
+  });
+
+  it('builds only the copy it launches, and uses one built ahead of time', async () => {
+    const w = await world(undefined, false);
+    const built = (account: string) => readFile(join(w.out, '.accounts', account, 'code-reviewer', 'build.json'), 'utf8');
+    const build = (...argv: string[]) => {
+      vi.stubEnv('HOME', w.env.HOME as string);
+      vi.stubEnv('XDG_CONFIG_HOME', undefined);
+      return main(['build', 'code-reviewer', '--repo', w.repo, '--out', w.out, '--catalog', FIXTURE_CATALOG, '--no-contributors', ...argv]);
+    };
+    const written = { out: '', err: '' };
+    vi.spyOn(process.stdout, 'write').mockImplementation((text) => ((written.out += String(text)), true));
+    vi.spyOn(process.stderr, 'write').mockImplementation((text) => ((written.err += String(text)), true));
+    try {
+      expect(await build('--account', 'wrok')).toBe(1);
+      expect(written.err).toMatch(/^hats: Unknown account "wrok"\. .*\n$/);
+      expect(await build('--account', 'work')).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+    expect(w.seen).toHaveLength(0);
+    const before = await built('work');
+
+    expect(await w.hats([...RUN, '--account', 'work'])).toBe(0);
+    expect(w.logs.join('\n')).not.toMatch(/building/);
+    expect(await built('work')).toBe(before);
+    await expect(readFile(join(w.out, 'code-reviewer', 'build.json'))).rejects.toThrow('ENOENT');
+
+    expect(await w.hats([...RUN, '--account', 'personal'])).toBe(0);
+    expect(w.logs.join('\n')).toContain("isn't built in");
+    await writeFile(join(w.repo, 'layers', 'baseline', 'instructions.md'), 'A new rule.');
+    await w.hats([...RUN, '--account', 'work']);
+    expect(w.logs.join('\n')).toContain('changed since its last build; rebuilding');
+    expect(await built('work')).not.toBe(before);
   });
 
   it("doesn't pass the account on, so a hat launched inside a session keeps its own default", async () => {
@@ -199,17 +253,16 @@ describe('hats run --account', () => {
     expect(w.logs.join('\n')).toContain("goes to the hat's own sign-in whichever account it began on");
   });
 
-  it('refuses --no-rebuild when the account has no build, or not the plain one', async () => {
+  it("--no-rebuild uses the account's own build as it is, and says how to make a missing one", async () => {
     const w = await world();
     const asIs = [...RUN, '--account', 'work', '--no-rebuild'];
     await w.hats(RUN);
     expect(await w.hats(asIs)).toBe(3);
+    expect(w.logs.join('\n')).toContain('Run `hats build code-reviewer --account work`');
     await w.hats([...RUN, '--account', 'work']);
-    expect(await w.hats(asIs)).toBe(0);
     await writeFile(join(w.repo, 'layers', 'baseline', 'instructions.md'), 'A new rule.');
-    await w.hats(RUN);
-    expect(await w.hats(asIs)).toBe(3);
-    expect(w.logs.join('\n')).toContain('Launch it on work once without --no-rebuild');
+    expect(await w.hats(asIs)).toBe(0);
+    expect(w.logs.join('\n')).not.toContain('rebuilding');
   });
 
   it("won't move an isolated session, or show it to another account", async () => {
@@ -230,14 +283,13 @@ describe('hats run --account', () => {
     expect(new Set(homes.map(([, home]) => home)).size).toBe(2);
   });
 
-  it("won't resume an account's session on another sign-in after the option is turned off", async () => {
+  it("resumes an account's session on that account after the hat stops needing Remote Control", async () => {
     const w = await world();
     await w.hats([...RUN, '--account', 'work']);
     const file = join(w.repo, 'layers', 'code-reviewer', 'layer.json');
     await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), remoteControl: false }));
-    expect(await w.hats(['resume'])).toBe(1);
-    expect(w.logs.join('\n')).toContain("Can't use account work");
-    expect(w.seen).toHaveLength(1);
+    expect(await w.hats(['resume'])).toBe(0);
+    expect(w.seen[1]?.root).toBe(w.seen[0]?.root);
   });
 
   it('resumes on the recorded account whatever the defaults say, and warns before moving a session', async () => {

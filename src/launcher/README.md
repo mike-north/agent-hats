@@ -11,7 +11,7 @@ also works.
 
 ## What a launch does
 
-1. **Freshness.** What was changed in the root since its build is kept in the hat first (`src/keep/README.md`). Then `checkFreshness`; when the layers changed, `build()` with the default contributors.
+1. **A ready build** (`src/core/ensure-built.ts`, the launcher's only tie to building). What was changed in the root since its build is kept in the hat first (`src/keep/README.md`). Then `checkFreshness`; when the layers changed, `build()` with the default contributors.
    If the repo can't be read but a build exists, it uses the build and says so. `--no-rebuild`
    skips the check.
 2. **Missing build.** No root for the host: one line from `build.json` and exit code 3, e.g.
@@ -145,46 +145,50 @@ Login is per host and swappable (`--login`, or `AGENT_HATS_LOGIN_CLAUDE` / `AGEN
 | `link-real` | Links the real `.credentials.json`. Only shares a login that is a file (Linux, Windows, or macOS after a Keychain write failure). | Links the real `auth.json`. Works with `cli_auth_credentials_store = "file"`. Tested on 0.179. |
 | `shared-store` | Not offered: Claude keys its Keychain entry per config folder. | Links nothing; for a keyring entry every CODEX_HOME shares. |
 
-### Remote Control and Claude accounts
+### Claude accounts
 
-`remoteControl: true` on a layer says its Claude sessions need Remote
-Control. The build lists the layers that asked in `build.json` (`remoteControl`). For those hats:
-
-- **Sign-ins.** Remote Control needs a claude.ai `/login` sign-in; API keys and `claude setup-token`
-  tokens don't work. Claude keeps one sign-in per config folder, so there is one for each hat,
-  account and machine. Each expires on its own, and using Claude doesn't extend it
-  (`hats run <hat> --host claude -- auth status --text` shows when). The launcher says all this
-  whenever it finds no sign-in recorded.
-- **Shell credentials.** Variables Claude puts ahead of `/login` (`ANTHROPIC_API_KEY`,
-  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, the cloud provider switches and the rest of
-  `OVERRIDING_AUTH_ENV` in `accounts.ts`) are left out of the session, and named.
-- **Other settings that turn Remote Control off** are named, not changed: a custom
-  `ANTHROPIC_BASE_URL`, `ANTHROPIC_UNIX_SOCKET`, the variables that stop feature-flag fetching, and
-  in the layers' own settings any of these, `apiKeyHelper` or `disableRemoteControl`. It doesn't look
-  at the project's settings, your own `--settings`, managed settings or `~/.config/anthropic`.
 - **`--account name`** picks the account: first the flag, then `AGENT_HATS_ACCOUNT`, then
   `hats.<name>` and `default` in `$XDG_CONFIG_HOME/agent-hats/accounts.json`. With none of them,
-  the hat's own sign-in is used. The file lists every name, so a typo is refused.
+  the hat's own sign-in is used. The file lists every name, so a typo is refused. A default applies
+  to every hat, and a file that can't be read stops Claude launches, because the launcher then
+  can't tell which account you meant.
+- **Sign-ins.** Claude keeps one sign-in per config folder, so there is one for each hat, account and
+  machine. Each expires on its own, and using Claude doesn't extend it
+  (`hats run <hat> --host claude -- auth status --text` shows when).
 - **Where it lives.** An account gets its own root, `<out>/.accounts/<account>/<hat>/`, and its
   own login files, `$XDG_STATE_HOME/agent-hats/accounts/<account>/login/<hat>/claude-code/`.
-  Transcripts stay shared, so `hats resume` works across accounts.
+  `hats build <hat> --account <name>` builds that root ahead of time; a launch builds it when it is
+  missing or stale, and leaves the hat's other roots alone.
+- **Shell credentials.** With an account, variables Claude puts ahead of `/login` (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, the cloud provider switches and the rest of
+  `OVERRIDING_AUTH_ENV` in `accounts.ts`) are left out of the session, and named. The same set by the
+  hat itself, or `apiKeyHelper`, is named and left as it is.
 - **Resume** stays on the account the session ran on, whatever the defaults say now. `--account`
-  moves it, after a warning that the whole conversation goes to that account. An `--isolated`
-  session can't move.
+  moves it, after a warning that the whole conversation goes to that account. Transcripts are
+  shared, so this works across accounts. An `--isolated` session can't move.
 - **Claude's own ways to resume** see every account's transcripts, because those are shared. With
   `-- --continue` or `-- --resume`, the launcher warns that the conversation goes to the sign-in you
   launched on. It can't warn about `/resume` inside a session.
-- **`--no-rebuild`** is refused when the account's build differs from the plain one: only a launch
-  on the account rebuilds its root.
 
 A name is only a label: the launcher can't tell whether you signed in to the account you meant, so
 it prints the email Claude last recorded there. It needs the `per-root` strategy. On a Mac, Claude keeps each
 folder's sign-in in the Keychain, keyed to the folder's path; that is from Claude's docs, not
-tested here.
+tested here. Codex has no accounts here: `--account` is refused and defaults are ignored.
 
-Hats without the option keep one sign-in each. `--account` refuses them, `accounts.json` and
-`AGENT_HATS_ACCOUNT` are ignored, and shell credentials are left alone. Codex has no accounts here: `--account`
-is refused and defaults are ignored. `hats blind` ignores the option.
+### Remote Control
+
+`remoteControl: true` on a layer says its Claude sessions need Remote
+Control. The build lists the layers that asked in `build.json` (`remoteControl`). For those hats:
+
+- **Sign-in.** Remote Control needs a claude.ai `/login` sign-in; API keys and `claude setup-token`
+  tokens don't work. The launcher says what that costs whenever it finds no sign-in recorded.
+- **Shell credentials** are left out as above, even with no account named.
+- **Other settings that turn Remote Control off** are named, not changed: a custom
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_UNIX_SOCKET`, the variables that stop feature-flag fetching, and
+  in the layers' own settings any of these, `apiKeyHelper` or `disableRemoteControl`. It doesn't look
+  at the project's settings, your own `--settings`, managed settings or `~/.config/anthropic`.
+
+`hats blind` ignores accounts and this option.
 
 ### Picking a Codex login strategy: the throwaway CODEX_HOME test
 

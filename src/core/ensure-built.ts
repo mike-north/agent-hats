@@ -1,0 +1,84 @@
+/**
+ * A ready build of one hat in one output folder. Launching needs nothing else from building: this
+ * returns the build that is there, and makes one first when it is missing or out of date.
+ * `hats build` makes the same build without launching.
+ */
+import { join, resolve } from 'node:path';
+import { canCompare, keepChanges } from '../keep/index.ts';
+import type { BuildContributor, BuildJson } from '../types.ts';
+import { buildLocked } from './build.ts';
+import { DEFAULT_CATALOG, loadCatalog } from './catalog.ts';
+import { checkFreshness, readBuildJson } from './freshness.ts';
+import { assertIsHat } from './load.ts';
+import { HatBusyError, withHatLock } from './lock.ts';
+
+export interface EnsureBuiltOptions {
+  hat: string;
+  repoDir: string;
+  outDir: string;
+  /** Harness catalog file. */
+  catalog?: string;
+  /** 'never' returns the build as it is, if there is one. */
+  rebuild?: 'auto' | 'never';
+  /** Don't look up git marketplaces. */
+  offline?: boolean;
+  /** Default: the CLI's defaultContributors(). */
+  contributors?: readonly BuildContributor[];
+  log: (line: string) => void;
+}
+
+export async function ensureBuilt(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
+  const { outDir, log } = options;
+  if (options.rebuild === 'never') return readBuildJson(join(outDir, options.hat));
+  try {
+    return await withHatLock(options.repoDir, options.hat, () => ensureBuiltLocked(options), 20_000);
+  } catch (error) {
+    const existing = error instanceof HatBusyError ? await readBuildJson(join(outDir, options.hat)) : undefined;
+    if (!existing) throw error;
+    log(`hats: ${(error as Error).message}; using the existing build.`);
+    return existing;
+  }
+}
+
+async function ensureBuiltLocked(options: EnsureBuiltOptions): Promise<BuildJson | undefined> {
+  const { outDir, log } = options;
+  const hatOut = join(outDir, options.hat);
+  const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
+  await assertIsHat(options.repoDir, options.hat);
+  // Before the freshness check: what it keeps goes into the hat, so the hat is then newer than its build.
+  let said: string[] = [];
+  try {
+    said = (await keepChanges({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: hatOut, catalog })).lines;
+    for (const line of said) log(`hats: ${line}`);
+  } catch (error) {
+    log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
+    return readBuildJson(hatOut);
+  }
+  let fresh: boolean;
+  let isBuilt = false;
+  let reasons: string[] = [];
+  try {
+    const check = await checkFreshness({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, offline: options.offline });
+    fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
+    isBuilt = check.recorded !== undefined;
+    reasons = check.reasons ?? [];
+  } catch (error) {
+    const existing = await readBuildJson(hatOut);
+    if (!existing) throw error;
+    log(`hats: couldn't check whether "${options.hat}" is up to date (${(error as Error).message}); using the existing build.`);
+    return existing;
+  }
+  if (fresh) return readBuildJson(hatOut);
+  if (isBuilt) {
+    log(`hats: "${options.hat}" changed since its last build; rebuilding.`);
+    for (const reason of reasons) log(`hats:   ${reason}`);
+  } else log(`hats: "${options.hat}" isn't built in ${outDir} yet; building it.`);
+  const contributors = options.contributors ?? (await (await import('../contributors.ts')).defaultContributors());
+  const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
+  for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
+  for (const f of result.build.findings) {
+    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
+  }
+  return result.build;
+}
