@@ -307,7 +307,7 @@ const works = (table: string, name: string, entry: Record<string, unknown>): boo
 /**
  * A session can turn off or adjust a layer's MCP server. When the layer later drops the server, only what the
  * session set is left, which Codex can't use. The same goes for the other tables in NEEDED, and for
- * what a layer wrote about a server that is omitted, or a table whose rest isn't taken from a layer.
+ * what a layer wrote about a server that is omitted.
  */
 function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Finding[] {
   const findings: Finding[] = [];
@@ -329,12 +329,10 @@ function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Find
   for (const table of Object.keys(NEEDED)) {
     const all = settings[table];
     if (!isObject(all)) continue;
-    const leftOut = (name: string): boolean => hat.leftOut?.some((l) => l.host === 'codex' && l.path === `${table}.${name}`) === true;
-    const kept = Object.fromEntries(Object.entries(all).filter(([name, entry]) => !isObject(entry) || works(table, name, entry) || !(hat.omits?.cut(table, name) || leftOut(name))));
+    const kept = Object.fromEntries(Object.entries(all).filter(([name, entry]) => !isObject(entry) || works(table, name, entry) || hat.omits?.cut(table, name) !== true));
     for (const name of Object.keys(all)) {
       if (Object.hasOwn(kept, name)) continue;
-      const why = hat.omits?.cut(table, name) ? 'is omitted' : 'comes from a layer, which is not supported yet';
-      findings.push({ severity: 'soft', code: 'omitted-settings-unused', message: `${table}.${name} ${why}, so what is still set for it is left out too.`, host: 'codex', path: `${table}.${name}` });
+      findings.push({ severity: 'soft', code: 'omitted-settings-unused', message: `${table}.${name} is omitted, so what is still set for it is left out too.`, host: 'codex', path: `${table}.${name}` });
     }
     if (Object.keys(kept).length > 0) settings[table] = kept;
     else delete settings[table];

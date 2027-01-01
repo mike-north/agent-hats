@@ -24,7 +24,7 @@ launcher's freshness check and before every build. What differs goes into the ha
 
 Settings are compared key by key. Lists of what is allowed, blocked or extra (permissions, hooks,
 sandbox lists, allowed and denied MCP servers, writable folders, tool lists, `skills.config`) are
-compared entry by entry, and add to what the layers bring, now and later. Any other list, such as a server's arguments,
+compared entry by entry, and add to what the hat has without them, now and later. Any other list, such as a server's arguments,
 is one value: a session's replaces the layers'. An MCP server or plugin is kept as a whole or not at all.
 What a session set on a server, provider or marketplace that the layers later drop or change so that it no
 longer works is left out of the build and reported (`session-setting-unused`).

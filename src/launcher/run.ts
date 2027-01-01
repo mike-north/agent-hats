@@ -166,7 +166,7 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
 }
 
 /** Soft findings that change what the person gets, or what happened to something of theirs. */
-const SAID: ReadonlySet<string> = new Set(['session-setting-unused', 'your-file-replaced', 'root-set-aside', 'instructions-replaced', 'setting-not-combined', 'edited-file-copied']);
+const SAID: ReadonlySet<string> = new Set(['session-setting-unused', 'your-file-replaced', 'root-set-aside', 'instructions-replaced', 'setting-not-combined', 'setting-needs-layer', 'edited-file-copied']);
 
 async function freshBuildLocked(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
   const hatOut = join(outDir, options.hat);

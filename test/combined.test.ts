@@ -29,21 +29,21 @@ describe('settings from lower layers', () => {
   const combined = {
     'claude-code': {
       env: { A: '1' }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'x' }] }] }, model: 'claude-opus-5-5', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' } },
-      enabledPlugins: { 'p@m': true }, extraKnownMarketplaces: { m: { source: { source: 'github', repo: 'a/b' } } }, deniedMcpServers: [{ serverName: 's' }], skillOverrides: { s: 'off' },
+      enabledPlugins: { 'p@m': true }, extraKnownMarketplaces: { m: { source: { source: 'github', repo: 'a/b' } } }, deniedMcpServers: [{ serverName: 's' }], skillOverrides: { s: 'off' }, maxEffortLevel: 'high',
     },
     codex: {
-      model: 'gpt-6.1-sol', model_reasoning_effort: 'low', mcp_servers: { s: { command: 'c' } }, plugins: { 'p@m': { enabled: true } }, agents: { a: { description: 'd' } },
+      model: 'gpt-6.1-sol', model_reasoning_effort: 'low', mcp_servers: { s: { command: 'c' } }, plugins: { 'p@m': { enabled: true } }, agents: { max_threads: 2, a: { description: 'd' } },
       shell_environment_policy: { set: { A: '1' } }, skills: { config: [{ path: '/x', enabled: false }] },
     },
   };
   const rest = {
     'claude-code': { theme: 'dark', statusLine: { type: 'command', command: 's' }, sandbox: { enabled: true }, permissions: { defaultMode: 'plan', deny: ['Read(x)'] } },
-    codex: { sandbox_mode: 'read-only', approval_policy: 'never', tui: { theme: 'x' }, features: { a: true, b: false }, agents: { max_threads: 2 }, shell_environment_policy: { inherit: 'none' }, model_provider: 'p', model_providers: { p: { name: 'P' } } },
+    codex: { sandbox_mode: 'read-only', approval_policy: 'never', tui: { theme: 'x' }, features: { a: true, b: false }, shell_environment_policy: { inherit: 'none' }, model_provider: 'p', model_providers: { p: { name: 'P' } } },
   };
   const merged = (host: 'claude-code' | 'codex') => ({ ...rest[host], ...combined[host] });
   const both = {
     'claude-code': merged('claude-code'),
-    codex: { ...merged('codex'), agents: { ...rest.codex.agents, ...combined.codex.agents }, shell_environment_policy: { ...rest.codex.shell_environment_policy, ...combined.codex.shell_environment_policy } },
+    codex: { ...merged('codex'), shell_environment_policy: { ...rest.codex.shell_environment_policy, ...combined.codex.shell_environment_policy } },
   };
 
   it('are only those that layers combine; the rest is left out with a note, and the build goes on', async () => {
@@ -55,7 +55,8 @@ describe('settings from lower layers', () => {
     expect(forClaude!.message).toBe(
       "baseline sets theme, statusLine.type, statusLine.command, sandbox.enabled, permissions.defaultMode for claude-code, which pm doesn't get: taking these settings from a layer isn't supported yet. So sandbox rules from baseline don't apply. To have them, set them in pm.",
     );
-    for (const key of ['sandbox_mode', 'approval_policy', 'tui.theme', 'features.a', 'features.b', 'agents.max_threads', 'shell_environment_policy.inherit', 'model_provider', 'model_providers.p']) expect(forCodex!.message).toContain(key);
+    for (const key of ['sandbox_mode', 'approval_policy', 'tui.theme', 'features.a', 'features.b', 'shell_environment_policy.inherit', 'model_provider', 'model_providers.p']) expect(forCodex!.message).toContain(key);
+    expect(forCodex!.message).toContain('its default provider');
     expect(r.build.leftOutSettings).toContainEqual({ host: 'codex', layer: 'baseline', path: 'features.a' });
   });
 
@@ -88,9 +89,41 @@ describe('settings from lower layers', () => {
     ]);
   });
 
-  it("leave no part of a Codex provider that Codex would refuse", async () => {
-    const r = await build({ baseline: { settings: { codex: { model_providers: { p: { name: 'P' } } } } }, pm: pm({ settings: { codex: { model_providers: { p: { base_url: 'https://x.test' } } } } }) });
-    expect(codex(r)).not.toHaveProperty('model_providers');
-    expect(r.build.findings.map((f) => f.code)).toEqual(['setting-not-combined', 'omitted-settings-unused']);
+  it('need no note for a list the hat has all of, or an output style its system prompt replaces', async () => {
+    const sandbox = (...denyRead: string[]) => ({ settings: { 'claude-code': { sandbox: { filesystem: { denyRead } } } } });
+    expect(notes(await build({ baseline: sandbox('a'), pm: pm(sandbox('b', 'a')) }))).toEqual([]);
+    expect(notes(await build({ baseline: sandbox('a', 'c'), pm: pm(sandbox('a')) }))).toHaveLength(1);
+    expect(notes(await build({ baseline: { settings: { 'claude-code': { outputStyle: 'x' }, codex: { developer_instructions: 'x' } } }, pm: pm({ systemPrompt: 'p' }) }))).toEqual([]);
+    expect(notes(await build({ baseline: { settings: { codex: { windows: { sandbox: 'elevated' } } } }, pm: pm() }))[0]!.message).toContain('sandbox rules');
+  });
+
+  it("leave out the hat's part of a setting that works only whole, also when a session set either part", async () => {
+    const half = JSON.stringify({ statusLine: { command: 'b' }, permissions: { deny: ['Read(y)'] } });
+    const whole = { statusLine: { type: 'command', command: 'a' } };
+    for (const r of [
+      await build({ baseline: { settings: { 'claude-code': whole } }, pm: pm() }, { 'pm/settings.claude-code.local.json': half }),
+      await build({ baseline: { hat: true }, pm: pm() }, { 'baseline/settings.claude-code.local.json': JSON.stringify(whole), 'pm/settings.claude-code.local.json': half }),
+    ]) {
+      expect(claude(r)).toEqual({ permissions: { deny: ['Read(y)'] } });
+      expect(r.build.findings).toContainEqual(expect.objectContaining({ code: 'setting-needs-layer', path: 'statusLine', layer: 'pm' }));
+    }
+    const own = { statusLine: { type: 'command', command: 'mine' } };
+    expect(claude(await build({ baseline: { settings: { 'claude-code': whole } }, pm: pm({ settings: { 'claude-code': own } }) }))).toEqual(own);
+  });
+
+  it("leave no part of a Codex table that Codex would refuse, and say when Codex won't start", async () => {
+    const r = await build({
+      baseline: { settings: { codex: { model_providers: { p: { name: 'P' } }, otel: { exporter: { 'otlp-http': { endpoint: 'e', protocol: 'json' } } } } } },
+      pm: pm({ settings: { codex: { model_provider: 'p', model_providers: { p: { base_url: 'https://x.test' }, q: { name: 'Q' } }, otel: { environment: 'x', exporter: { 'otlp-http': { protocol: 'binary' } } } } } }),
+    });
+    expect(codex(r)).toEqual({ model_provider: 'p', model_providers: { q: { name: 'Q' } }, otel: { environment: 'x' } });
+    const needs = r.build.findings.filter((f) => f.code === 'setting-needs-layer');
+    expect(needs.map((f) => f.path)).toEqual(['model_providers.p', 'otel.exporter.otlp-http', 'model_provider']);
+    expect(needs[2]!.message).toBe("Codex won't start with pm: it sets model_provider to p, but model_providers.p is in baseline, and taking that from a layer isn't supported yet. Set model_providers.p in pm too.");
+    const split = async (base: object, own: object) => (await build({ baseline: { settings: { codex: base } }, pm: pm({ settings: { codex: own } }) })).build.findings.filter((f) => f.code === 'setting-needs-layer').map((f) => f.path);
+    const profile = { permissions: { dev: { filesystem: { '/x': 'read' } } } };
+    expect(await split({ default_permissions: 'dev' }, profile)).toEqual(['permissions']);
+    expect(await split(profile, { default_permissions: 'dev' })).toEqual(['default_permissions']);
+    expect(await split(profile, { default_permissions: 'dev', ...profile })).toEqual([]);
   });
 });
