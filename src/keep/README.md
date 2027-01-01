@@ -18,9 +18,9 @@ order the settings files were written, so that an older one can't undo a newer o
 
 The rest of what changed there, such as files and MCP servers, waits for that copy's own launch, build or session end.
 So does a hook or other setting that names the copy's own folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or its path),
-because it may run a file from there, and with it all settings of a file that looks like it was reset. If two copies changed the same one of these, no order is promised: of a server or
-setting, the one compared last counts; of a skill, the first, and the other is copied to `replaced/`. Copies in other
-output folders aren't looked at.
+because it may run a file from there, and with it all settings of a file that looks like it was reset. If two copies
+changed the same one of these, no order is promised: of a server or setting, the one compared last counts; of a skill,
+the first, and the other is copied to `replaced/`. Copies in other output folders aren't looked at.
 
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |
