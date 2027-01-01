@@ -29,7 +29,7 @@ export const LOGIN_STRATEGIES: readonly LoginStrategyName[] = ['per-root', 'link
 
 export interface LoginContext {
   host: HostId;
-  profile: string;
+  hat: string;
   real: RealHomes;
   /** $XDG_STATE_HOME/agent-hats */
   stateDir: string;
@@ -52,17 +52,17 @@ export interface LoginStrategy {
 }
 
 /**
- * Each profile root signs in once and keeps its own login. The files that hold it live in
- * $XDG_STATE_HOME/agent-hats/login/<profile>/<host>/ and are linked into the root, so a rebuild
+ * Each hat root signs in once and keeps its own login. The files that hold it live in
+ * $XDG_STATE_HOME/agent-hats/login/<hat>/<host>/ and are linked into the root, so a rebuild
  * (or a host that stops and starts being built) keeps the login. A Keychain or keyring entry keyed
  * to the root's path survives anyway, because the launcher always passes the same real path.
  */
 export const perRoot: LoginStrategy = {
   name: 'per-root',
   hosts: ['claude-code', 'codex'],
-  summary: 'each profile root signs in once and keeps its own login across rebuilds',
+  summary: 'each hat root signs in once and keeps its own login across rebuilds',
   plan(ctx) {
-    const dir = loginStateDir(ctx.stateDir, ctx.profile, ctx.host);
+    const dir = loginStateDir(ctx.stateDir, ctx.hat, ctx.host);
     const files = ctx.host === 'claude-code' ? ['.credentials.json', '.claude.json'] : ['auth.json'];
     return {
       strategy: 'per-root',
@@ -90,7 +90,7 @@ export const linkReal: LoginStrategy = {
         { name: '.credentials.json', target: join(ctx.real.claudeDir, '.credentials.json'), kind: 'file', purpose: 'login' },
         {
           name: '.claude.json',
-          target: join(loginStateDir(ctx.stateDir, ctx.profile, ctx.host), '.claude.json'),
+          target: join(loginStateDir(ctx.stateDir, ctx.hat, ctx.host), '.claude.json'),
           kind: 'file',
           purpose: 'login',
         },

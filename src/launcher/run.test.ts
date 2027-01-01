@@ -10,7 +10,7 @@ import { copyFixtureRepo, FIXTURE_CATALOG } from '../../test/helpers.ts';
 import { readTrust } from '../sync/codex-trust.ts';
 import { launcherMain } from './cli.ts';
 import { EXIT_HISTORY_AT_RISK, KEEP_ALL_DAYS } from './retention.ts';
-import { EXIT_NO_BUILD, MissingBuildError, prepareLaunch, runProfile, type SpawnHost } from './run.ts';
+import { EXIT_NO_BUILD, MissingBuildError, prepareLaunch, runHat, type SpawnHost } from './run.ts';
 import { listSessions } from './state.ts';
 
 interface World {
@@ -54,7 +54,7 @@ function options(w: World, extra: Record<string, unknown> = {}) {
 }
 
 describe('hats run --host claude', () => {
-  it('with --home shared: builds a stale profile, links bookkeeping and login, syncs trust both ways and records the session', async () => {
+  it('with --home shared: builds a stale hat, links bookkeeping and login, syncs trust both ways and records the session', async () => {
     const w = await world();
     await writeFile(
       join(w.home, '.claude.json'),
@@ -74,7 +74,7 @@ describe('hats run --host claude', () => {
       // The host signs in (writes through the link) and trusts a new folder.
       await writeFile(join(root, '.credentials.json'), '{"claudeAiOauth":"token"}');
       const config = JSON.parse(await readFile(join(root, '.claude.json'), 'utf8'));
-      config.oauthAccount = { emailAddress: 'profile@example.com' };
+      config.oauthAccount = { emailAddress: 'hat@example.com' };
       config.projects['/work/other'] = { hasTrustDialogAccepted: true, allowedTools: ['Bash'] };
       await writeFile(join(root, '.claude.json'), JSON.stringify(config));
       // It writes history with temp file + rename, which replaces the link.
@@ -84,7 +84,7 @@ describe('hats run --host claude', () => {
       return 0;
     };
 
-    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--verbose'], spawnHost });
+    const code = await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--verbose'], spawnHost });
     expect(code).toBe(0);
     expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
 
@@ -92,7 +92,7 @@ describe('hats run --host claude', () => {
     expect(seen?.command).toBe('claude');
     expect(seen?.env.CLAUDE_CONFIG_DIR).toBe(root);
     expect(seen?.env.CODEX_HOME).toBeUndefined();
-    expect(seen?.env.AGENT_HATS_PROFILE).toBe('code-reviewer');
+    expect(seen?.env.AGENT_HATS_HAT).toBe('code-reviewer');
     expect(seen?.env.AGENT_HATS_REAL_CLAUDE_DIR).toBe(join(w.home, '.claude'));
     const sessionIdAt = seen?.args.indexOf('--session-id') ?? -1;
     expect(sessionIdAt).toBeGreaterThanOrEqual(0);
@@ -108,10 +108,10 @@ describe('hats run --host claude', () => {
     // Login lives in the state dir, outside the compiled cache.
     const loginDir = join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code');
     expect(await readFile(join(loginDir, '.credentials.json'), 'utf8')).toContain('token');
-    const profileJson = JSON.parse(await readFile(join(loginDir, '.claude.json'), 'utf8'));
-    expect(profileJson.mcpServers).toBeUndefined();
-    expect(profileJson.hasCompletedOnboarding).toBe(true);
-    expect(profileJson.projects[w.work]).toEqual({ hasTrustDialogAccepted: true });
+    const hatJson = JSON.parse(await readFile(join(loginDir, '.claude.json'), 'utf8'));
+    expect(hatJson.mcpServers).toBeUndefined();
+    expect(hatJson.hasCompletedOnboarding).toBe(true);
+    expect(hatJson.projects[w.work]).toEqual({ hasTrustDialogAccepted: true });
 
     // Trust went back; nothing else did.
     const real = JSON.parse(await readFile(join(w.home, '.claude.json'), 'utf8'));
@@ -120,7 +120,7 @@ describe('hats run --host claude', () => {
     expect(w.logs.some((l) => l.includes('/work/other'))).toBe(true);
 
     const [record] = await listSessions(join(w.home, '.local', 'state', 'agent-hats'));
-    expect(record?.profile).toBe('code-reviewer');
+    expect(record?.hat).toBe('code-reviewer');
     expect(record?.hostSessionId).toBe(record?.id);
     expect(record?.hostSessionId).toBe(seen?.args[sessionIdAt + 1]);
     expect(record?.exitCode).toBe(0);
@@ -132,8 +132,8 @@ describe('hats run --host claude', () => {
       await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.credentials.json'), 'signed-in');
       return 0;
     };
-    await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost: play });
-    await appendFile(join(w.repo, 'profiles', 'code-reviewer', 'instructions.md'), '\nChanged.\n');
+    await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: play });
+    await appendFile(join(w.repo, 'layers', 'code-reviewer', 'instructions.md'), '\nChanged.\n');
 
     let credentials = '';
     const check: SpawnHost = async (_c, _a, { env }) => {
@@ -141,12 +141,12 @@ describe('hats run --host claude', () => {
       return 0;
     };
     w.logs.length = 0;
-    await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost: check });
+    await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: check });
     expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
     expect(credentials).toBe('signed-in');
   });
 
-  it("reports what the session changed in the profile's .claude.json, without values, and copies none of it back", async () => {
+  it("reports what the session changed in the hat's .claude.json, without values, and copies none of it back", async () => {
     const w = await world();
     const realText = JSON.stringify({ projects: { [w.work]: { hasTrustDialogAccepted: true } } });
     await writeFile(join(w.home, '.claude.json'), realText);
@@ -158,9 +158,9 @@ describe('hats run --host claude', () => {
       await writeFile(file, JSON.stringify(config));
       return 0;
     };
-    const run = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const, spawnHost: play };
-    await runProfile(run);
-    const at = w.logs.findIndex((l) => l.includes("changed in this profile's .claude.json"));
+    const run = { ...options(w), hat: 'code-reviewer', host: 'claude-code' as const, spawnHost: play };
+    await runHat(run);
+    const at = w.logs.findIndex((l) => l.includes("changed in this hat's .claude.json"));
     expect(at).toBeGreaterThanOrEqual(0);
     expect(w.logs.slice(at + 1)).toEqual(['hats:   configuration: MCP server "gh" added for all folders']);
     expect(w.logs.join('\n')).not.toContain('hunter2');
@@ -168,7 +168,7 @@ describe('hats run --host claude', () => {
 
     // The next session leaves the same server in place: nothing to report.
     w.logs.length = 0;
-    await runProfile(run);
+    await runHat(run);
     expect(w.logs.filter((l) => l.includes('.claude.json'))).toEqual([]);
 
     // Works without the trust sync, and can be turned off.
@@ -176,9 +176,9 @@ describe('hats run --host claude', () => {
       await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), '{}');
       return 0;
     };
-    await runProfile({ ...run, spawnHost: play, reportChanges: false });
+    await runHat({ ...run, spawnHost: play, reportChanges: false });
     w.logs.length = 0;
-    await runProfile({ ...run, spawnHost: remove, bookkeeping: 'none', syncTrust: false });
+    await runHat({ ...run, spawnHost: remove, bookkeeping: 'none', syncTrust: false });
     expect(w.logs.some((l) => l.includes('MCP server "gh" removed'))).toBe(true);
   });
 
@@ -189,22 +189,22 @@ describe('hats run --host claude', () => {
       await writeFile(join(env.CLAUDE_CONFIG_DIR as string, '.claude.json'), text);
       return then();
     };
-    const run = { ...options(w), profile: 'code-reviewer', host: 'claude-code' as const, bookkeeping: 'none' as const, syncTrust: false };
+    const run = { ...options(w), hat: 'code-reviewer', host: 'claude-code' as const, bookkeeping: 'none' as const, syncTrust: false };
     const deep = `{"x":${'['.repeat(20000)}${']'.repeat(20000)}}`; // parses, but overflows the comparison
     const fail = () => {
       throw new Error('host failure');
     };
-    expect(await runProfile({ ...run, spawnHost: write(deep, () => 7) })).toBe(7);
+    expect(await runHat({ ...run, spawnHost: write(deep, () => 7) })).toBe(7);
     expect(w.logs.filter(note)).toHaveLength(1);
     await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code', '.claude.json'), '{}');
-    await expect(runProfile({ ...run, spawnHost: write(deep, fail) })).rejects.toThrow('host failure');
+    await expect(runHat({ ...run, spawnHost: write(deep, fail) })).rejects.toThrow('host failure');
 
     await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'login', 'code-reviewer', 'claude-code', '.claude.json'), '{}');
     w.logs.length = 0;
-    expect(await runProfile({ ...run, spawnHost: write('{"primaryApiKey": hunter2}', () => 5) })).toBe(5);
+    expect(await runHat({ ...run, spawnHost: write('{"primaryApiKey": hunter2}', () => 5) })).toBe(5);
     expect(w.logs.filter(note)).toHaveLength(1);
     // The next launch starts from the broken file: a note again, and still no content.
-    expect(await runProfile({ ...run, spawnHost: async () => 0 })).toBe(0);
+    expect(await runHat({ ...run, spawnHost: async () => 0 })).toBe(0);
     expect(w.logs.filter(note)).toHaveLength(2);
     expect(w.logs.join('\n')).not.toContain('hunter2');
   });
@@ -217,7 +217,7 @@ describe('hats run --host claude', () => {
       await writeFile(real, '{"primaryApiKey": hunter2}');
       return 5;
     };
-    expect(await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost: play })).toBe(5);
+    expect(await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: play })).toBe(5);
     expect(await readFile(real, 'utf8')).toBe('{"primaryApiKey": hunter2}');
     expect(w.logs.join('\n')).not.toContain('hunter2');
   });
@@ -231,7 +231,7 @@ describe('hats run --host claude', () => {
       return then();
     };
     const w = await world();
-    expect(await runProfile({ ...options(w), profile: 'code-reviewer', host, spawnHost: corrupt(() => 5) })).toBe(5);
+    expect(await runHat({ ...options(w), hat: 'code-reviewer', host, spawnHost: corrupt(() => 5) })).toBe(5);
     expect(w.logs.filter((l) => l.includes("couldn't write trust granted in the session back"))).toHaveLength(1);
     expect(w.logs.join('\n')).not.toContain('hunter2');
     const [record] = await listSessions(join(w.home, '.local', 'state', 'agent-hats'));
@@ -241,29 +241,29 @@ describe('hats run --host claude', () => {
     const fail = corrupt(() => {
       throw new Error('host failure');
     });
-    await expect(runProfile({ ...options(other), profile: 'code-reviewer', host, spawnHost: fail })).rejects.toThrow('host failure');
+    await expect(runHat({ ...options(other), hat: 'code-reviewer', host, spawnHost: fail })).rejects.toThrow('host failure');
   });
 
   it("doesn't add --session-id when the person's args already pick a session", async () => {
     const w = await world();
-    const prepared = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['--continue'] });
+    const prepared = await prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'claude-code', args: ['--continue'] });
     expect(prepared.args).not.toContain('--session-id');
     expect(prepared.record.hostSessionIdSource).toBe('unknown');
   });
 
   it('explains a missing host build and exits 3', async () => {
     const w = await world();
-    await expect(prepareLaunch({ ...options(w), profile: 'security-reviewer', host: 'claude-code' })).rejects.toThrow(MissingBuildError);
+    await expect(prepareLaunch({ ...options(w), hat: 'security-reviewer', host: 'claude-code' })).rejects.toThrow(MissingBuildError);
     const logs: string[] = [];
     const code = await launcherMain(
       ['run', 'security-reviewer', '--host', 'claude', '--repo', w.repo, '--out', w.out, '--catalog', FIXTURE_CATALOG],
       { env: w.env, cwd: w.work, contributors: [], log: (l) => logs.push(l) },
     );
     expect(code).toBe(EXIT_NO_BUILD);
-    expect(logs.join('\n')).toMatch(/has no Claude Code build: claude-code offers none of the profile's band .*\(no-acceptable-model\)\. It is built for Codex\./);
+    expect(logs.join('\n')).toMatch(/has no Claude Code build: claude-code offers none of the hat's band .*\(no-acceptable-model\)\. It is built for Codex\./);
   });
 
-  it("never lets the profile's own transcript period reach the host, also after a rebuild", async () => {
+  it("never lets the hat's own transcript period reach the host, also after a rebuild", async () => {
     const w = await world();
     await writeFile(join(w.home, '.claude', 'settings.json'), '{"cleanupPeriodDays":3650}');
     const seen: unknown[] = [];
@@ -271,9 +271,9 @@ describe('hats run --host claude', () => {
       seen.push(JSON.parse(await readFile(join(env.CLAUDE_CONFIG_DIR as string, 'settings.json'), 'utf8')).cleanupPeriodDays);
       return 0;
     };
-    const launch = () => runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', spawnHost });
+    const launch = () => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost });
     await launch();
-    await writeFile(join(w.repo, 'hats', 'code-reviewer', 'instructions.md'), 'Changed.\n');
+    await writeFile(join(w.repo, 'layers', 'code-reviewer', 'instructions.md'), 'Changed.\n');
     await launch();
     expect(w.logs.filter((l) => l.includes('rebuilding'))).toHaveLength(2);
     expect(seen).toEqual([KEEP_ALL_DAYS, KEEP_ALL_DAYS]);
@@ -312,7 +312,7 @@ describe('hats run --host claude', () => {
     };
     expect(await period(run)).toBe(KEEP_ALL_DAYS);
     expect(await period([...run, '--home', 'shared', '--allow-history-cleanup'])).toBe(90);
-    // The hats' own home keeps its own period, whatever the normal one is.
+    // The layers' own home keeps its own period, whatever the normal one is.
     await writeFile(join(w.home, '.local', 'state', 'agent-hats', 'home', 'claude-code', 'settings.json'), '{"cleanupPeriodDays":45}');
     expect(await period([...run, '--allow-history-cleanup'])).toBe(45);
     expect(await period([...run, '--', 'stop', '-p'])).toBe(KEEP_ALL_DAYS); // a prompt, despite the word
@@ -363,7 +363,7 @@ describe('hats run --host codex', () => {
       await writeFile(join(day, `rollout-x-${sessionId}.jsonl`), `${JSON.stringify(meta)}\n`);
       return 0;
     };
-    await runProfile({ ...options(w), profile: 'code-reviewer', host: 'codex', home: 'shared', codexBypassHookTrust: true, spawnHost });
+    await runHat({ ...options(w), hat: 'code-reviewer', host: 'codex', home: 'shared', codexBypassHookTrust: true, spawnHost });
 
     const root = await realpath(join(w.out, 'code-reviewer', '.codex'));
     expect(seen?.env.CODEX_HOME).toBe(root);
@@ -401,23 +401,23 @@ describe('hats run --host codex', () => {
 
   it('links the real auth.json with --login link-real', async () => {
     const w = await world();
-    const prepared = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'codex', login: 'link-real' });
+    const prepared = await prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'codex', login: 'link-real' });
     expect(await readlink(join(prepared.root, 'auth.json'))).toBe(join(w.home, '.codex', 'auth.json'));
   });
 
   it('refuses the bypass flag for Claude and an unknown login strategy', async () => {
     const w = await world();
-    await expect(prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', codexBypassHookTrust: true })).rejects.toThrow(/codex only/);
-    await expect(prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', login: 'shared-store' })).rejects.toThrow(/doesn't apply/);
+    await expect(prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'claude-code', codexBypassHookTrust: true })).rejects.toThrow(/codex only/);
+    await expect(prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'claude-code', login: 'shared-store' })).rejects.toThrow(/doesn't apply/);
   });
 });
 
 describe('nested launches', () => {
-  it("inside a profile session, uses the real homes the launcher recorded, not the profile's", async () => {
+  it("inside a hat session, uses the real homes the launcher recorded, not the hat's", async () => {
     const w = await world();
-    const first = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code' });
+    const first = await prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'claude-code' });
     const nestedEnv = { ...first.env };
-    const second = await prepareLaunch({ ...options(w), env: nestedEnv, profile: 'code-reviewer', host: 'codex' });
+    const second = await prepareLaunch({ ...options(w), env: nestedEnv, hat: 'code-reviewer', host: 'codex' });
     expect(second.real.claudeDir).toBe(join(w.home, '.claude'));
     expect(second.real.codexHome).toBe(join(w.home, '.codex'));
     expect(second.env.CLAUDE_CONFIG_DIR).toBeUndefined();
@@ -427,9 +427,9 @@ describe('nested launches', () => {
 describe('Claude subcommands', () => {
   it("doesn't assign a session id to `claude auth status`, but does to a prompt", async () => {
     const w = await world();
-    const sub = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['auth', 'status'] });
+    const sub = await prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'claude-code', args: ['auth', 'status'] });
     expect(sub.args).not.toContain('--session-id');
-    const prompt = await prepareLaunch({ ...options(w), profile: 'code-reviewer', host: 'claude-code', args: ['fix the bug'] });
+    const prompt = await prepareLaunch({ ...options(w), hat: 'code-reviewer', host: 'claude-code', args: ['fix the bug'] });
     expect(prompt.args).toContain('--session-id');
   });
 });

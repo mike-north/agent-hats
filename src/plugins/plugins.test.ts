@@ -13,7 +13,7 @@ import type {
   HostId,
   LoadedLayer,
   MarketplaceSource,
-  ResolvedProfile,
+  ResolvedHat,
 } from '../types.ts';
 import { createPluginsContributor } from './contributor.ts';
 import { codexManifest } from './hosts.ts';
@@ -39,7 +39,7 @@ afterAll(async () => {
   await rm(work, { recursive: true, force: true });
 });
 
-function layer(kind: 'hat' | 'profile', name: string, dir: string, plugins: string[] = []): LoadedLayer {
+function layer(kind: 'layer' | 'hat', name: string, dir: string, plugins: string[] = []): LoadedLayer {
   return {
     kind,
     name,
@@ -55,23 +55,22 @@ function layer(kind: 'hat' | 'profile', name: string, dir: string, plugins: stri
   };
 }
 
-function profile(layers: LoadedLayer[], marketplaces: Record<string, MarketplaceSource>): ResolvedProfile {
+function hat(layers: LoadedLayer[], marketplaces: Record<string, MarketplaceSource>): ResolvedHat {
   return {
     name: 'pm',
     layers,
-    declaredBand: [{ model: 'opus' }],
     inputsHash: 'x',
     repoDir: hatsRepo,
     repoConfig: { marketplaces },
   };
 }
 
-function ctx(host: HostId, p: ResolvedProfile): ContributorContext {
+function ctx(host: HostId, p: ResolvedHat): ContributorContext {
   return {
     host,
-    profile: p,
+    hat: p,
     model: { model: 'opus' },
-    profileOutDir: join(work, 'out', p.name),
+    hatOutDir: join(work, 'out', p.name),
     rootDir: host === 'claude-code' ? '.claude' : '.codex',
   };
 }
@@ -101,15 +100,15 @@ async function apply(outDir: string, result: ContributorResult): Promise<void> {
 
 describe('plugins contributor with a local aipm-style marketplace', () => {
   const build = async () => {
-    const p = profile(
+    const p = hat(
       [
-        layer('hat', 'baseline', join(hatsRepo, 'hats/baseline')),
-        layer('hat', 'reviewer', join(hatsRepo, 'hats/reviewer'), [
+        layer('layer', 'baseline', join(hatsRepo, 'layers/baseline')),
+        layer('layer', 'reviewer', join(hatsRepo, 'layers/reviewer'), [
           'code-review@demo-market',
           'claude-only@demo-market',
           'legacy-tool@demo-market',
         ]),
-        layer('profile', 'pm', join(hatsRepo, 'hats/baseline')),
+        layer('hat', 'pm', join(hatsRepo, 'layers/baseline')),
       ],
       { 'demo-market': { kind: 'local', path: '../demo-market' } },
     );
@@ -203,10 +202,10 @@ describe('merge rule and failures', () => {
   it('lets the nearest layer win a plugin name and says so', async () => {
     const alt = join(work, 'alt-market');
     await cp(join(FIXTURES, 'demo-market'), alt, { recursive: true });
-    const p = profile(
+    const p = hat(
       [
-        layer('hat', 'reviewer-a', join(hatsRepo, 'hats/baseline'), ['code-review@demo-market']),
-        layer('hat', 'reviewer-b', join(hatsRepo, 'hats/baseline'), ['code-review@alt-market']),
+        layer('layer', 'reviewer-a', join(hatsRepo, 'layers/baseline'), ['code-review@demo-market']),
+        layer('layer', 'reviewer-b', join(hatsRepo, 'layers/baseline'), ['code-review@alt-market']),
       ],
       { 'demo-market': { kind: 'local', path: '../demo-market' }, 'alt-market': { kind: 'local', path: '../alt-market' } },
     );
@@ -219,8 +218,8 @@ describe('merge rule and failures', () => {
   });
 
   it('makes an unknown marketplace or remote plugin source a hard finding for the host', async () => {
-    const p = profile(
-      [layer('hat', 'x', join(hatsRepo, 'hats/baseline'), ['code-review@nowhere', 'remote-thing@demo-market'])],
+    const p = hat(
+      [layer('layer', 'x', join(hatsRepo, 'layers/baseline'), ['code-review@nowhere', 'remote-thing@demo-market'])],
       { 'demo-market': { kind: 'local', path: '../demo-market' } },
     );
     const result = await createPluginsContributor().contribute(ctx('claude-code', p));
@@ -239,7 +238,7 @@ describe('Codex Agent Plugins manifest', () => {
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     manifest.extensions = { 'com.openai': { hooks: './hooks/hooks.json' } };
     await writeFile(manifestPath, JSON.stringify(manifest));
-    const p = profile([layer('hat', 'x', join(hatsRepo, 'hats/baseline'), ['code-review@demo-market'])], {
+    const p = hat([layer('layer', 'x', join(hatsRepo, 'layers/baseline'), ['code-review@demo-market'])], {
       'demo-market': { kind: 'local', path: '../fixed-market' },
     });
     const result = await createPluginsContributor().contribute(ctx('codex', p));
@@ -257,7 +256,7 @@ describe('git marketplaces', () => {
     git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', 'fixture');
     const commit = git('rev-parse', 'HEAD');
     const cacheDir = join(work, 'cache');
-    const p = profile([layer('hat', 'x', join(hatsRepo, 'hats/baseline'), ['code-review@remote'])], {
+    const p = hat([layer('layer', 'x', join(hatsRepo, 'layers/baseline'), ['code-review@remote'])], {
       remote: { kind: 'git', url: `file://${repo}`, ref: 'main' },
     });
     const online = await createPluginsContributor({ cacheDir }).contribute(ctx('codex', p));

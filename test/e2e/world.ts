@@ -1,4 +1,4 @@
-/** A throwaway home, project and scripted model server for launching profiles in the real hosts. */
+/** A throwaway home, project and scripted model server for launching hats in the real hosts. */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -56,7 +56,7 @@ export async function markerCount(world: World): Promise<number> {
 }
 
 /** `script` is the stub's step list, or a prompt to send as it is. `extraHostArgs` go right before the prompt. */
-export function run(world: World, host: 'claude' | 'codex', profile: string, script: unknown, launcherFlags: string[] = [], repo = REPO, extraHostArgs: string[] = []) {
+export function run(world: World, host: 'claude' | 'codex', hat: string, script: unknown, launcherFlags: string[] = [], repo = REPO, extraHostArgs: string[] = []) {
   const prompt = typeof script === 'string' ? script : `E2E ${JSON.stringify(script)}`;
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? '',
@@ -65,7 +65,7 @@ export function run(world: World, host: 'claude' | 'codex', profile: string, scr
     AGENT_HATS_E2E_MARKERS: world.markers,
   };
   let hostArgs: string[];
-  const launcher = ['run', profile, '--host', host, '--repo', repo, '--out', world.out, ...launcherFlags];
+  const launcher = ['run', hat, '--host', host, '--repo', repo, '--out', world.out, ...launcherFlags];
   if (host === 'claude') {
     Object.assign(env, {
       AGENT_HATS_CLAUDE_BIN: CLAUDE!,

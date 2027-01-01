@@ -1,13 +1,13 @@
 # src/content/
 
-Puts a hat's own skills, subagents, commands, hooks and MCP servers in the compiled root where a
+Puts a layer's own skills, subagents, commands, hooks and MCP servers in the compiled root where a
 person's own would be. `contributor.ts` has the table of places and the clash rule, `items.ts` reads a
 layer folder, `codex.ts` translates to Codex's forms.
 
 ## Checked by running the hosts (Dec 31, sandbox)
 
 Claude Code 2.1.358 and Codex 0.180.0 against the scripted model server. The parts marked (e2e) are
-repeated by `test/e2e/hat-content.e2e.test.ts`.
+repeated by `test/e2e/layer-content.e2e.test.ts`.
 
 - Claude Code calls a user skill by its folder (e2e), and by its frontmatter name too when that has no
   space. It runs it over a project

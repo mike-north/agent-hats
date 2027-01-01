@@ -1,28 +1,28 @@
 {
-  "schema": 1,
+  "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.2"
+    "version": "0.0.3"
   },
-  "profile": "empty-band",
-  "inputsHash": "d07b0a690fe91469785f1777132e84fc81c8bbe6863f59a400b5234b7ea2f76e",
+  "hat": "empty-band",
+  "inputsHash": "9fb620b885f0c223b12c7de9c84411a9ca498cff3041f87101dfc08a2a0fa18e",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
       {
-        "kind": "hat",
+        "kind": "layer",
         "name": "baseline",
-        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+        "hash": "0c16f090b6d8a2e4e9630a4dd755e9226f3fb1d678f4b2025e9f1960e0c4d855"
+      },
+      {
+        "kind": "layer",
+        "name": "opus-only",
+        "hash": "f3846f8b28ae859d5abde496ad53049db80ddce7febf260a1148b8e7fc6728ff"
       },
       {
         "kind": "hat",
-        "name": "opus-only",
-        "hash": "fa01860f677443da58f2e095d5de5bed088c05f4f2618559b8e12ad2d27848e4"
-      },
-      {
-        "kind": "profile",
         "name": "empty-band",
-        "hash": "f7f187dce52946be71abd9030c077e71f086b57daf576bb04548a86939d43684"
+        "hash": "ac2e54237a7070f9491570c2afaa5753ea1a200567242abb62c850cc845ef4b8"
       }
     ],
     "marketplaces": {}
@@ -32,12 +32,12 @@
     "claude-code": {
       "status": "skipped",
       "reason": "empty-model-band",
-      "detail": "The profile's model band is empty."
+      "detail": "The hat's model band is empty."
     },
     "codex": {
       "status": "skipped",
       "reason": "empty-model-band",
-      "detail": "The profile's model band is empty."
+      "detail": "The hat's model band is empty."
     }
   },
   "permissionSources": {
@@ -48,7 +48,7 @@
     {
       "severity": "hard",
       "code": "empty-model-band",
-      "message": "The profile's model band is an empty list, so it accepts no model and nothing is built. Leave modelBand out to accept any.",
+      "message": "The hat's model band is an empty list, so it accepts no model and nothing is built. Leave modelBand out to accept any.",
       "layer": "empty-band"
     }
   ]

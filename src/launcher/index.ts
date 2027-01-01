@@ -5,7 +5,7 @@ export {
   MissingBuildError,
   prepareLaunch,
   finishLaunch,
-  runProfile,
+  runHat,
   defaultSpawnHost,
   type RunOptions,
   type PreparedLaunch,

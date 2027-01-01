@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { acceptedBand, chooseModel, describeEntry, inBand } from '../src/core/band.ts';
-import type { ModelBand, ResolvedProfile } from '../src/types.ts';
+import type { ModelBand, ResolvedHat } from '../src/types.ts';
 import { testCatalog } from './helpers.ts';
 
 describe('acceptedBand', () => {
   const opus: ModelBand = [{ model: 'claude-opus-5-5' }];
   const sonnet: ModelBand = [{ model: 'claude-sonnet-5-5' }];
-  const profile = (declaredBand: ModelBand | undefined, ...bands: (ModelBand | undefined)[]) =>
-    ({ declaredBand, layers: bands.map((modelBand) => ({ modelBand })) }) as unknown as ResolvedProfile;
+  const hat = (...bands: (ModelBand | undefined)[]) =>
+    ({ layers: bands.map((modelBand) => ({ modelBand })) }) as unknown as ResolvedHat;
 
-  it("is the profile's own, else the last hat's, else none", () => {
-    expect(acceptedBand(profile(opus, sonnet))).toBe(opus);
-    expect(acceptedBand(profile(undefined, opus, sonnet, undefined))).toBe(sonnet);
-    expect(acceptedBand(profile(undefined, undefined))).toBeUndefined();
+  it("is the hat's own, else the last layer's, else none", () => {
+    expect(acceptedBand(hat(sonnet, opus))).toBe(opus);
+    expect(acceptedBand(hat(opus, sonnet, undefined))).toBe(sonnet);
+    expect(acceptedBand(hat(undefined, undefined))).toBeUndefined();
   });
 });
 
@@ -50,7 +50,7 @@ describe('chooseModel', () => {
     const result = chooseModel([{ model: 'gpt-6.1-sol', effort: 'xhigh' }], await testCatalog(), 'claude-code');
     expect(result).toEqual({
       ok: false,
-      detail: "claude-code offers none of the profile's band (gpt-6.1-sol at xhigh); it offers claude-opus-5-5, claude-sonnet-5-5.",
+      detail: "claude-code offers none of the hat's band (gpt-6.1-sol at xhigh); it offers claude-opus-5-5, claude-sonnet-5-5.",
     });
   });
 });

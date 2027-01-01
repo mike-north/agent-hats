@@ -23,7 +23,7 @@ const put = async (path: string, content: unknown) => {
 };
 const launch = (host: HostId, args: string[] = [], env: Record<string, string> = {}, band: ModelBand | undefined = BAND, launcherSettings?: Record<string, unknown>) => {
   const built = (id: HostId) => ({ status: 'built', ...(band ? { model: PICK[id] } : {}) });
-  const build = { profile: 'pm', ...(band ? { effectiveBand: band } : {}), hosts: { 'claude-code': built('claude-code'), codex: built('codex') } } as unknown as BuildJson;
+  const build = { hat: 'pm', ...(band ? { effectiveBand: band } : {}), hosts: { 'claude-code': built('claude-code'), codex: built('codex') } } as unknown as BuildJson;
   return modelArgs({ build, host, root: join(base, 'root'), cwd, env, args, ...(launcherSettings ? { launcherSettings } : {}) });
 };
 
@@ -37,7 +37,7 @@ beforeEach(async () => {
 describe('holding Claude to the model band', () => {
   const USUAL = ['--model', 'claude-sonnet-5-5', '--effort', 'medium'];
 
-  it("passes the profile's model, and changes nothing without a band or for a subcommand", async () => {
+  it("passes the hat's model, and changes nothing without a band or for a subcommand", async () => {
     expect(await launch('claude-code', ['-p', 'hi'])).toMatchObject({ args: USUAL, userArgs: ['-p', 'hi'], notes: [] });
     for (const args of [await launch('claude-code', ['--model', 'haiku'], {}, null as never), await launch('claude-code', ['mcp', 'add', 'x', '--', 'y', '--model', 'haiku'])]) expect(args.args).toEqual([]);
   });
@@ -139,7 +139,7 @@ describe('the settings files Claude reads', () => {
 describe('holding Codex to the model band', () => {
   const USUAL = ['-c', 'model="gpt-6.1-sol"', '-c', 'model_reasoning_effort="medium"'];
 
-  it("passes the profile's model, over a repo that asks for another, and nothing for a subcommand", async () => {
+  it("passes the hat's model, over a repo that asks for another, and nothing for a subcommand", async () => {
     await put('repo/.codex/config.toml', 'model = "gpt-6-luna"\n');
     const { args, notes } = await launch('codex', ['exec', 'hi']);
     expect(args).toEqual(USUAL);
@@ -177,7 +177,7 @@ describe('holding Codex to the model band', () => {
   });
 
   it("passes over a pick the band doesn't accept, from an older build", async () => {
-    const build = { profile: 'pm', effectiveBand: BAND, hosts: { 'claude-code': { status: 'built', model: { model: 'default', effort: 'high' } } } } as unknown as BuildJson;
+    const build = { hat: 'pm', effectiveBand: BAND, hosts: { 'claude-code': { status: 'built', model: { model: 'default', effort: 'high' } } } } as unknown as BuildJson;
     expect((await modelArgs({ build, host: 'claude-code', root: base, cwd, env: {}, args: [] })).args).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'medium']);
   });
 });

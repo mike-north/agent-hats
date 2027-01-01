@@ -9,11 +9,11 @@ A blind subject is its own top-level session, never a subagent: subagents inheri
 permissions, MCP servers and instructions. Start each subject with the blind-subject recipe:
 
 ```
-hats blind <subject-profile> --host claude|codex --cwd <study workspace> -- <host args>
+hats blind <subject-hat> --host claude|codex --cwd <study workspace> -- <host args>
 ```
 
-- `<subject-profile>`: the profile built for subjects (for example one wearing the
-  think-aloud-reporter hat). Not your own profile.
+- `<subject-hat>`: the hat built for subjects (for example one wearing the
+  think-aloud-reporter layer). Not your own hat.
 - `--cwd`: the study workspace you prepared: the software, the docs bundle, the task. Nothing else
   of the product's source should be in it.
 - Host args: the task prompt, for example `-- -p "$(cat task.md)"` for Claude or
@@ -28,7 +28,7 @@ no transcripts or trust from earlier sessions or from your own setup. Several su
 once; each takes the next free seat, and each seat signs in once.
 
 When the session ends, the recipe prints where the run went:
-`$XDG_STATE_HOME/agent-hats/blind/<profile>/runs/<session>/`, with `root/` (the subject's
+`$XDG_STATE_HOME/agent-hats/blind/<hat>/runs/<session>/`, with `root/` (the subject's
 transcripts) and `home/` (anything it wrote to HOME). Read the feedback from there. Don't edit
 raw results; write findings in your own files.
 

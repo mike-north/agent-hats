@@ -1,5 +1,5 @@
 /**
- * The check before Claude starts that keeps a profile session from deleting shared history.
+ * The check before Claude starts that keeps a hat session from deleting shared history.
  *
  * Claude deletes transcripts, checkpoints and pastes older than `cleanupPeriodDays` (default 30)
  * soon after a session starts, for every project, without asking. A root shares those folders with
@@ -170,7 +170,7 @@ export async function historyPreflight(options: HistoryPreflightOptions): Promis
     if (((await settingsArgPeriod(own, options.cwd)) ?? 0) >= days) continue;
     // Theirs replaces ours, and a project's settings could then shorten the period.
     throw new HistoryAtRiskError(
-      `not starting Claude: with your own --settings, this session could delete Claude history ${options.ownHome ? 'this profile shares with your normal setup' : 'kept from earlier sessions'}. Add "cleanupPeriodDays": ${days} to those settings.`,
+      `not starting Claude: with your own --settings, this session could delete Claude history ${options.ownHome ? 'this hat shares with your normal setup' : 'kept from earlier sessions'}. Add "cleanupPeriodDays": ${days} to those settings.`,
     );
   }
 

@@ -1,7 +1,7 @@
 /**
- * Per-subagent tool limits as hats declare them, and how layers combine.
+ * Per-subagent tool limits as layers declare them, and how layers combine.
  *
- * A hat or profile declares the subagent types it allows, and optionally the tools each type
+ * A layer declares the subagent types it allows, and optionally the tools each type
  * may not use, in `subagents.json` in its folder:
  *
  *   {
@@ -19,8 +19,8 @@
  * wildcard (`mcp__github__*`, or `*` for every tool). In Codex, `Edit` and `Write` also cover
  * `apply_patch`, and `Agent` covers `spawn_agent`, as Codex's own matchers do.
  *
- * Hats only add: types are a union in wearing order and each type's deny list is a union.
- * Once any layer declares a type, the guard is on for the profile and every undeclared type is
+ * Types are a union in wearing order and each type's deny list is a union.
+ * Once any layer declares a type, the guard is on for the hat and every undeclared type is
  * blocked outright (fail closed).
  */
 import { readFile } from 'node:fs/promises';
@@ -171,7 +171,7 @@ export function mergeDeclarations(layers: readonly { layer: string; declaration:
   return { declaredBy, types, sources };
 }
 
-/** Reads and merges every layer of a profile. */
+/** Reads and merges every layer of a hat. */
 export async function collectSubagentLimits(layers: readonly LoadedLayer[]): Promise<{ merged: MergedSubagentLimits; findings: Finding[] }> {
   const findings: Finding[] = [];
   const declared: { layer: string; declaration: SubagentDeclaration }[] = [];

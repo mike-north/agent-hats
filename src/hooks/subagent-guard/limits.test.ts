@@ -7,7 +7,7 @@ describe('parseDeclaration', () => {
   it('accepts types with per-host deny lists and empty entries', () => {
     const { declaration, findings } = parseDeclaration(
       { types: { reviewer: { 'claude-code': { deny: ['Bash'] }, codex: {} }, Explore: {} } },
-      'hat-a',
+      'layer-a',
     );
     expect(findings).toEqual([]);
     expect(declaration?.types).toEqual({ reviewer: { 'claude-code': { deny: ['Bash'] }, codex: {} }, Explore: {} });
@@ -22,12 +22,12 @@ describe('parseDeclaration', () => {
     ['unknown key in host limits', { types: { r: { codex: { allow: ['Bash'] } } } }],
     ['blank type name', { types: { ' ': {} } }],
   ])('gives a hard finding for %s', (_label, value) => {
-    const { findings } = parseDeclaration(value, 'hat-a');
+    const { findings } = parseDeclaration(value, 'layer-a');
     expect(findings.length).toBeGreaterThan(0);
     expect(findings.every((f) => f.severity === 'hard' && f.code === 'subagent-limits-invalid')).toBe(true);
   });
   it('suggests claude-code for "claude"', () => {
-    const { findings } = parseDeclaration({ types: { r: { claude: {} } } }, 'hat-a');
+    const { findings } = parseDeclaration({ types: { r: { claude: {} } } }, 'layer-a');
     expect(findings[0]?.message).toMatch(/Did you mean "claude-code"/);
   });
 });

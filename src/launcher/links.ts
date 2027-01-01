@@ -138,9 +138,9 @@ export async function ensureLinks(root: string, specs: readonly LinkSpec[], phas
 export function describeLinkOutcomes(outcomes: readonly LinkOutcome[]): string[] {
   const lines: string[] = [];
   for (const o of outcomes) {
-    if (o.action === 'adopted') lines.push(`moved ${o.name} out of the profile root into its shared location and linked it${o.kept ? ` (the original stays at ${o.kept})` : ''}`);
+    if (o.action === 'adopted') lines.push(`moved ${o.name} out of the hat root into its shared location and linked it${o.kept ? ` (the original stays at ${o.kept})` : ''}`);
     if (o.action === 'healed') lines.push(`the host replaced the ${o.name} link during the session; kept its new copy${o.backup ? ` (previous copy: ${o.backup})` : ''}`);
-    if (o.action === 'set-aside') lines.push(`${o.name} in the profile root was set aside as ${o.aside}; the link to the shared copy is back`);
+    if (o.action === 'set-aside') lines.push(`${o.name} in the hat root was set aside as ${o.aside}; the link to the shared copy is back`);
   }
   return lines;
 }

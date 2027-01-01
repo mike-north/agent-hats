@@ -37,9 +37,9 @@ export const SUPPORTED_AGENT_PLUGIN_SCHEMAS: readonly string[] = [
 ];
 const CODEX_LEGACY_MANIFESTS = ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json', '.cursor-plugin/plugin.json'];
 
-/** Folder (relative to out/<profile>/) where agent-hats keeps Claude plugins. */
+/** Folder (relative to out/<hat>/) where agent-hats keeps Claude plugins. */
 export const CLAUDE_PLUGINS_DIR = '.claude/agent-hats/plugins';
-/** Codex's plugin cache (relative to out/<profile>/). */
+/** Codex's plugin cache (relative to out/<hat>/). */
 export const CODEX_CACHE_DIR = '.codex/plugins/cache';
 /** Per-root record of what was installed, for people, the curator and freshness checks. */
 export const LOCK_FILE: Readonly<Record<HostId, string>> = {

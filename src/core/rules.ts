@@ -10,7 +10,7 @@
  */
 import { access, lstat, readdir, readFile } from 'node:fs/promises';
 import { dirname, join, posix, sep } from 'node:path';
-import type { Finding, HostId, LoadedLayer, ResolvedProfile, RuleFile } from '../types.ts';
+import type { Finding, HostId, LoadedLayer, ResolvedHat, RuleFile } from '../types.ts';
 import { HOST_FILES, HOST_ROOT_DIR } from '../types.ts';
 import { HatsError } from './errors.ts';
 import { parseFrontmatter, splitFrontmatter } from './frontmatter.ts';
@@ -83,13 +83,12 @@ function parseRule(content: string, where: string): Pick<RuleFile, 'body' | 'sco
 }
 
 /**
- * Where a profile's rules go in the Claude root. Each layer gets a folder numbered by wearing order,
- * which keeps layers of the same name apart (a hat and a profile may share one). The numbers don't
- * set load order: Claude Code reads the folders in whatever order the disk lists them.
+ * Where a hat's rules go in the Claude root. Each layer gets a folder numbered by wearing order,
+ * which keeps files of the same name apart. The numbers don't set load order: Claude Code reads the folders in whatever order the disk lists them.
  */
-export function claudeRuleFiles(profile: ResolvedProfile): { path: string; content: string }[] {
-  const width = Math.max(2, String(profile.layers.length).length);
-  return profile.layers.flatMap((layer, i) =>
+export function claudeRuleFiles(hat: ResolvedHat): { path: string; content: string }[] {
+  const width = Math.max(2, String(hat.layers.length).length);
+  return hat.layers.flatMap((layer, i) =>
     (layer.rules ?? []).map((rule) => ({
       path: posix.join(
         HOST_ROOT_DIR['claude-code'],
@@ -116,8 +115,8 @@ export function codexRulesText(layer: LoadedLayer): string {
 }
 
 /** Only rules files are copied, so any other file a rule imports by relative path isn't there to load. */
-export function ruleImportFindings(profile: ResolvedProfile, host: HostId): Finding[] {
-  return profile.layers.flatMap((layer) =>
+export function ruleImportFindings(hat: ResolvedHat, host: HostId): Finding[] {
+  return hat.layers.flatMap((layer) =>
     (layer.rules ?? [])
       .filter((rule) => rule.imports !== undefined)
       .map((rule) => ({
@@ -132,8 +131,8 @@ export function ruleImportFindings(profile: ResolvedProfile, host: HostId): Find
 }
 
 /** Codex can't load a rule by path, so a scoped rule costs context in every session there. */
-export function codexRuleFindings(profile: ResolvedProfile): Finding[] {
-  return profile.layers.flatMap((layer) =>
+export function codexRuleFindings(hat: ResolvedHat): Finding[] {
+  return hat.layers.flatMap((layer) =>
     (layer.rules ?? [])
       .filter((rule) => rule.scope && rule.body !== '')
       .map((rule) => ({

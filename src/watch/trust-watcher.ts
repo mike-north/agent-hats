@@ -1,11 +1,11 @@
 /**
- * Trust watcher (crawl step 9): keeps folder trust in step while a profile session runs.
+ * Trust watcher (crawl step 9): keeps folder trust in step while a hat session runs.
  *
  * At launch the launcher copies the allowlist in, and at exit it writes trust grants back. In
  * between, two things can happen that a launch-time sync misses:
- * - you trust a folder inside the profile session: the grant should reach your real config now,
- *   so other sessions (your own, other profiles) don't ask again;
- * - you trust a folder in your normal setup: it should reach the running profile's file.
+ * - you trust a folder inside the hat session: the grant should reach your real config now,
+ *   so other sessions (your own, other hats) don't ask again;
+ * - you trust a folder in your normal setup: it should reach the running hat's file.
  *
  * Both directions run as one idempotent "reconcile": write trust grants back (the trust key only,
  * false -> true only), then copy the allowlist in. Our own writes trigger another reconcile that
@@ -33,9 +33,9 @@ export interface TrustWatcherOptions {
   host: HostId;
   /** Claude: the real .claude.json. Codex: the real config.toml. */
   realFile: string;
-  /** Claude: the profile root's .claude.json. Codex: the compiled config.toml. */
-  profileFile: string;
-  /** Folders the profile trusted before the session: not grants, so not written back. */
+  /** Claude: the hat root's .claude.json. Codex: the compiled config.toml. */
+  hatFile: string;
+  /** Folders the hat trusted before the session: not grants, so not written back. */
   before?: ReadonlySet<string>;
   /** Stat poll interval (default 1000 ms). */
   pollMs?: number;
@@ -96,14 +96,14 @@ function trustedFolders(json: Json | undefined): Set<string> {
 }
 
 /** One Claude round: grants back to the real file, then the allowlist in. */
-export async function reconcileClaude(realFile: string, profileFile: string, trustedBefore?: ReadonlySet<string>): Promise<{ back: string[]; in: string[] }> {
+export async function reconcileClaude(realFile: string, hatFile: string, trustedBefore?: ReadonlySet<string>): Promise<{ back: string[]; in: string[] }> {
   const back: string[] = [];
   const brought: string[] = [];
-  const profile = parseClaudeJson(await readTextIfExists(profileFile), profileFile);
-  if (profile) {
+  const hat = parseClaudeJson(await readTextIfExists(hatFile), hatFile);
+  if (hat) {
     await casUpdate(realFile, (text) => {
       const real = parseClaudeJson(text, realFile) ?? {};
-      const grants = trustGrants(profile, real, trustedBefore);
+      const grants = trustGrants(hat, real, trustedBefore);
       back.length = 0;
       back.push(...grants);
       return grants.length ? render(applyTrustGrants(real, grants)) : undefined;
@@ -112,8 +112,8 @@ export async function reconcileClaude(realFile: string, profileFile: string, tru
   const real = parseClaudeJson(await readTextIfExists(realFile), realFile);
   if (real) {
     const slice = extractAllowlisted(real);
-    await casUpdate(profileFile, (text) => {
-      const current = parseClaudeJson(text, profileFile) ?? {};
+    await casUpdate(hatFile, (text) => {
+      const current = parseClaudeJson(text, hatFile) ?? {};
       const { result, changed } = mergeAllowlisted(current, slice);
       const before = trustedFolders(current);
       brought.length = 0;
@@ -125,9 +125,9 @@ export async function reconcileClaude(realFile: string, profileFile: string, tru
 }
 
 /** One Codex round, with the line-level editors the launcher uses at launch and exit. */
-export async function reconcileCodex(realFile: string, profileFile: string, trustedBefore?: ReadonlySet<string>): Promise<{ back: string[]; in: string[]; refused: string[] }> {
-  const out = await writeBackCodexTrust({ realConfig: realFile, profileConfig: profileFile, before: trustedBefore });
-  const into = await carryCodexTrustIn({ realConfig: realFile, profileConfig: profileFile });
+export async function reconcileCodex(realFile: string, hatFile: string, trustedBefore?: ReadonlySet<string>): Promise<{ back: string[]; in: string[]; refused: string[] }> {
+  const out = await writeBackCodexTrust({ realConfig: realFile, hatConfig: hatFile, before: trustedBefore });
+  const into = await carryCodexTrustIn({ realConfig: realFile, hatConfig: hatFile });
   const refused = [...out.refused, ...into.refused].map((r) => `${r.path}: ${r.reason}`);
   return { back: out.changed, in: into.changed, refused };
 }
@@ -144,7 +144,7 @@ async function signature(file: string): Promise<string> {
 export function startTrustWatcher(options: TrustWatcherOptions): TrustWatcher {
   const pollMs = options.pollMs ?? 1000;
   const debounceMs = options.debounceMs ?? 250;
-  const files = [options.realFile, options.profileFile];
+  const files = [options.realFile, options.hatFile];
   const report: TrustWatchReport = { trustWrittenBack: [], trustBroughtIn: [], errors: [], rounds: 0 };
   const back = new Set<string>();
   const brought = new Set<string>();
@@ -160,11 +160,11 @@ export function startTrustWatcher(options: TrustWatcherOptions): TrustWatcher {
     report.rounds++;
     try {
       if (options.host === 'claude-code') {
-        const r = await reconcileClaude(options.realFile, options.profileFile, options.before);
+        const r = await reconcileClaude(options.realFile, options.hatFile, options.before);
         for (const p of r.back) back.add(p);
         for (const p of r.in) brought.add(p);
       } else {
-        const r = await reconcileCodex(options.realFile, options.profileFile, options.before);
+        const r = await reconcileCodex(options.realFile, options.hatFile, options.before);
         for (const p of r.back) back.add(p);
         for (const p of r.in) brought.add(p);
         for (const e of r.refused) errors.add(e);

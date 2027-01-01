@@ -57,7 +57,7 @@ describe('ownSkillsOff', () => {
   const MINE = 'home/.agents/skills/mine/SKILL.md';
 
   it.each(['repo/app/.agents/skills/x', 'repo/.agents/skills/x', 'repo/.codex/skills/x', 'root/skills/x', 'root/agent-hats/plugins/p/skills/x'])(
-    'leaves a skill on that is also the project\'s or the profile\'s: %s',
+    'leaves a skill on that is also the project\'s or the hat\'s: %s',
     async (target) => expect(await linked(target)).toEqual([MINE]),
   );
 
@@ -109,7 +109,7 @@ describe('hats run --host codex', () => {
     const w = await world('mine');
     await w.write('repo/.agents/skills/x/SKILL.md');
     await symlink(join(w.base, 'repo/.agents/skills/x'), join(w.home, '.agents/skills/x'));
-    const options = { repoDir: await copyFixtureRepo(), out: join(w.base, 'out'), catalog: FIXTURE_CATALOG, contributors: [], env: { HOME: w.home, PATH: '' }, log: () => {}, profile: 'code-reviewer', host: 'codex' as const };
+    const options = { repoDir: await copyFixtureRepo(), out: join(w.base, 'out'), catalog: FIXTURE_CATALOG, contributors: [], env: { HOME: w.home, PATH: '' }, log: () => {}, hat: 'code-reviewer', host: 'codex' as const };
     const state = join(w.home, '.local', 'state', 'agent-hats');
     const { record } = await prepareLaunch({ ...options, cwd: w.cwd });
     await saveSession(state, { ...record, hostSessionId: 'abc' });
@@ -121,7 +121,7 @@ describe('hats run --host codex', () => {
   it('turns your own skills off, ahead of your args, unless your home is shared', async () => {
     const w = await world('mine');
     const launch = async (home: string) =>
-      (await prepareLaunch({ repoDir: await copyFixtureRepo(), out: join(w.base, 'out'), catalog: FIXTURE_CATALOG, contributors: [], env: { HOME: w.home, PATH: '' }, cwd: w.cwd, log: () => {}, profile: 'code-reviewer', host: 'codex', home, args: ['exec', 'hi'] })).args;
+      (await prepareLaunch({ repoDir: await copyFixtureRepo(), out: join(w.base, 'out'), catalog: FIXTURE_CATALOG, contributors: [], env: { HOME: w.home, PATH: '' }, cwd: w.cwd, log: () => {}, hat: 'code-reviewer', host: 'codex', home, args: ['exec', 'hi'] })).args;
     for (const home of ['separate', 'isolated']) {
       const args = await launch(home);
       expect(args.findIndex((a) => a.startsWith('skills.config='))).toBeGreaterThan(0);

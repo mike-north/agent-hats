@@ -65,7 +65,7 @@ export function hostBinary(host: HostId, env: Env): string {
   return host === 'claude-code' ? env.AGENT_HATS_CLAUDE_BIN || 'claude' : env.AGENT_HATS_CODEX_BIN || 'codex';
 }
 
-/** Env vars from the ambient shell that must not leak into a profile session. */
+/** Env vars from the ambient shell that must not leak into a hat session. */
 export const SCRUBBED_ENV: readonly string[] = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'CODEX_SQLITE_HOME'];
 
 const CLAUDE_SESSION_FLAGS = new Set(['--resume', '-r', '--continue', '-c', '--session-id', '--fork-session']);

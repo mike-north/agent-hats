@@ -2,7 +2,7 @@
 
 While a `hats run` session is up, the launcher watches two files and keeps folder trust in step:
 
-| Host | Shared file (separate home, the default) | With `--home shared` | Profile file |
+| Host | Shared file (separate home, the default) | With `--home shared` | Hat file |
 | --- | --- | --- | --- |
 | Claude | `<session home>/claude-code/.claude.json` | `~/.claude.json` (or `<real CLAUDE_CONFIG_DIR>/.claude.json`) | `<root>/.claude.json` |
 | Codex | `<session home>/codex/config.toml` | `<real CODEX_HOME>/config.toml` | `<root>/config.toml` |

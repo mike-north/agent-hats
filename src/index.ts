@@ -1,9 +1,9 @@
 export * from './types.ts';
-export { defineHat, defineProfile, defineRepo } from './core/define.ts';
+export { defineLayer, defineRepo } from './core/define.ts';
 export { compile, type CompileOptions } from './core/compile.ts';
 export { writeBuild, renderBuildJson } from './core/write.ts';
 export { build, buildAll, type BuildOptions } from './core/build.ts';
-export { resolveProfile, listProfiles, listHats, parsePluginRef, loadLayer } from './core/load.ts';
+export { resolveHat, listHats, listLayers, parsePluginRef, loadLayer } from './core/load.ts';
 export { checkFreshness, checkMarketplaces, readBuildJson, defaultGit, type Freshness, type GitRunner, type MarketplaceCheck } from './core/freshness.ts';
 export { DEFAULT_CATALOG, loadCatalog, validateCatalog, catalogHash, findModel } from './core/catalog.ts';
 export { acceptedBand, chooseModel } from './core/band.ts';

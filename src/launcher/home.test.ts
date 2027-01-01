@@ -1,5 +1,5 @@
 /**
- * Where profile sessions are kept, launched end to end with a fake host and temp homes.
+ * Where hat sessions are kept, launched end to end with a fake host and temp homes.
  * "The person's own home" is a temp HOME; no test touches a real one.
  */
 import { appendFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, stat, unlink, writeFile } from 'node:fs/promises';
@@ -25,7 +25,7 @@ async function world() {
   const logs: string[] = [];
   const seen: { root: string; args: readonly string[]; env: Record<string, string> }[] = [];
 
-  /** Runs `hats <command> <flags> -- <args>` with a host that saves a line to `transcript`. */
+  /** Runs `layers <command> <flags> -- <args>` with a host that saves a line to `transcript`. */
   const hats = async (command: string[], args: string[] = [], play?: (root: string) => Promise<void>): Promise<number> => {
     const spawnHost: SpawnHost = async (_command, given, { env }) => {
       const root = (env.CLAUDE_CONFIG_DIR ?? env.CODEX_HOME) as string;
@@ -43,8 +43,8 @@ async function world() {
       spawnHost,
     });
   };
-  const run = (profile: string, flags: string[] = [], args: string[] = [], play?: (root: string) => Promise<void>) =>
-    hats(['run', profile, '--host', 'claude', ...flags], args, play);
+  const run = (hat: string, flags: string[] = [], args: string[] = [], play?: (root: string) => Promise<void>) =>
+    hats(['run', hat, '--host', 'claude', ...flags], args, play);
   const say = (name: string) => async (root: string) => appendFile(join(root, 'projects', name), '{}\n');
   const latest = async () => (await listSessions(state))[0]!;
   return { base, repo, home, work, state, logs, seen, hats, run, say, latest };
@@ -62,7 +62,7 @@ async function ownFiles(home: string): Promise<Record<string, string>> {
   return files;
 }
 
-/** A host that trusts a folder in the profile's .claude.json. */
+/** A host that trusts a folder in the hat's .claude.json. */
 const trust = (folder: string) => async (root: string) => {
   const file = join(root, '.claude.json');
   const config = JSON.parse((await readFile(file, 'utf8').catch(() => '')) || '{}');
@@ -73,7 +73,7 @@ const trust = (folder: string) => async (root: string) => {
 const CLAUDE_HOME = ['home', 'claude-code'];
 
 describe('the separate home (default)', () => {
-  it("keeps Claude sessions and new folder trust for every profile, and leaves the person's own home as it was", async () => {
+  it("keeps Claude sessions and new folder trust for every hat, and leaves the person's own home as it was", async () => {
     const w = await world();
     const before = await ownFiles(w.home);
     await w.run('code-reviewer', [], [], async (root) => {
@@ -86,7 +86,7 @@ describe('the separate home (default)', () => {
       await writeFile(join(root, 'history.jsonl'), 'typed\n');
     });
     // Said once, and not again as a change to .claude.json.
-    expect(w.logs.slice(-1)).toEqual(['hats: trusted for your other profiles too: /work/new']);
+    expect(w.logs.slice(-1)).toEqual(['hats: trusted for your other hats too: /work/new']);
 
     let trusted: unknown;
     await w.run('pm', [], [], async (root) => {
@@ -121,13 +121,13 @@ describe('the separate home (default)', () => {
     expect(await w.run('code-reviewer')).toBe(0);
     expect(w.logs.join('\n')).toContain(`couldn't read folder trust from ${w.home}/.claude.json`);
     expect(await readFile(join(w.home, '.claude.json'), 'utf8')).toBe('{oops');
-    await writeFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), '{oops'); // the same for the hats' own file
+    await writeFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), '{oops'); // the same for the layers' own file
     expect(await w.run('code-reviewer')).toBe(0);
   });
 });
 
 describe('sessions from before the separate home', () => {
-  /** A profile that ran while its sessions still went to the person's own home. */
+  /** A hat that ran while its sessions still went to the person's own home. */
   async function earlier() {
     const w = await world();
     await w.run('code-reviewer', ['--home', 'shared'], [], w.say('old.jsonl'));
@@ -148,8 +148,8 @@ describe('sessions from before the separate home', () => {
 
   it.each([
     ['hats resume', (id: string) => [['resume', id], []]],
-    ['--resume <id> in another profile', (id: string) => [['run', 'pm', '--host', 'claude'], ['--resume', id]]],
-    ['--resume=<id> in another profile', (id: string) => [['run', 'pm', '--host', 'claude'], [`--resume=${id}`]]],
+    ['--resume <id> in another hat', (id: string) => [['run', 'pm', '--host', 'claude'], ['--resume', id]]],
+    ['--resume=<id> in another hat', (id: string) => [['run', 'pm', '--host', 'claude'], [`--resume=${id}`]]],
   ])('are found in the own home by %s, and stay found the next time', async (_, command) => {
     const w = await earlier();
     await w.run('code-reviewer');
@@ -190,7 +190,7 @@ describe('--isolated sessions from before the separate home', () => {
   };
   const holds = (_id: string, seen: { found?: string[] }) => async (root: string) => void (seen.found = await readdir(join(root, 'projects', '-work')).catch(() => []));
 
-  it('resume from your own home when an earlier launch had linked the profile there', async () => {
+  it('resume from your own home when an earlier launch had linked the hat there', async () => {
     const w = await world();
     await w.run('code-reviewer', ['--home', 'shared']);
     const id = await asOldIsolated(w);
@@ -200,7 +200,7 @@ describe('--isolated sessions from before the separate home', () => {
     expect(seen.found).toEqual([`${id}.jsonl`]);
   });
 
-  it('move from the root to the isolated home, not to the one all profiles share', async () => {
+  it('move from the root to the isolated home, not to the one all hats share', async () => {
     const w = await world();
     await w.run('code-reviewer', ['--home', 'shared']);
     const id = await asOldIsolated(w);
@@ -216,7 +216,7 @@ describe('--isolated sessions from before the separate home', () => {
     expect(seen.found).toEqual([`${id}.jsonl`]);
   });
 
-  it('are all found when the profile has more than one output folder', async () => {
+  it('are all found when the hat has more than one output folder', async () => {
     const w = await world();
     const ids: string[] = [];
     const run = (out: string) => w.run('code-reviewer', ['--out', join(w.base, out)]);
@@ -329,7 +329,7 @@ describe('choosing the home', () => {
     await w.run('code-reviewer');
     await w.hats(['resume', id]);
     expect(JSON.parse(await readFile(join(w.home, '.claude.json'), 'utf8'))).toEqual(JSON.parse(before));
-    // Trust from your own setup is read each time, not copied, so revoking it there still counts for new profiles.
+    // Trust from your own setup is read each time, not copied, so revoking it there still counts for new hats.
     expect(JSON.parse(await readFile(join(w.state, ...CLAUDE_HOME, '.claude.json'), 'utf8')).projects).toEqual({ '/work/hats-only': { hasTrustDialogAccepted: true } });
   });
 
@@ -344,7 +344,7 @@ describe('choosing the home', () => {
     expect(w.seen).toEqual([]);
   });
 
-  it("won't move a profile's sessions to another home while Claude is open in it", async () => {
+  it("won't move a hat's sessions to another home while Claude is open in it", async () => {
     const w = await world();
     let inner: number | undefined;
     await w.run('code-reviewer', [], [], async (root) => {
@@ -378,7 +378,7 @@ describe('--isolated', () => {
     expect(await w.hats(['resume', id], [], async (root) => void (found = await readdir(join(root, 'projects'))))).toBe(0);
     expect(found).toEqual(['alone.jsonl']);
     expect((await w.latest()).isolated).toBe(true);
-    // Named by id in another profile, it is still isolated; and its grant went to no other profile.
+    // Named by id in another hat, it is still isolated; and its grant went to no other hat.
     await w.run('pm', [], ['--resume', id], trust('/work/secret-too'));
     expect(await w.latest()).toMatchObject({ isolated: true, home: isolatedHome });
     expect(w.logs.join('\n')).not.toContain('trusted');

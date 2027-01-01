@@ -1,5 +1,5 @@
 /**
- * Marketplaces: where a hat's `<plugin>@<marketplace>` points.
+ * Marketplaces: where a layer's `<plugin>@<marketplace>` points.
  *
  * A marketplace is a repository built with the aipm toolkit (ai-plugin-marketplace/tools), named in
  * the hats repo's `hats.config` as a local checkout or a git URL. aipm's build writes one registry per

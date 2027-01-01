@@ -12,19 +12,19 @@ import { createPluginsContributor } from '../../plugins/index.ts';
 const MARKET = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'dx-plugin');
 
 describe('dx-research plugin', () => {
-  it('puts the launch-blind-subject skill into an investigator profile on both hosts', async () => {
+  it('puts the launch-blind-subject skill into an investigator hat on both hosts', async () => {
     const base = await mkdtemp(join(tmpdir(), 'hats-dx-'));
     const repo = join(base, 'repo');
-    await mkdir(join(repo, 'hats', 'investigator'), { recursive: true });
-    await mkdir(join(repo, 'profiles', 'investigator'), { recursive: true });
+    await mkdir(join(repo, 'layers', 'dx-research'), { recursive: true });
+    await mkdir(join(repo, 'layers', 'investigator'), { recursive: true });
     await writeFile(join(repo, 'hats.config.json'), JSON.stringify({ marketplaces: { 'agent-hats-dx': { kind: 'local', path: MARKET } } }));
-    await writeFile(join(repo, 'hats', 'investigator', 'hat.json'), JSON.stringify({ name: 'investigator', plugins: ['dx-research@agent-hats-dx'] }));
+    await writeFile(join(repo, 'layers', 'dx-research', 'layer.json'), JSON.stringify({ name: 'dx-research', plugins: ['dx-research@agent-hats-dx'] }));
     await writeFile(
-      join(repo, 'profiles', 'investigator', 'profile.json'),
-      JSON.stringify({ name: 'investigator', hats: ['investigator'], modelBand: [{ model: 'claude-opus-5-5', effort: 'high' }, { model: 'gpt-6.1-sol', effort: 'high' }] }),
+      join(repo, 'layers', 'investigator', 'layer.json'),
+      JSON.stringify({ name: 'investigator', hat: true, layers: ['dx-research'], modelBand: [{ model: 'claude-opus-5-5', effort: 'high' }, { model: 'gpt-6.1-sol', effort: 'high' }] }),
     );
     const out = join(base, 'out');
-    const result = await build({ repoDir: repo, profile: 'investigator', outDir: out, catalog: await loadCatalog(FIXTURE_CATALOG), contributors: [createPluginsContributor({ offline: true })] });
+    const result = await build({ repoDir: repo, hat: 'investigator', outDir: out, catalog: await loadCatalog(FIXTURE_CATALOG), contributors: [createPluginsContributor({ offline: true })] });
     const hard = result.build.findings.filter((f) => f.severity === 'hard');
     expect(hard).toEqual([]);
     expect(result.build.hosts['claude-code'].status).toBe('built');

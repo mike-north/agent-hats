@@ -1,23 +1,23 @@
 {
-  "schema": 1,
+  "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.2"
+    "version": "0.0.3"
   },
-  "profile": "broken",
-  "inputsHash": "6d0823f0c7f0da22f81e9cbc7e308c0073924c14cb7d4b9bceae3db9da44fd71",
+  "hat": "broken",
+  "inputsHash": "0e361289785c98409f786511268e058ac2474e3c55058c1bd5bfd7b0c8fd4c24",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
       {
-        "kind": "hat",
+        "kind": "layer",
         "name": "baseline",
-        "hash": "15fee592c24ae56f5ca152eccbcb3698f4d4d91ea70030c7a617c36e0c514ddd"
+        "hash": "0c16f090b6d8a2e4e9630a4dd755e9226f3fb1d678f4b2025e9f1960e0c4d855"
       },
       {
-        "kind": "profile",
+        "kind": "hat",
         "name": "broken",
-        "hash": "05f3cf5080ccce09ca23b58ed6ea7bb82541491f59834d173ed3ff495fc2da3e"
+        "hash": "707a0cc5962841df107e13ed4640e64d47e7c250784ccb1d7031a84663784723"
       }
     ],
     "marketplaces": {}
@@ -30,13 +30,13 @@
   "hosts": {
     "claude-code": {
       "status": "skipped",
-      "reason": "profile-error",
-      "detail": "Profile wears hat \"no-such-hat\", but hats/no-such-hat/hat.* doesn't exist."
+      "reason": "hat-error",
+      "detail": "broken builds on layer \"no-such-layer\", but layers/no-such-layer/layer.* doesn't exist."
     },
     "codex": {
       "status": "skipped",
-      "reason": "profile-error",
-      "detail": "Profile wears hat \"no-such-hat\", but hats/no-such-hat/hat.* doesn't exist."
+      "reason": "hat-error",
+      "detail": "broken builds on layer \"no-such-layer\", but layers/no-such-layer/layer.* doesn't exist."
     }
   },
   "permissionSources": {
@@ -46,9 +46,9 @@
   "findings": [
     {
       "severity": "hard",
-      "code": "hat-not-found",
-      "message": "Profile wears hat \"no-such-hat\", but hats/no-such-hat/hat.* doesn't exist.",
-      "layer": "no-such-hat"
+      "code": "layer-not-found",
+      "message": "broken builds on layer \"no-such-layer\", but layers/no-such-layer/layer.* doesn't exist.",
+      "layer": "no-such-layer"
     }
   ]
 }

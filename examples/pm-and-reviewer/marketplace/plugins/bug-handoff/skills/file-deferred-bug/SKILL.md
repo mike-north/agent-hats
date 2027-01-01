@@ -13,6 +13,6 @@ these fields and nothing else:
 - **Suspected area**: a repo-map area (runtime-source, tests, docs, specs), not a guess at the fix.
 - **Estimated size**: trivial, small, or large.
 - **Blocks this PR**: yes or no, and why.
-- **Found by**: the profile that filed it.
+- **Found by**: the hat that filed it.
 
 There is no priority field. Priority is the product manager's call.

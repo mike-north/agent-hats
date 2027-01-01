@@ -131,7 +131,7 @@ describe('historyPreflight', () => {
     expect(kept).toContain('2 Claude transcripts are older than the 60 days');
     expect(kept).toContain('your normal Claude may delete them');
     expect((await w.check([], { allowCleanup: true })).notes.join()).toContain('this session may delete them');
-    // No normal Claude cleans up a home that only profiles use.
+    // No normal Claude cleans up a home that only hats use.
     expect((await w.check([], { ownHome: false })).notes).toEqual([]);
     expect((await w.check([], { ownHome: false, allowCleanup: true })).notes.join()).toContain('older than 60 days; this session may delete them');
     // A link to nowhere and a plain file among the project folders don't matter.

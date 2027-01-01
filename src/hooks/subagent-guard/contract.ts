@@ -1,7 +1,7 @@
 /**
  * The hook payload contract the guard relies on, as a checker. It is the early warning for a
  * host upgrade: if a new Claude Code or Codex version drops agent_id / agent_type from
- * PreToolUse (Codex never documented them there), these checks fail before a profile quietly
+ * PreToolUse (Codex never documented them there), these checks fail before a hat quietly
  * loses its limits.
  *
  * Two inputs:

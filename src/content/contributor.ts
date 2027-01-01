@@ -1,5 +1,5 @@
 /**
- * The content contributor: a hat's own skills, subagents, commands, hooks and MCP servers, put in the
+ * The content contributor: a layer's own skills, subagents, commands, hooks and MCP servers, put in the
  * compiled root where a person's own would be. A session treats them exactly like user-level
  * configuration, plain names and the host's own precedence against the project included.
  *
@@ -11,11 +11,12 @@
  * | hooks/ | settings.json `hooks` | config.toml `[hooks]` |
  * | .mcp.json | agent-hats/mcp-servers.json, copied into .claude.json at launch | config.toml `[mcp_servers]` |
  *
- * When layers bring the same name, the merge rule every other part of a hat follows applies: the later
- * layer wins, whole item, with a soft finding unless the profile's own folder settled it. Hooks add up.
+ * When layers bring the same name, the merge rule every other part of a layer follows applies: the later
+ * layer wins, whole item, with a soft finding unless the winner builds on the other. Hooks add up.
  */
 import { join } from 'node:path';
 import type { BuildContributor, ContributorContext, ContributorResult, FileChange, Finding, LoadedLayer } from '../types.ts';
+import { settles } from '../core/load.ts';
 import { codexAgentToml, codexHooks, codexMcpServer } from './codex.ts';
 import { isRecord, readLayerItems, type AgentItem, type LayerItems, type LayerItemsByHost, type NamedItem } from './items.ts';
 import { CLAUDE_MCP_FILE, contentDir, segment } from './paths.ts';
@@ -28,7 +29,7 @@ export function createContentContributor(): BuildContributor {
     async contribute(ctx) {
       const findings: Finding[] = [];
       const layers: LayerItems[] = [];
-      for (const layer of ctx.profile.layers) {
+      for (const layer of ctx.hat.layers) {
         let pending = read.get(layer);
         if (pending === undefined) {
           pending = readLayerItems(layer);
@@ -69,9 +70,12 @@ class Wardrobe<T extends { name: string }> {
     return [...this.#items.values()];
   }
 
-  /** Clashes to report: between layers, only those the profile's own folder didn't settle in the end. */
+  /** Clashes to report: between layers, leaving out those that a layer built on both settled in the end. */
   get clashes(): { winner: Worn<T>; loser: Worn<T> }[] {
-    return this.#clashes.filter(({ key, winner, loser }) => winner.layer === loser.layer || this.#items.get(key)!.layer.kind !== 'profile');
+    return this.#clashes.filter(({ key, winner, loser }) => {
+      const final = this.#items.get(key)!.layer;
+      return winner.layer === loser.layer || !(settles(final, winner.layer) && settles(final, loser.layer));
+    });
   }
 }
 
@@ -84,9 +88,9 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
   };
   const clash = (winner: Worn<{ name: string }>, loser: Worn<{ name: string }>): void => {
     if (winner.layer === loser.layer) {
-      soft(winner.layer, winner.item.name)('hat-content-duplicate', `has ${loser.what} ${loser.item.name} and ${winner.what} ${winner.item.name}; only one can load, and the second is used`);
+      soft(winner.layer, winner.item.name)('layer-content-duplicate', `has ${loser.what} ${loser.item.name} and ${winner.what} ${winner.item.name}; only one can load, and the second is used`);
     } else {
-      soft(winner.layer, winner.item.name)('hat-content-replaced', `its ${winner.what} ${winner.item.name} replaces the ${loser.what} ${loser.item.name} from ${loser.layer.name}, which was put on earlier`);
+      soft(winner.layer, winner.item.name)('layer-content-replaced', `its ${winner.what} ${winner.item.name} replaces the ${loser.what} ${loser.item.name} from ${loser.layer.name}, which was put on earlier`);
     }
   };
   const write = (path: string, content: string | Uint8Array, mode?: number): void => {
@@ -129,7 +133,7 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
   }
   const tooLong = (kind: string, name: string, layer: LoadedLayer): boolean => {
     if (segment(name).length <= 200) return false;
-    findings.push({ severity: 'hard', code: 'hat-content-name-too-long', message: `${layer.name}: ${kind} name ${name.slice(0, 40)}... is too long for a file name`, host, layer: layer.name, path: kind });
+    findings.push({ severity: 'hard', code: 'layer-content-name-too-long', message: `${layer.name}: ${kind} name ${name.slice(0, 40)}... is too long for a file name`, host, layer: layer.name, path: kind });
     return true;
   };
 
@@ -155,15 +159,15 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
     const declared = (table: string, name: string, decides: readonly string[], own: LoadedLayer): { stands: boolean; adds: Record<string, unknown>[] } => {
       const adds: Record<string, unknown>[] = [];
       let stands = false;
-      for (const layer of ctx.profile.layers) {
+      for (const layer of ctx.hat.layers) {
         const tables = layer.settings.codex[table];
         const value = isRecord(tables) && Object.hasOwn(tables, name) ? tables[name] : undefined;
         if (!isRecord(value)) continue;
         adds.push(value);
         if (!decides.some((key) => value[key] !== undefined)) continue;
         stands = true;
-        if (ctx.profile.layers.indexOf(layer) < ctx.profile.layers.indexOf(own)) {
-          soft(own, name)('codex-table-used', `Codex gets [${table}.${name}] from ${layer.name}'s settings.codex.toml instead of this hat's ${name}, though this hat was put on later`);
+        if (ctx.hat.layers.indexOf(layer) < ctx.hat.layers.indexOf(own)) {
+          soft(own, name)('codex-table-used', `Codex gets [${table}.${name}] from ${layer.name}'s settings.codex.toml instead of this layer's ${name}, though this layer was put on later`);
         }
       }
       return { stands, adds };
@@ -184,9 +188,9 @@ function placeContent(ctx: ContributorContext, layers: readonly LayerItems[]): C
     for (const { item, layer } of servers.worn) {
       const { stands, adds } = declared('mcp_servers', item.name, ['command', 'url'], layer);
       if (stands) continue;
-      const server = codexMcpServer(item.name, item.server, join(ctx.profileOutDir, rootDir), soft(layer, '.mcp.json'));
+      const server = codexMcpServer(item.name, item.server, join(ctx.hatOutDir, rootDir), soft(layer, '.mcp.json'));
       if (server !== undefined) table[item.name] = adds.reduce(without, server);
-      else if (ctx.profile.layers.some((l) => declares(l, item.name))) {
+      else if (ctx.hat.layers.some((l) => declares(l, item.name))) {
         const message = `${layer.name}: [mcp_servers.${item.name}] in settings.codex.toml has no command or url, and Codex can't take ${item.name} from .mcp.json, so Codex would refuse to start. Remove that table or complete it`;
         findings.push({ severity: 'hard', code: 'codex-mcp-incomplete', message, host, layer: layer.name, path: item.name });
       }

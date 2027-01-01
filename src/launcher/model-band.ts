@@ -1,7 +1,7 @@
 /**
- * Holds a launch to the models and efforts the profile accepts (its model band), whatever a repo's
+ * Holds a launch to the models and efforts the hat accepts (its model band), whatever a repo's
  * settings, the environment or the host's own flags ask for. Only the start is held: a switch during
- * the session is the person's. What the profile accepts and someone asks for is used as it would be
+ * the session is the person's. What the hat accepts and someone asks for is used as it would be
  * without agent-hats.
  *
  * Which setting wins was tried with Claude Code 2.1.358 and Codex 0.180.0:
@@ -38,7 +38,7 @@ export interface ModelAsk {
 
 /**
  * The model and effort to start with. `asks` go from the strongest to the weakest. undefined when the
- * profile accepts any model, or has no build for the host.
+ * hat accepts any model, or has no build for the host.
  */
 export function chooseForLaunch(build: BuildJson, host: HostId, asks: readonly ModelAsk[]): { use: ModelChoice; notes: string[] } | undefined {
   const band = build.effectiveBand;
@@ -69,14 +69,14 @@ export function chooseForLaunch(build: BuildJson, host: HostId, asks: readonly M
   }
   effort ??= bandEffort(model, pick, band);
   const use = effort === undefined ? { model } : { model, effort };
-  return { use, notes: passedOver.map(({ from, what }) => `"${build.profile}" doesn't accept ${what}, which ${from} asks for; starting with ${describeEntry(use)}`) };
+  return { use, notes: passedOver.map(({ from, what }) => `"${build.hat}" doesn't accept ${what}, which ${from} asks for; starting with ${describeEntry(use)}`) };
 }
 
 /** Whether an entry can be meant for this host. */
 const isFor = (host: HostId, entry: ModelChoice): boolean => entry.model.startsWith('claude-') === (host === 'claude-code');
 const acceptedText = (band: ModelBand, host: HostId): string => band.filter((entry) => isFor(host, entry)).map(describeEntry).join(', ');
 const refusal = (build: BuildJson, host: HostId, what: string, from: string): Error =>
-  new Error(`"${build.profile}" doesn't accept ${what} (${from}). It accepts ${acceptedText(build.effectiveBand ?? [], host)}. Nothing was started.`);
+  new Error(`"${build.hat}" doesn't accept ${what} (${from}). It accepts ${acceptedText(build.effectiveBand ?? [], host)}. Nothing was started.`);
 
 export interface ModelArgs {
   /** For the host, before the person's own. */
@@ -93,7 +93,7 @@ export interface ModelArgs {
 export interface ModelArgsOptions {
   build: BuildJson;
   host: HostId;
-  /** The config root, for settings the profile itself has. */
+  /** The config root, for settings the hat itself has. */
   root: string;
   cwd: string;
   env: Env;
@@ -226,7 +226,7 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   if (chosen === undefined) return unchanged;
   const { use, notes } = chosen;
 
-  const all = [...layers, { from: 'the profile', settings: (await readObj(join(options.root, 'settings.json'), JSON.parse)) ?? {} }];
+  const all = [...layers, { from: 'the hat', settings: (await readObj(join(options.root, 'settings.json'), JSON.parse)) ?? {} }];
   const overlay: Obj = {};
   const strongest = all.map(({ settings }) => envOf(settings, EFFORT_ENV)).find((value) => value !== undefined);
   if (use.effort !== undefined && (newWorktree || (strongest !== undefined && strongest !== use.effort))) overlay.env = { ...(isObj(own?.env) ? own.env : {}), [EFFORT_ENV]: use.effort };
@@ -246,7 +246,7 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
     if (listed.length !== kept.length || listed.some((m, i) => m !== kept[i])) {
       overlay.fallbackModel = kept;
       const out = listed.filter((m) => accepted(m) === undefined);
-      if (out.length > 0) notes.push(`"${build.profile}" doesn't accept ${out.join(', ')}, which ${source!.from} sets as a fallback; left out`);
+      if (out.length > 0) notes.push(`"${build.hat}" doesn't accept ${out.join(', ')}, which ${source!.from} sets as a fallback; left out`);
     }
   }
 
@@ -257,11 +257,11 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   const mapped = layers.map(({ from, settings, explicit }) => ({ from, explicit, to: isObj(settings.modelOverrides) ? str(settings.modelOverrides[id]) : undefined })).find(({ to }) => to !== undefined);
   // A provider's own id for the model usually has its name in it.
   if (mapped?.to !== undefined && !mapped.to.includes(id)) {
-    if (!mapped.to.startsWith('claude-')) notes.push(`${mapped.from} maps ${id} to another id (modelOverrides); hats can't tell whether "${build.profile}" accepts it`);
+    if (!mapped.to.startsWith('claude-')) notes.push(`${mapped.from} maps ${id} to another id (modelOverrides); agent-hats can't tell whether "${build.hat}" accepts it`);
     else if (accepted(mapped.to) === undefined) {
       if (mapped.explicit) throw refusal(build, options.host, mapped.to, 'modelOverrides in --settings');
       overlay.modelOverrides = { ...(isObj(own?.modelOverrides) ? own.modelOverrides : {}), [id]: id };
-      notes.push(`"${build.profile}" doesn't accept ${mapped.to}, which ${mapped.from} maps ${id} to; starting with ${describeEntry(use)}`);
+      notes.push(`"${build.hat}" doesn't accept ${mapped.to}, which ${mapped.from} maps ${id} to; starting with ${describeEntry(use)}`);
     }
   }
   // One that can't be read is left for Claude to complain about.
@@ -269,7 +269,7 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   // These hand the session to another process, which reads the file after hats has exited and removed it.
   const detached = flags.find((arg) => /^--(bg|background|tmux)(=|$)/.test(arg))?.replace(/=.*/, '');
   if (given !== undefined && !isInlineJson(given) && detached !== undefined) {
-    throw new Error(`"${build.profile}" has to add the effort or models it accepts to your --settings file, and can't with ${detached}. Pass the settings as JSON text instead, or leave out ${detached}. Nothing was started.`);
+    throw new Error(`"${build.hat}" has to add the effort or models it accepts to your --settings file, and can't with ${detached}. Pass the settings as JSON text instead, or leave out ${detached}. Nothing was started.`);
   }
   const settings = { json: JSON.stringify({ ...options.launcherSettings, ...own, ...overlay }), secret: given !== undefined && !isInlineJson(given) };
   return { args, settings, userArgs: settingsArg.rest, dropEnv, notes };
@@ -311,11 +311,11 @@ async function codexModelArgs(options: ModelArgsOptions, unchanged: ModelArgs): 
     { from: '-c model', model: config('model'), explicit: true },
     { from: '-c model_reasoning_effort', effort: config('model_reasoning_effort'), explicit: true },
   ];
-  const { values: places } = takeOptions(options.args, { '--cd': 'cd', '-C': 'cd', '--profile': 'profile', '-p': 'profile' });
+  const { values: places } = takeOptions(options.args, { '--cd': 'cd', '-C': 'cd', '--hat': 'hat', '-p': 'hat' });
   const at = resolve(cwd, last(places, 'cd') ?? '.');
   const files = (await projectFolders(await realpath(at).catch(() => at))).map((dir) => join(dir, '.codex', 'config.toml'));
-  const profile = last(places, 'profile');
-  if (profile !== undefined && /^[\w.-]+$/.test(profile)) files.push(join(options.root, `${profile}.config.toml`));
+  const hat = last(places, 'hat');
+  if (hat !== undefined && /^[\w.-]+$/.test(hat)) files.push(join(options.root, `${hat}.config.toml`));
   const review: { from: string; model: string; explicit?: boolean }[] = [];
   const reviewArg = config('review_model');
   if (reviewArg !== undefined) review.push({ from: '-c review_model', model: reviewArg, explicit: true });
@@ -340,7 +340,7 @@ async function codexModelArgs(options: ModelArgsOptions, unchanged: ModelArgs): 
     const accepted = wanted && inBand({ ...use, model: wanted.model }, band)?.model;
     if (wanted && accepted === undefined) {
       if (wanted.explicit) throw refusal(build, options.host, describeEntry({ ...use, model: wanted.model }), wanted.from);
-      notes.push(`"${build.profile}" doesn't accept ${describeEntry({ ...use, model: wanted.model })}, which ${wanted.from} asks for in reviews; they use ${describeEntry(use)}`);
+      notes.push(`"${build.hat}" doesn't accept ${describeEntry({ ...use, model: wanted.model })}, which ${wanted.from} asks for in reviews; they use ${describeEntry(use)}`);
     }
     args.push('-c', `review_model=${JSON.stringify(accepted ?? use.model)}`);
   }

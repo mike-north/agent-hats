@@ -14,7 +14,7 @@ export function testCatalog(): Promise<HarnessCatalog> {
   return loadCatalog(FIXTURE_CATALOG);
 }
 
-export function tempDir(prefix = 'hats-'): Promise<string> {
+export function tempDir(prefix = 'layers-'): Promise<string> {
   return mkdtemp(join(tmpdir(), prefix));
 }
 

@@ -15,15 +15,15 @@ import { HOST_IDS, HOST_ROOT_DIR } from './types.ts';
 const HELP = `hats ${COMPILER_VERSION}
 
 Usage:
-  hats build [profile ...] [options]   Compile profiles into out/<profile>/{.claude,.codex,build.json}
-  hats catalog [--catalog file]        Print the harness catalog in use
-  hats run <profile> --host claude|codex [options] [-- host args...]
-                                       Start a session on a compiled profile (rebuilds when stale)
+  hats build [hat ...] [options]   Compile hats into out/<hat>/{.claude,.codex,build.json}
+  hats catalog [--catalog file]    Print the harness catalog in use
+  hats run <hat> --host claude|codex [options] [-- host args...]
+                                   Start a session on a compiled hat (rebuilds when stale)
   hats resume [session] [-- host args...] | hats resume --list
-                                       Resume a session the launcher recorded
+                                   Resume a session the launcher recorded
 
 Build options:
-  --repo <dir>        Hats repo with hats/ and profiles/ (default: current folder)
+  --repo <dir>        Hats repo with layers/ (default: current folder)
   --out <dir>         Output folder (default: $AGENT_HATS_OUT, then <repo>/out). Pick it once: Claude
                       keys its login to the config folder's path, so moving out signs you out.
   --catalog <file>    Harness catalog JSON (default: the built-in catalog)
@@ -71,15 +71,15 @@ export async function main(argv: readonly string[]): Promise<number> {
   const repoDir = resolve(values.repo ?? '.');
   const outDir = resolve(values.out ?? process.env.AGENT_HATS_OUT ?? resolve(repoDir, 'out'));
   const contributors = values['no-contributors'] ? [] : await defaultContributors();
-  const results = await buildAll({ repoDir, outDir, catalog, contributors, profiles: rest, dryRun: values['dry-run'] });
+  const results = await buildAll({ repoDir, outDir, catalog, contributors, hats: rest, dryRun: values['dry-run'] });
   if (values.json) process.stdout.write(`${JSON.stringify(results.map((r) => r.build), null, 2)}\n`);
   else for (const result of results) process.stdout.write(summarize(result, values['dry-run']));
-  if (results.length === 0) process.stderr.write(`No profiles found under ${resolve(repoDir, 'profiles')}.\n`);
+  if (results.length === 0) process.stderr.write(`No hats found under ${resolve(repoDir, 'layers')}.\n`);
   return results.some((r) => r.failed) ? 1 : 0;
 }
 
 export function summarize(result: BuildResult, dryRun = false): string {
-  const lines: string[] = [`${result.profile}${dryRun ? ' (dry run)' : ''} -> ${result.outDir}`];
+  const lines: string[] = [`${result.hat}${dryRun ? ' (dry run)' : ''} -> ${result.outDir}`];
   lines.push(`  band: ${result.build.effectiveBand?.map(describeEntry).join(', ') ?? 'any model'}`);
   for (const host of HOST_IDS as readonly HostId[]) {
     const status = result.build.hosts[host];
@@ -88,7 +88,7 @@ export function summarize(result: BuildResult, dryRun = false): string {
     else lines.push(`  ${root}: not built (${status.reason}). ${status.detail}`);
   }
   if (result.build.remoteControl) {
-    lines.push(`  Remote Control: needed by ${result.build.remoteControl.join(', ')}, so it takes a separate Claude sign-in for each profile, account and machine`);
+    lines.push(`  Remote Control: needed by ${result.build.remoteControl.join(', ')}, so it takes a separate Claude sign-in for each hat, account and machine`);
   }
   for (const line of result.kept ?? []) lines.push(`  ${line}`);
   for (const f of result.build.findings) {

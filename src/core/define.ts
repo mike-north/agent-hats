@@ -1,12 +1,8 @@
-import type { HatDefinition, HatsRepoConfig, ProfileDefinition } from '../types.ts';
+import type { HatsRepoConfig, LayerDefinition } from '../types.ts';
 
-/** Identity helpers for typed hat, profile and repo files (same style as aipm.repo.ts). */
-export function defineHat<const T extends HatDefinition>(hat: T): T {
-  return hat;
-}
-
-export function defineProfile<const T extends ProfileDefinition>(profile: T): T {
-  return profile;
+/** Identity helpers for typed layer and repo files (same style as aipm.repo.ts). */
+export function defineLayer<const T extends LayerDefinition>(layer: T): T {
+  return layer;
 }
 
 export function defineRepo<const T extends HatsRepoConfig>(config: T): T {

@@ -1,12 +1,27 @@
-import type { Effort, HarnessCatalog, HostId, ModelBand, ModelBandEntry, ModelChoice, ResolvedProfile } from '../types.ts';
+import type { Effort, HarnessCatalog, HostId, ModelBand, ModelBandEntry, ModelChoice, ResolvedHat } from '../types.ts';
 import { findModel } from './catalog.ts';
 
 /**
- * The models and efforts a profile accepts: the band of the layer nearest to the session that states
- * one, which is the profile's own, else that of the last hat with one. undefined: it accepts anything.
+ * The models and efforts a hat accepts: the band of the layer nearest to the session that states
+ * one, which is the hat's own, else that of the last layer with one. undefined: it accepts anything.
  */
-export function acceptedBand(profile: Pick<ResolvedProfile, 'declaredBand' | 'layers'>): ModelBand | undefined {
-  return profile.declaredBand ?? profile.layers.findLast((layer) => layer.modelBand !== undefined)?.modelBand;
+export function acceptedBand(hat: Pick<ResolvedHat, 'layers'>): ModelBand | undefined {
+  return hat.layers.findLast((layer) => layer.modelBand !== undefined)?.modelBand;
+}
+
+/**
+ * The model settings sessions left in the hat and in the hats it builds on, the nearest winning, down to
+ * the layer whose band counts: a pick further down was made under a band this one replaces.
+ */
+export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId): Obj {
+  const from = Math.max(0, hat.layers.findLastIndex((layer) => layer.modelBand !== undefined));
+  const pick: Record<string, unknown> = {};
+  for (const layer of hat.layers.slice(from)) {
+    const session = layer.sessionSettings?.[host] ?? {};
+    for (const key of ['model', 'model_reasoning_effort']) if (session[key] !== undefined) pick[key] = session[key];
+    if (isObj(session.modelSettings)) pick.modelSettings = { ...(isObj(pick.modelSettings) ? pick.modelSettings : {}), ...session.modelSettings };
+  }
+  return pick;
 }
 
 export type HostModelResult =
@@ -25,7 +40,7 @@ export function chooseModel(band: ModelBand, catalog: HarnessCatalog, host: Host
   const offered = catalog.hosts[host].models.map((m) => m.id).join(', ') || 'none';
   return {
     ok: false,
-    detail: `${host} offers none of the profile's band (${wanted}); it offers ${offered}.`,
+    detail: `${host} offers none of the hat's band (${wanted}); it offers ${offered}.`,
   };
 }
 
@@ -62,8 +77,8 @@ export function bandEffort(model: string, choice: ModelChoice, band: ModelBand):
 }
 
 /**
- * The band's choice, or what a session picked instead and the band accepts. `session` is the profile's
- * settings.*.local file. `refused` names what it holds that the band doesn't accept.
+ * The band's choice, or what a session picked instead and the band accepts. `session` is from
+ * sessionPick(). `refused` names what it holds that the band doesn't accept.
  */
 export function pickedModel(host: HostId, session: Obj | undefined, choice: ModelChoice, band: ModelBand): { pick: ModelChoice; refused: string[] } {
   const asked = typeof session?.model === 'string' ? session.model : undefined;

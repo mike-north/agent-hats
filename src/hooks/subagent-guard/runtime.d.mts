@@ -22,10 +22,10 @@ export interface GuardCanary {
 export interface GuardRules {
   schema: 1;
   host: GuardHost;
-  profile: string;
-  /** The compiled profile's inputsHash, for people reading the file. */
+  hat: string;
+  /** The compiled hat's inputsHash, for people reading the file. */
   inputsHash?: string;
-  /** Every agent type the profile allows. A subagent of any other type is blocked outright. */
+  /** Every agent type the hat allows. A subagent of any other type is blocked outright. */
   types: Record<string, GuardTypeRules>;
   canary?: GuardCanary;
 }
@@ -44,13 +44,13 @@ export declare function classify(input: unknown, rules: unknown): GuardClassific
 export declare function decide(input: unknown, rules: unknown): GuardDecision;
 export declare function keyOf(id: string): string;
 export declare function stateRoot(env?: Record<string, string | undefined>): string;
-export declare function sessionDir(root: string, host: GuardHost, profile: string, sessionId: string): string;
+export declare function sessionDir(root: string, host: GuardHost, hat: string, sessionId: string): string;
 export declare function readSessionState(dir: string): SessionState;
 export declare function canaryDecision(state: SessionState, rules: GuardRules, now: number): GuardDecision;
 export declare function recordLifecycle(
   event: GuardEvent,
   input: unknown,
-  options: { root: string; profile: string; host: GuardHost; now?: number },
+  options: { root: string; hat: string; host: GuardHost; now?: number },
 ): void;
 export declare function decideWithState(input: unknown, rules: GuardRules, options: { root: string; now?: number }): GuardDecision;
 export declare function main(options: {

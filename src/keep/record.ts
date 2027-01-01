@@ -1,7 +1,7 @@
 /**
- * `profiles/<name>/changes.local.json`: what sessions changed in a profile, found by comparing files. It
- * is the list a later "move this to one of the profile's hats?" can start from, so each entry says what it
- * is, where it landed and which hats were worn. Nothing reads it yet, and it isn't part of a build.
+ * `layers/<name>/changes.local.json`: what sessions changed in a hat, found by comparing files. It
+ * is the list a later "move this to one of the hat's layers?" can start from, so each entry says what it
+ * is, where it landed and which layers were worn. Nothing reads it yet, and it isn't part of a build.
  *
  * It is a list of what differs now, not a log: undoing a change takes its entry out.
  */
@@ -25,14 +25,14 @@ export interface ChangeEntry {
   action: 'added' | 'changed' | 'removed';
   /** False when the next build undoes it. `reason` says why. */
   kept: boolean;
-  /** Where it landed, relative to the profile's folder, or "host" when it stays in the host's own state. */
+  /** Where it landed, relative to the hat's folder, or "host" when it stays in the host's own state. */
   in?: string;
-  /** The hat whose version this one stands in for. */
+  /** The layer whose version this one stands in for. */
   replaces?: string;
   reason?: string;
   firstSeen: string;
   lastSeen: string;
-  /** The layers under the profile then, in wearing order: the places it could move to. */
+  /** The layers under the hat then, in wearing order: the places it could move to. */
   layers: string[];
 }
 
@@ -41,17 +41,17 @@ export type NewEntry = Omit<ChangeEntry, 'firstSeen' | 'lastSeen' | 'layers'>;
 const keyOf = (e: Pick<ChangeEntry, 'host' | 'kind' | 'name' | 'entry'>): string => canonicalJson([e.host, e.kind, e.name, e.entry ?? null]);
 
 /** Empty when there is none or it can't be read. */
-export async function readChanges(profileDir: string): Promise<ChangeEntry[]> {
+export async function readChanges(hatDir: string): Promise<ChangeEntry[]> {
   try {
-    const parsed = JSON.parse((await readTextIfExists(join(profileDir, CHANGES_FILE))) ?? '{}') as { changes?: unknown };
+    const parsed = JSON.parse((await readTextIfExists(join(hatDir, CHANGES_FILE))) ?? '{}') as { changes?: unknown };
     return Array.isArray(parsed.changes) ? (parsed.changes as ChangeEntry[]) : [];
   } catch {
     return [];
   }
 }
 
-export async function recordChanges(profileDir: string, entries: readonly NewEntry[], layers: string[], now: Date): Promise<void> {
-  const byKey = new Map((await readChanges(profileDir)).map((e) => [keyOf(e), e]));
+export async function recordChanges(hatDir: string, entries: readonly NewEntry[], layers: string[], now: Date): Promise<void> {
+  const byKey = new Map((await readChanges(hatDir)).map((e) => [keyOf(e), e]));
   const at = now.toISOString();
   for (const entry of entries) {
     const key = keyOf(entry);
@@ -64,5 +64,5 @@ export async function recordChanges(profileDir: string, entries: readonly NewEnt
     const replaces = entry.replaces ?? prior?.replaces;
     byKey.set(key, { ...entry, action, ...(replaces === undefined ? {} : { replaces }), firstSeen: prior?.firstSeen ?? at, lastSeen: at, layers });
   }
-  await atomicWriteFollowingLinks(join(profileDir, CHANGES_FILE), `${JSON.stringify({ schema: 1, changes: [...byKey.values()] }, null, 2)}\n`);
+  await atomicWriteFollowingLinks(join(hatDir, CHANGES_FILE), `${JSON.stringify({ schema: 1, changes: [...byKey.values()] }, null, 2)}\n`);
 }

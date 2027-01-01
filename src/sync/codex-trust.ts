@@ -3,7 +3,7 @@
  *
  * Codex keeps per-folder trust as `[projects."<path>"] trust_level = "trusted" | "untrusted"` in
  * `$CODEX_HOME/config.toml` (config reference, Dec 2026). At launch we copy the real home's
- * entries into the compiled config.toml; at exit we copy trust grants made inside the profile
+ * entries into the compiled config.toml; at exit we copy trust grants made inside the hat
  * back to the real file, `trust_level` only.
  *
  * The real config.toml is the user's own file, with comments and layout they care about, so we
@@ -152,27 +152,27 @@ async function applyEntries(file: string, entries: readonly [string, TrustLevel]
 }
 
 /**
- * At launch: copy the real home's trust entries into the profile's config.toml. A real entry
- * fills a folder the profile has no entry for, and a real "trusted" lifts a profile "untrusted".
- * A profile's own "trusted" is never lowered.
+ * At launch: copy the real home's trust entries into the hat's config.toml. A real entry
+ * fills a folder the hat has no entry for, and a real "trusted" lifts a hat "untrusted".
+ * A hat's own "trusted" is never lowered.
  */
-export async function carryCodexTrustIn(options: { realConfig: string; profileConfig: string }): Promise<CodexTrustResult> {
+export async function carryCodexTrustIn(options: { realConfig: string; hatConfig: string }): Promise<CodexTrustResult> {
   const real = await readTrustFile(options.realConfig);
-  const profile = await readTrustFile(options.profileConfig);
+  const hat = await readTrustFile(options.hatConfig);
   const todo: [string, TrustLevel][] = [];
   for (const [path, level] of [...real].sort(([a], [b]) => a.localeCompare(b))) {
-    const mine = profile.get(path);
+    const mine = hat.get(path);
     if (mine === undefined || (mine === 'untrusted' && level === 'trusted')) todo.push([path, level]);
   }
-  return applyEntries(options.profileConfig, todo);
+  return applyEntries(options.hatConfig, todo);
 }
 
-/** At exit: copy "trusted" entries made inside the profile back to the real config.toml. `before`: folders trusted when the session started. */
-export async function writeBackCodexTrust(options: { realConfig: string; profileConfig: string; before?: ReadonlySet<string> }): Promise<CodexTrustResult> {
-  const profile = await readTrustFile(options.profileConfig);
+/** At exit: copy "trusted" entries made inside the hat back to the real config.toml. `before`: folders trusted when the session started. */
+export async function writeBackCodexTrust(options: { realConfig: string; hatConfig: string; before?: ReadonlySet<string> }): Promise<CodexTrustResult> {
+  const hat = await readTrustFile(options.hatConfig);
   const real = await readTrustFile(options.realConfig);
   const todo: [string, TrustLevel][] = [];
-  for (const [path, level] of [...profile].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [path, level] of [...hat].sort(([a], [b]) => a.localeCompare(b))) {
     if (level === 'trusted' && real.get(path) !== 'trusted' && !options.before?.has(path)) todo.push([path, 'trusted']);
   }
   return applyEntries(options.realConfig, todo);

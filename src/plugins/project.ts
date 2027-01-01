@@ -1,8 +1,8 @@
 /**
  * Turning an authored plugin folder into each host's form, with the normalizer: hooks YAML to JSON
  * (plus the payload adapter), skills projected per host (audience and other frontmatter keys), and
- * the result validated. Used for plugins embedded in a hat (embedded.ts). src/content/ uses the same
- * steps, without the plugin validation, for the hat's own skills and hooks.
+ * the result validated. Used for plugins embedded in a layer (embedded.ts). src/content/ uses the same
+ * steps, without the plugin validation, for the layer's own skills and hooks.
  */
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';

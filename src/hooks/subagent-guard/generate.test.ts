@@ -12,17 +12,17 @@ const noLayers = [{ name: 'baseline', settings: { 'claude-code': {}, codex: {} }
 describe('generateSubagentGuard', () => {
   it('adds nothing when no layer declares subagent types', () => {
     const none = mergeDeclarations([]);
-    expect(generateSubagentGuard({ host: 'codex', profile: 'pm', merged: none, layers: noLayers })).toEqual({});
+    expect(generateSubagentGuard({ host: 'codex', hat: 'pm', merged: none, layers: noLayers })).toEqual({});
   });
 
   it.each(['claude-code', 'codex'] as const)('writes the script and rules inside the %s root', (host) => {
-    const result = generateSubagentGuard({ host, profile: 'code-reviewer', inputsHash: 'abc', merged, layers: noLayers });
+    const result = generateSubagentGuard({ host, hat: 'code-reviewer', inputsHash: 'abc', merged, layers: noLayers });
     const root = host === 'claude-code' ? '.claude' : '.codex';
     expect(result.changes?.map((c) => c.path)).toEqual([`${root}/agent-hats/subagent-guard.mjs`, `${root}/agent-hats/subagent-guard.rules.json`]);
     const rulesChange = result.changes?.[1];
     const rules = JSON.parse(rulesChange?.type === 'write' ? String(rulesChange.content) : '');
     expect(rules.host).toBe(host);
-    expect(rules.profile).toBe('code-reviewer');
+    expect(rules.hat).toBe('code-reviewer');
     expect(rules.inputsHash).toBe('abc');
     expect(rules.types.reviewer.deny).toEqual(host === 'codex' ? ['Bash', 'apply_patch'] : ['Bash']);
     expect(rules.types.default.deny).toEqual([]);
@@ -51,7 +51,7 @@ describe('generateSubagentGuard', () => {
   });
 
   it('turns the dropped-field canary on in the rules', () => {
-    const result = generateSubagentGuard({ host: 'claude-code', profile: 'p', merged, layers: noLayers });
+    const result = generateSubagentGuard({ host: 'claude-code', hat: 'p', merged, layers: noLayers });
     const change = result.changes?.[1];
     const rules = JSON.parse(change?.type === 'write' ? String(change.content) : '');
     expect(rules.canary).toEqual({ graceSeconds: 45, maxLiveSeconds: 1800 });
@@ -67,32 +67,32 @@ describe('generateSubagentGuard', () => {
     expect(handler.command).toBe('node "$CODEX_HOME/agent-hats/subagent-guard.mjs" PreToolUse || exit 2');
   });
 
-  it('flags built-in types the profile did not declare', () => {
+  it('flags built-in types the hat did not declare', () => {
     const partial = mergeDeclarations([{ layer: 'code-reviewer', declaration: { types: { reviewer: {} } } }]);
-    const claude = generateSubagentGuard({ host: 'claude-code', profile: 'p', merged: partial, layers: noLayers });
+    const claude = generateSubagentGuard({ host: 'claude-code', hat: 'p', merged: partial, layers: noLayers });
     const finding = claude.findings?.find((f) => f.code === 'subagent-guard-builtins-blocked');
     expect(finding?.severity).toBe('soft');
     for (const { type } of HOST_BUILTIN_AGENT_TYPES['claude-code']) expect(finding?.message).toContain(type);
-    const full = generateSubagentGuard({ host: 'claude-code', profile: 'p', merged, layers: noLayers });
+    const full = generateSubagentGuard({ host: 'claude-code', hat: 'p', merged, layers: noLayers });
     expect(full.findings?.some((f) => f.code === 'subagent-guard-builtins-blocked')).toBe(false);
   });
 
   it('reminds that Codex skips untrusted hooks', () => {
-    const codex = generateSubagentGuard({ host: 'codex', profile: 'p', merged, layers: noLayers });
+    const codex = generateSubagentGuard({ host: 'codex', hat: 'p', merged, layers: noLayers });
     expect(codex.findings?.map((f) => f.code)).toContain('subagent-guard-needs-codex-trust');
   });
 
   it('is a hard finding when a layer disables hooks', () => {
     const claude = generateSubagentGuard({
       host: 'claude-code',
-      profile: 'p',
+      hat: 'p',
       merged,
       layers: [{ name: 'quiet', settings: { 'claude-code': { disableAllHooks: true }, codex: {} } }],
     });
     expect(claude.findings).toContainEqual(expect.objectContaining({ severity: 'hard', code: 'subagent-guard-hooks-disabled', layer: 'quiet' }));
     const codex = generateSubagentGuard({
       host: 'codex',
-      profile: 'p',
+      hat: 'p',
       merged,
       layers: [{ name: 'quiet', settings: { 'claude-code': {}, codex: { features: { hooks: false } } } }],
     });
@@ -100,7 +100,7 @@ describe('generateSubagentGuard', () => {
   });
 
   it('adds the capture hook next to the guard when asked', () => {
-    const result = generateSubagentGuard({ host: 'codex', profile: 'p', merged, layers: noLayers, capture: true });
+    const result = generateSubagentGuard({ host: 'codex', hat: 'p', merged, layers: noLayers, capture: true });
     expect(result.changes?.map((c) => c.path)).toContain('.codex/agent-hats/hook-capture.mjs');
     const hooks = (result.settings as { hooks: Record<string, unknown[]> }).hooks;
     expect(hooks.PreToolUse).toHaveLength(2);

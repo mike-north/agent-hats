@@ -5,9 +5,9 @@ import { AS_BUILT, type AsBuilt, comparedPaths, readAsBuilt } from './as-built.t
 import { sha256 } from './hash.ts';
 import { BUILD_JSON, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 
-async function readPreviousBuild(profileOutDir: string): Promise<BuildJson | undefined> {
+async function readPreviousBuild(hatOutDir: string): Promise<BuildJson | undefined> {
   try {
-    return JSON.parse(await readFile(join(profileOutDir, BUILD_JSON), 'utf8')) as BuildJson;
+    return JSON.parse(await readFile(join(hatOutDir, BUILD_JSON), 'utf8')) as BuildJson;
   } catch {
     return undefined;
   }
@@ -20,7 +20,7 @@ async function atomicWrite(file: string, content: string | Uint8Array, mode?: nu
   await rename(tmp, file);
 }
 
-/** Where writeBuild puts files of yours that were in the way of a build, under out/<profile>/. */
+/** Where writeBuild puts files of yours that were in the way of a build, under out/<hat>/. */
 export const REPLACED_DIR = 'replaced';
 
 /**
@@ -48,7 +48,7 @@ export async function freePath(out: string, base: string): Promise<string> {
   return to;
 }
 
-/** Moves `abs` to out/<profile>/replaced/, never over an earlier one. Returns the new path, relative to `out`. */
+/** Moves `abs` to out/<hat>/replaced/, never over an earlier one. Returns the new path, relative to `out`. */
 async function setAside(out: string, abs: string): Promise<string> {
   const to = await freePath(out, join(REPLACED_DIR, relative(out, abs)));
   await mkdir(dirname(join(out, to)), { recursive: true });
@@ -71,17 +71,17 @@ async function pruneEmptyDirs(start: string, stopAt: string): Promise<void> {
 }
 
 /**
- * Applies a compile result to out/<profile>/.
+ * Applies a compile result to out/<hat>/.
  *
  * - A built host: files the compiler wrote last time and no longer produces are removed; new files
  *   are written atomically. Anything else in the root (the launcher's bookkeeping links, the synced
  *   .claude.json, state the host writes) is left alone.
  * - A skipped host: its root folder goes, because a missing folder means "no build for that harness".
  *   What the compiler wrote is removed and links at the top are unlinked, never followed. Anything
- *   left, such as files of yours, moves to out/<profile>/replaced/ with a soft `root-set-aside` finding.
+ *   left, such as files of yours, moves to out/<hat>/replaced/ with a soft `root-set-aside` finding.
  * - Changes apply in order. A `remove` deletes a file or a whole folder (an absent path is a no-op),
  *   so a contributor can clear a folder it owns before writing into it.
- * - Something of yours at a path the build needs is moved to out/<profile>/replaced/, with a soft
+ * - Something of yours at a path the build needs is moved to out/<hat>/replaced/, with a soft
  *   `your-file-replaced` finding. Only what the last build wrote is overwritten in place.
  * - build.json is written last, so a reader never sees a record newer than the files.
  *

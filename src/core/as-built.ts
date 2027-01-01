@@ -11,7 +11,7 @@ export const AS_BUILT = 'as-built.json';
 
 export interface AsBuilt {
   schema: 1;
-  /** sha256 by path, relative to out/<profile>/. Holds every file a build wrote or a comparison kept. */
+  /** sha256 by path, relative to out/<hat>/. Holds every file a build wrote or a comparison kept. */
   files: Record<string, string>;
   /** Full text of the files that are compared piece by piece. */
   text: Record<string, string>;
@@ -33,9 +33,9 @@ export function comparedText(host: HostId): { settings: string; instructions: st
 }
 
 /** Undefined when there is none, or a build was cut short: then nothing can be told from the roots. */
-export async function readAsBuilt(profileOutDir: string): Promise<AsBuilt | undefined> {
+export async function readAsBuilt(hatOutDir: string): Promise<AsBuilt | undefined> {
   try {
-    const parsed = JSON.parse(await readFile(join(profileOutDir, AS_BUILT), 'utf8')) as AsBuilt;
+    const parsed = JSON.parse(await readFile(join(hatOutDir, AS_BUILT), 'utf8')) as AsBuilt;
     return parsed.schema === 1 && parsed.files && parsed.text ? parsed : undefined;
   } catch {
     return undefined;

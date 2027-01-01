@@ -2,27 +2,27 @@ import { join, resolve } from 'node:path';
 import { keepChanges } from '../keep/index.ts';
 import type { BuildResult } from '../types.ts';
 import { compile, type CompileOptions } from './compile.ts';
-import { listProfiles } from './load.ts';
-import { withProfileLock } from './lock.ts';
+import { listHats } from './load.ts';
+import { withHatLock } from './lock.ts';
 import { writeBuild } from './write.ts';
 
-export interface BuildOptions extends Omit<CompileOptions, 'profile'> {
-  /** Profiles to build; all profiles in the repo when omitted or empty. */
-  profiles?: readonly string[];
+export interface BuildOptions extends Omit<CompileOptions, 'hat'> {
+  /** Hats to build; all hats in the repo when omitted or empty. */
+  hats?: readonly string[];
   /** Compute without writing. */
   dryRun?: boolean;
 }
 
-/** Keeps what was changed in the roots since the last build (src/keep/), then compile() and writeBuild() for one profile. */
+/** Keeps what was changed in the roots since the last build (src/keep/), then compile() and writeBuild() for one hat. */
 export async function build(options: CompileOptions & { dryRun?: boolean }): Promise<BuildResult> {
   if (options.dryRun) return compile(options);
-  return withProfileLock(options.repoDir, options.profile, () => buildLocked(options));
+  return withHatLock(options.repoDir, options.hat, () => buildLocked(options));
 }
 
-/** build() for a caller that holds the profile's lock. */
+/** build() for a caller that holds the hat's lock. */
 export async function buildLocked(options: CompileOptions): Promise<BuildResult> {
-  const profileOutDir = join(resolve(options.outDir), options.profile);
-  const keep = () => keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir, ...(options.catalog === undefined ? {} : { catalog: options.catalog }) });
+  const hatOutDir = join(resolve(options.outDir), options.hat);
+  const keep = () => keepChanges({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir, ...(options.catalog === undefined ? {} : { catalog: options.catalog }) });
   const kept = (await keep()).lines;
   let result = await compile(options);
   // A session may still be open and save something while this compiles.
@@ -37,8 +37,8 @@ export async function buildLocked(options: CompileOptions): Promise<BuildResult>
 }
 
 export async function buildAll(options: BuildOptions): Promise<BuildResult[]> {
-  const names = options.profiles?.length ? options.profiles : await listProfiles(options.repoDir);
+  const names = options.hats?.length ? options.hats : await listHats(options.repoDir);
   const results: BuildResult[] = [];
-  for (const profile of names) results.push(await build({ ...options, profile }));
+  for (const hat of names) results.push(await build({ ...options, hat }));
   return results;
 }

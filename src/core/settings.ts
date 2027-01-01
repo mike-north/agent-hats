@@ -1,5 +1,5 @@
 import { stringify as stringifyToml } from 'smol-toml';
-import type { Finding, HostId, ModelBand, ModelChoice, PermissionFragments, ResolvedProfile } from '../types.ts';
+import type { Finding, HostId, ModelBand, ModelChoice, PermissionFragments, ResolvedHat } from '../types.ts';
 import { bandEffort, baseModel, inBand } from './band.ts';
 import { canonicalJson } from './hash.ts';
 
@@ -9,7 +9,7 @@ function isRecord(value: unknown): value is Obj {
   return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
 }
 
-/** Lists of what is allowed, blocked or left out. Replacing one would hide what a hat adds to it later. */
+/** Lists of what is allowed, blocked or left out. Replacing one would hide what a layer adds to it later. */
 const ENTRY_LISTS: ReadonlySet<string> = new Set([
   ...['allowedMcpServers', 'deniedMcpServers', 'enabledMcpjsonServers', 'disabledMcpjsonServers', 'strictKnownMarketplaces', 'blockedMarketplaces', 'allowedHttpHookUrls', 'httpHookAllowedEnvVars', 'claudeMdExcludes'],
   ...['writable_roots', 'enabled_tools', 'disabled_tools', 'exclude'],
@@ -34,11 +34,13 @@ function replacingLists(settings: Readonly<Obj> | undefined, prefix: string[] = 
 
 /** One settings source, in merge order. */
 export interface SettingsSource {
-  /** Label for messages: "hat baseline", "profile pm", "contributor plugins". Unique per merge. */
+  /** Label for messages: "layer baseline", "hat pm", "contributor plugins". Unique per merge. */
   name: string;
   /** Layer name recorded on findings (absent for contributors). */
   layer?: string;
   settings: Readonly<Obj>;
+  /** Names of the sources below this one, whose values it may override without a finding. Absent for contributors. */
+  over?: ReadonlySet<string>;
   /** The part of `settings` that a session set. */
   session?: Readonly<Obj>;
 }
@@ -47,14 +49,14 @@ export interface SettingsSource {
  * Deep merge in order. Objects merge, arrays concatenate (so hooks and lists from every layer all
  * apply), later scalars win. When a later source changes a scalar an earlier one set, that is a
  * soft `setting-conflict` finding for the curator; the compiler doesn't judge which is right.
- * A clash whose final value comes from `settledBy` (the profile's top layer) counts as settled.
+ * A clash counts as settled when the final value comes from a layer that builds on both sides, or is one
+ * of them and builds on the other.
  */
 export function mergeSettings(
   host: HostId,
   sources: readonly SettingsSource[],
-  options: { settledBy?: string } = {},
 ): { settings: Obj; findings: Finding[] } {
-  const findings: Finding[] = [];
+  const clashes: { finding: Finding; sides: string[] }[] = [];
   const setBy = new Map<string, string>();
   const layerOf = new Map(sources.map((s) => [s.name, s.layer] as const));
   const replaces = new Map(sources.map((s) => [s.name, new Set(replacingLists(s.session))] as const));
@@ -72,15 +74,16 @@ export function mergeSettings(
         out[key] = replaces.get(source)?.has(path) ? [...value] : [...prior, ...value];
       } else {
         if (canonicalJson(prior) !== canonicalJson(value)) {
-          const earlier = setBy.get(path) ?? 'an earlier layer';
-          findings.push({
+          const earlier = setBy.get(path);
+          const finding: Finding = {
             severity: 'soft',
             code: 'setting-conflict',
-            message: `${source} sets ${path} to ${canonicalJson(value)}, over ${canonicalJson(prior)} from ${earlier}. The later value is used.`,
+            message: `${source} sets ${path} to ${canonicalJson(value)}, over ${canonicalJson(prior)} from ${earlier ?? 'an earlier layer'}. The later value is used.`,
             host,
             ...(layerOf.get(source) === undefined ? {} : { layer: layerOf.get(source)! }),
             path,
-          });
+          };
+          clashes.push({ finding, sides: earlier === undefined ? [source] : [source, earlier] });
         }
         out[key] = isRecord(value) ? merge({}, value, source, path) : Array.isArray(value) ? [...value] : value;
         setBy.set(path, source);
@@ -90,9 +93,12 @@ export function mergeSettings(
   };
   let settings: Obj = {};
   for (const source of sources) settings = merge(settings, source.settings, source.name, '');
-  // The profile's top layer is where a clash is settled: when it set the final value, the clash is resolved.
-  const open = options.settledBy === undefined ? findings : findings.filter((f) => setBy.get(f.path ?? '') !== options.settledBy);
-  return { settings, findings: open };
+  const byName = new Map(sources.map((s) => [s.name, s] as const));
+  const settled = ({ finding, sides }: (typeof clashes)[number]): boolean => {
+    const final = byName.get(setBy.get(finding.path ?? '') ?? '');
+    return final?.over !== undefined && sides.every((side) => side === final.name || final.over!.has(side));
+  };
+  return { settings, findings: clashes.filter((clash) => !settled(clash)).map((clash) => clash.finding) };
 }
 
 /**
@@ -124,7 +130,7 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   if (host === 'codex') {
     for (const source of sources) {
       for (const key of ['model', 'model_reasoning_effort']) {
-        if (source.settings[key] !== undefined && source.session?.[key] === undefined) flag(source, key, "the profile's model band decides it, so that value is replaced.");
+        if (source.settings[key] !== undefined && source.session?.[key] === undefined) flag(source, key, "the hat's model band decides it, so that value is replaced.");
       }
     }
     const rest = { ...settings };
@@ -141,13 +147,13 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
   const session = Object.assign({}, ...sources.map((s) => s.session?.modelSettings).filter(isRecord)) as Obj;
   const sessionEffort = (model: string): unknown => (isRecord(session[model]) ? (session[model] as Obj).effortLevel : undefined);
   for (const source of sources) {
-    if (source.settings.model !== undefined && source.session?.model === undefined) flag(source, 'model', "the profile's model band decides it, so that value is replaced.");
+    if (source.settings.model !== undefined && source.session?.model === undefined) flag(source, 'model', "the hat's model band decides it, so that value is replaced.");
     if (source.settings.effortLevel !== undefined) {
       flag(source, 'effortLevel', "Claude ignores a top-level effortLevel in user settings for current models, and the band sets effort, so it is dropped.");
     }
     const ms = source.settings.modelSettings;
     if (isRecord(ms) && isRecord(ms[choice.model]) && (ms[choice.model] as Obj).effortLevel !== undefined && sessionEffort(choice.model) === undefined) {
-      flag(source, `modelSettings.${choice.model}.effortLevel`, "the profile's model band decides it, so that value is replaced.");
+      flag(source, `modelSettings.${choice.model}.effortLevel`, "the hat's model band decides it, so that value is replaced.");
     }
   }
   const rest = { ...settings };
@@ -177,7 +183,7 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
 }
 
 /**
- * For a profile that accepts any model: the layers' settings decide, and a session's pick is one of them.
+ * For a hat that accepts any model: the layers' settings decide, and a session's pick is one of them.
  * null in Claude's local file stands for a key that a session took out, to use the host's own default.
  */
 export function dropPickedDefaults(settings: Obj): void {
@@ -220,7 +226,7 @@ export function concatClaudePermissions(
 
 /** Concatenates Codex rules text, each block under a comment naming its layer. */
 export function concatCodexRules(
-  profile: ResolvedProfile,
+  hat: ResolvedHat,
   sources: readonly { name: string; layer?: string; rules: string }[],
 ): { text: string | undefined; provenance: { layer: string; lines: number }[] } {
   const blocks: string[] = [];
@@ -233,8 +239,8 @@ export function concatCodexRules(
   }
   if (blocks.length === 0) return { text: undefined, provenance };
   const header =
-    `# Generated by agent-hats for profile "${profile.name}" (inputs ${profile.inputsHash.slice(0, 12)}).\n` +
-    `# Every hat's rules, concatenated in wearing order. Codex evaluates them; agent-hats doesn't flatten them.`;
+    `# Generated by agent-hats for hat "${hat.name}" (inputs ${hat.inputsHash.slice(0, 12)}).\n` +
+    `# Every layer's rules, concatenated in wearing order. Codex evaluates them; agent-hats doesn't flatten them.`;
   return { text: `${header}\n\n${blocks.join('\n\n')}\n`, provenance };
 }
 
@@ -242,7 +248,7 @@ export function renderClaudeSettings(settings: Obj): string {
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
-export function renderCodexConfig(profile: ResolvedProfile, settings: Obj): string {
-  const header = `# Generated by agent-hats for profile "${profile.name}" (inputs ${profile.inputsHash.slice(0, 12)}). Changes made while the profile is worn are kept in the profile.\n`;
+export function renderCodexConfig(hat: ResolvedHat, settings: Obj): string {
+  const header = `# Generated by agent-hats for hat "${hat.name}" (inputs ${hat.inputsHash.slice(0, 12)}). Changes made while the hat is worn are kept in the hat.\n`;
   return `${header}${stringifyToml(settings)}\n`;
 }

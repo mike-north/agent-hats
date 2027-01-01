@@ -4,9 +4,9 @@ import { startTrustWatcher, type TrustWatcher, type TrustWatcherOptions } from '
 
 export { casUpdate, reconcileClaude, reconcileCodex, startTrustWatcher, type TrustWatcher, type TrustWatcherOptions, type TrustWatchReport } from './trust-watcher.ts';
 
-/** The two files a launch syncs trust between: the session home's (the person's own when shared) and the profile's. */
-export function trustFilesFor(prepared: { record: Pick<PreparedLaunch['record'], 'host'>; root: string; trustFile: string }): { realFile: string; profileFile: string } {
-  return { realFile: prepared.trustFile, profileFile: join(prepared.root, prepared.record.host === 'claude-code' ? '.claude.json' : 'config.toml') };
+/** The two files a launch syncs trust between: the session home's (the person's own when shared) and the hat's. */
+export function trustFilesFor(prepared: { record: Pick<PreparedLaunch['record'], 'host'>; root: string; trustFile: string }): { realFile: string; hatFile: string } {
+  return { realFile: prepared.trustFile, hatFile: join(prepared.root, prepared.record.host === 'claude-code' ? '.claude.json' : 'config.toml') };
 }
 
 /**

@@ -1,11 +1,11 @@
 /**
- * The session home: where the folders every profile shares (transcripts, prompt history,
- * checkpoints, Codex's SQLite state) and the folder trust granted in profile sessions are kept.
+ * The session home: where the folders every hat shares (transcripts, prompt history,
+ * checkpoints, Codex's SQLite state) and the folder trust granted in hat sessions are kept.
  *
- * - separate (default): one home for all profiles, in the launcher's state folder. Sessions resume
- *   across profiles, and nothing is written to the person's own Claude or Codex home.
+ * - separate (default): one home for all hats, in the launcher's state folder. Sessions resume
+ *   across hats, and nothing is written to the person's own Claude or Codex home.
  * - a folder: the same, somewhere else.
- * - shared: the person's own homes, so their sessions and the profiles' sessions see each other.
+ * - shared: the person's own homes, so their sessions and the hats' sessions see each other.
  * - isolated: one per root.
  *
  * Every root links to its session home, so choosing another one only moves links, never data.
@@ -47,11 +47,11 @@ const separateDir = (state: string) => join(state, 'home');
 
 /** One folder per root, so per account and output folder too: isolated sessions share with nothing. */
 function isolatedDir(state: string, root: RootId): string {
-  return join(accountStateDir(state, root.account), 'isolated', `${root.profile}-${sha256(resolve(root.outDir)).slice(0, 8)}`);
+  return join(accountStateDir(state, root.account), 'isolated', `${root.hat}-${sha256(resolve(root.outDir)).slice(0, 8)}`);
 }
 
 /** Which root a launch uses. A session record has these too. */
-export type RootId = Pick<SessionRecord, 'profile' | 'outDir' | 'account'>;
+export type RootId = Pick<SessionRecord, 'hat' | 'outDir' | 'account'>;
 
 /** `home`: separate, shared, isolated or an absolute folder. */
 export function resolveSessionHome(home: string, ctx: { real: RealHomes; stateDir: string; root: RootId }): SessionHome {
@@ -81,7 +81,7 @@ export async function realTrustFile(real: RealHomes, host: HostId): Promise<stri
   return claudeGlobalConfigPath(real.claudeDirIsDefault ? undefined : real.claudeDir, real.home);
 }
 
-/** The file trust granted in a profile session is written to. Only a shared home makes it the person's own. */
+/** The file trust granted in a hat session is written to. Only a shared home makes it the person's own. */
 export async function trustFileOf(home: SessionHome, real: RealHomes, host: HostId): Promise<string> {
   if (home.shared) return realTrustFile(real, host);
   return join(hostHome(home, host), host === 'codex' ? 'config.toml' : '.claude.json');
@@ -159,7 +159,7 @@ export async function assertLinksNotInUse(root: string, links: readonly LinkSpec
     const pid = Number(/^(\d+)\.json$/.exec(name)?.[1]);
     if (!pid || !(await isRunning(pid, join(root, 'sessions', name)))) continue;
     throw new Error(
-      `a Claude session of this profile (process ${pid}) is still open and keeps its transcripts in ${now}. Close it before starting one that keeps them in ${dirname(spec.target)}.`,
+      `a Claude session of this hat (process ${pid}) is still open and keeps its transcripts in ${now}. Close it before starting one that keeps them in ${dirname(spec.target)}.`,
     );
   }
 }

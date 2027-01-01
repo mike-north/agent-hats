@@ -60,26 +60,26 @@ describe('setTrustInText', () => {
 });
 
 describe('carryCodexTrustIn', () => {
-  it("copies the real entries into the profile's config without lowering the profile's own trust", async () => {
+  it("copies the real entries into the hat's config without lowering the hat's own trust", async () => {
     const dir = await temp();
     const realConfig = join(dir, 'real.toml');
-    const profileConfig = join(dir, 'profile.toml');
+    const hatConfig = join(dir, 'hat.toml');
     await writeFile(realConfig, REAL);
-    await writeFile(profileConfig, 'model = "gpt-6.1-sol"\n\n[projects."/work/b"]\ntrust_level = "trusted"\n');
-    const result = await carryCodexTrustIn({ realConfig, profileConfig });
+    await writeFile(hatConfig, 'model = "gpt-6.1-sol"\n\n[projects."/work/b"]\ntrust_level = "trusted"\n');
+    const result = await carryCodexTrustIn({ realConfig, hatConfig });
     expect(result).toEqual({ changed: ['/work/a'], refused: [] });
-    const trust = readTrust(await readFile(profileConfig, 'utf8'));
+    const trust = readTrust(await readFile(hatConfig, 'utf8'));
     expect(Object.fromEntries(trust)).toEqual({ '/work/a': 'trusted', '/work/b': 'trusted' });
   });
 
-  it('lifts a profile "untrusted" when the real config trusts the folder', async () => {
+  it('lifts a hat "untrusted" when the real config trusts the folder', async () => {
     const dir = await temp();
     const realConfig = join(dir, 'real.toml');
-    const profileConfig = join(dir, 'profile.toml');
+    const hatConfig = join(dir, 'hat.toml');
     await writeFile(realConfig, REAL);
-    await writeFile(profileConfig, '[projects."/work/a"]\ntrust_level = "untrusted"\n');
-    await carryCodexTrustIn({ realConfig, profileConfig });
-    expect(readTrust(await readFile(profileConfig, 'utf8')).get('/work/a')).toBe('trusted');
+    await writeFile(hatConfig, '[projects."/work/a"]\ntrust_level = "untrusted"\n');
+    await carryCodexTrustIn({ realConfig, hatConfig });
+    expect(readTrust(await readFile(hatConfig, 'utf8')).get('/work/a')).toBe('trusted');
   });
 });
 
@@ -87,10 +87,10 @@ describe('writeBackCodexTrust', () => {
   it('writes only new "trusted" entries back, leaving the rest of the file as it was', async () => {
     const dir = await temp();
     const realConfig = join(dir, 'real.toml');
-    const profileConfig = join(dir, 'profile.toml');
+    const hatConfig = join(dir, 'hat.toml');
     await writeFile(realConfig, REAL);
     await writeFile(
-      profileConfig,
+      hatConfig,
       [
         'model = "other"',
         'approval_policy = "never"',
@@ -105,7 +105,7 @@ describe('writeBackCodexTrust', () => {
         '',
       ].join('\n'),
     );
-    const result = await writeBackCodexTrust({ realConfig, profileConfig });
+    const result = await writeBackCodexTrust({ realConfig, hatConfig });
     expect(result.changed).toEqual(['/work/b', '/work/new']);
     const after = await readFile(realConfig, 'utf8');
     expect(after).toContain('# my codex config');
@@ -117,9 +117,9 @@ describe('writeBackCodexTrust', () => {
   it('creates the real config when there is none', async () => {
     const dir = await temp();
     const realConfig = join(dir, 'codex', 'config.toml');
-    const profileConfig = join(dir, 'profile.toml');
-    await writeFile(profileConfig, '[projects."/x"]\ntrust_level = "trusted"\n');
-    expect((await writeBackCodexTrust({ realConfig, profileConfig })).changed).toEqual(['/x']);
+    const hatConfig = join(dir, 'hat.toml');
+    await writeFile(hatConfig, '[projects."/x"]\ntrust_level = "trusted"\n');
+    expect((await writeBackCodexTrust({ realConfig, hatConfig })).changed).toEqual(['/x']);
     expect(await readFile(realConfig, 'utf8')).toBe('[projects."/x"]\ntrust_level = "trusted"\n');
   });
 });

@@ -12,7 +12,7 @@ describe('writeBuild', () => {
     const repo = await copyFixtureRepo();
     const out = await tempDir();
     const catalog = await testCatalog();
-    await build({ repoDir: repo, outDir: out, profile: 'pm', catalog });
+    await build({ repoDir: repo, outDir: out, hat: 'pm', catalog });
     const codex = join(out, 'pm', '.codex');
 
     // what a launcher and a running host would leave in the root
@@ -24,10 +24,10 @@ describe('writeBuild', () => {
 
     // drop the only codex rules, so rules/agent-hats.rules is no longer produced
     await writeFile(
-      join(repo, 'hats', 'baseline', 'hat.ts'),
-      (await readFile(join(repo, 'hats', 'baseline', 'hat.ts'), 'utf8')).replace(/codex: 'prefix_rule[^\n]*\n/, ''),
+      join(repo, 'layers', 'baseline', 'layer.ts'),
+      (await readFile(join(repo, 'layers', 'baseline', 'layer.ts'), 'utf8')).replace(/codex: 'prefix_rule[^\n]*\n/, ''),
     );
-    const second = await build({ repoDir: repo, outDir: out, profile: 'pm', catalog });
+    const second = await build({ repoDir: repo, outDir: out, hat: 'pm', catalog });
 
     expect(second.changes).toContainEqual({ type: 'remove', path: '.codex/rules/agent-hats.rules' });
     expect(await exists(join(codex, 'rules'))).toBe(false); // emptied folder pruned
@@ -39,7 +39,7 @@ describe('writeBuild', () => {
     const repo = await copyFixtureRepo();
     const out = await tempDir();
     const catalog = await testCatalog();
-    await build({ repoDir: repo, outDir: out, profile: 'pm', catalog });
+    await build({ repoDir: repo, outDir: out, hat: 'pm', catalog });
     const realHome = await tempDir('home-');
     await writeFile(join(realHome, 'auth.json'), 'secret');
     await symlink(join(realHome, 'auth.json'), join(out, 'pm', '.codex', 'auth.json'));
@@ -48,9 +48,9 @@ describe('writeBuild', () => {
     await writeFile(join(out, 'pm', '.codex', 'agents', 'mine.toml'), 'mine');
 
     // narrow pm to Claude only
-    const profileFile = join(repo, 'profiles', 'pm', 'profile.ts');
-    await writeFile(profileFile, (await readFile(profileFile, 'utf8')).replace(/modelBand: \[[^\]]*\]/, "modelBand: [{ model: 'claude-sonnet-5-5' }]"));
-    const result = await build({ repoDir: repo, outDir: out, profile: 'pm', catalog });
+    const hatFile = join(repo, 'layers', 'pm', 'layer.ts');
+    await writeFile(hatFile, (await readFile(hatFile, 'utf8')).replace(/modelBand: \[[^\]]*\]/, "modelBand: [{ model: 'claude-sonnet-5-5' }]"));
+    const result = await build({ repoDir: repo, outDir: out, hat: 'pm', catalog });
 
     expect(result.build.hosts.codex).toMatchObject({ status: 'skipped', reason: 'no-acceptable-model' });
     expect(await exists(join(out, 'pm', '.codex'))).toBe(false);
@@ -65,7 +65,7 @@ describe('writeBuild', () => {
     const repo = await copyFixtureRepo();
     const out = await tempDir();
     const catalog = await testCatalog();
-    const options = { repoDir: repo, outDir: out, profile: 'pm', catalog, contributors: [createContentContributor()] };
+    const options = { repoDir: repo, outDir: out, hat: 'pm', catalog, contributors: [createContentContributor()] };
     await build(options);
     const claude = join(out, 'pm', '.claude');
     const mine = await tempDir('mine-');
@@ -75,35 +75,35 @@ describe('writeBuild', () => {
     await rm(join(claude, 'commands'), { recursive: true, force: true });
     await symlink(mine, join(claude, 'commands'));
 
-    const hat = join(repo, 'hats', 'baseline');
-    await mkdir(join(hat, 'agents'));
-    await mkdir(join(hat, 'commands'));
-    await writeFile(join(hat, 'agents', 'planner.md'), '---\nname: planner\ndescription: d\n---\nhat\n');
-    await writeFile(join(hat, 'commands', 'go.md'), 'hat');
+    const layer = join(repo, 'layers', 'baseline');
+    await mkdir(join(layer, 'agents'));
+    await mkdir(join(layer, 'commands'));
+    await writeFile(join(layer, 'agents', 'planner.md'), '---\nname: planner\ndescription: d\n---\nlayer\n');
+    await writeFile(join(layer, 'commands', 'go.md'), 'layer');
     const second = await build(options);
     const moved = second.build.findings.filter((f) => f.code === 'your-file-replaced');
     expect(moved.map((f) => f.path).sort()).toEqual(['.claude/agents/planner.md', '.claude/commands']);
-    expect(await readFile(join(claude, 'agents', 'planner.md'), 'utf8')).toContain('hat');
+    expect(await readFile(join(claude, 'agents', 'planner.md'), 'utf8')).toContain('layer');
     expect(await readFile(join(out, 'pm', 'replaced', '.claude', 'agents', 'planner.md'), 'utf8')).toBe('mine');
     expect(await readFile(join(claude, 'agents', 'other.md'), 'utf8')).toBe('mine too');
     expect(await exists(join(mine, 'go.md'))).toBe(false);
 
     // What the build wrote itself is just updated.
-    await writeFile(join(hat, 'agents', 'planner.md'), '---\nname: planner\ndescription: d\n---\nhat 2\n');
+    await writeFile(join(layer, 'agents', 'planner.md'), '---\nname: planner\ndescription: d\n---\nlayer 2\n');
     expect((await build(options)).build.findings.filter((f) => f.code === 'your-file-replaced')).toEqual([]);
   });
 
   it('writes nothing on a dry run', async () => {
     const out = await tempDir();
     await rm(out, { recursive: true });
-    const result = await build({ repoDir: await copyFixtureRepo(), outDir: out, profile: 'pm', catalog: await testCatalog(), dryRun: true });
+    const result = await build({ repoDir: await copyFixtureRepo(), outDir: out, hat: 'pm', catalog: await testCatalog(), dryRun: true });
     expect(result.changes.length).toBeGreaterThan(0);
     expect(await exists(out)).toBe(false);
   });
 
-  it('writes build.json for a profile that fails, so the launcher can say why', async () => {
+  it('writes build.json for a hat that fails, so the launcher can say why', async () => {
     const out = await tempDir();
-    const result = await build({ repoDir: await copyFixtureRepo(), outDir: out, profile: 'broken', catalog: await testCatalog() });
+    const result = await build({ repoDir: await copyFixtureRepo(), outDir: out, hat: 'broken', catalog: await testCatalog() });
     expect(result.failed).toBe(true);
     expect(Object.keys(await readTree(join(out, 'broken')))).toEqual(['as-built.json', 'build.json']);
   });

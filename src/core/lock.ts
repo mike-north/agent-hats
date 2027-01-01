@@ -1,5 +1,5 @@
 /**
- * One process at a time per profile of a hats repo, for building it and keeping what sessions changed.
+ * One process at a time per hat of a hats repo, for building it and keeping what sessions changed.
  * Otherwise two sessions that end together each write the other's change away.
  */
 import { link, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -12,18 +12,18 @@ const WAIT_MS = 60_000;
 /** Longer than any build. A lock this old was left behind, whoever has its process id now. */
 const STALE_MS = 30 * 60_000;
 
-export class ProfileBusyError extends Error {}
+export class HatBusyError extends Error {}
 
-/** Runs `task` while holding the profile's lock. Not reentrant. Throws ProfileBusyError when the lock stays taken. */
-export async function withProfileLock<T>(repoDir: string, profile: string, task: () => Promise<T>, waitMs = WAIT_MS): Promise<T> {
-  // Not in the repo, which can be read-only, and not in an output folder, because a profile can have several.
+/** Runs `task` while holding the hat's lock. Not reentrant. Throws HatBusyError when the lock stays taken. */
+export async function withHatLock<T>(repoDir: string, hat: string, task: () => Promise<T>, waitMs = WAIT_MS): Promise<T> {
+  // Not in the repo, which can be read-only, and not in an output folder, because a hat can have several.
   const dir = join(tmpdir(), `agent-hats-locks-${process.getuid?.() ?? 'user'}`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, sha256(join(await realpath(repoDir).catch(() => resolve(repoDir)), 'profiles', profile)).slice(0, 32));
+  const file = join(dir, sha256(join(await realpath(repoDir).catch(() => resolve(repoDir)), 'layers', hat)).slice(0, 32));
   const body = JSON.stringify({ pid: process.pid, id: Math.random().toString(36).slice(2) });
   const deadline = Date.now() + waitMs;
   while (!(await take(file, body))) {
-    if (Date.now() > deadline) throw new ProfileBusyError(`another hats process is still working on profile "${profile}" (lock: ${file})`);
+    if (Date.now() > deadline) throw new HatBusyError(`another hats process is still working on hat "${hat}" (lock: ${file})`);
     await sleep(25);
   }
   try {

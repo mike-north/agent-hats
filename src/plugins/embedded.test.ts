@@ -25,14 +25,14 @@ async function put(files: Record<string, string>): Promise<void> {
 
 const skill = (name: string, extra = ''): string => `---\nname: ${name}\ndescription: Does ${name}.\n${extra}---\n\nDo it.\n`;
 const manifest = (name: string): string => JSON.stringify({ name, version: '1.2.3' });
-const hat = (name: string, definition: object = {}): Promise<LoadedLayer> => loadLayer('hat', join(repo, 'hats', name), { name, ...definition });
+const layer = (name: string, definition: object = {}): Promise<LoadedLayer> => loadLayer('layer', join(repo, 'layers', name), { name, ...definition });
 
 async function contribute(host: HostId, layers: LoadedLayer[], marketplaces: Record<string, MarketplaceSource> = {}): Promise<ContributorResult> {
   return createPluginsContributor().contribute({
     host,
-    profile: { name: 'p', layers, declaredBand: [], inputsHash: 'x', repoDir: repo, repoConfig: { marketplaces } },
+    hat: { name: 'p', layers, inputsHash: 'x', repoDir: repo, repoConfig: { marketplaces } },
     model: { model: 'm' },
-    profileOutDir: join(repo, 'out', 'p'),
+    hatOutDir: join(repo, 'out', 'p'),
     rootDir: host === 'claude-code' ? '.claude' : '.codex',
   });
 }
@@ -44,7 +44,7 @@ const content = (result: ContributorResult, path: string): string | undefined =>
 };
 const codes = (result: ContributorResult): string[] => (result.findings ?? []).map((f) => `${f.severity} ${f.code}`);
 
-describe('plugins embedded in a hat', () => {
+describe('plugins embedded in a layer', () => {
   it('sit next to plugins from several marketplaces, each under its own name', async () => {
     const market = (name: string) => ({
       [`${name}/.claude-plugin/marketplace.json`]: JSON.stringify({ name, plugins: [{ name: `${name}-tool`, source: `./${name}-tool` }] }),
@@ -53,13 +53,13 @@ describe('plugins embedded in a hat', () => {
     await put({
       ...market('one'),
       ...market('two'),
-      'hats/kit/skills/own/SKILL.md': skill('own'),
-      'hats/kit/plugins/alpha/.claude-plugin/plugin.json': manifest('alpha'),
-      'hats/kit/plugins/alpha/skills/a/SKILL.md': skill('a', 'disable-model-invocation: true\n'),
-      'hats/kit/plugins/beta/.codex-plugin/plugin.json': manifest('beta'),
-      'hats/kit/plugins/beta/hooks/claude.yaml': 'hooks:\n  PostToolUse:\n    - matcher: Write\n      hooks:\n        - type: command\n          command: echo hi\n',
+      'layers/kit/skills/own/SKILL.md': skill('own'),
+      'layers/kit/plugins/alpha/.claude-plugin/plugin.json': manifest('alpha'),
+      'layers/kit/plugins/alpha/skills/a/SKILL.md': skill('a', 'disable-model-invocation: true\n'),
+      'layers/kit/plugins/beta/.codex-plugin/plugin.json': manifest('beta'),
+      'layers/kit/plugins/beta/hooks/claude.yaml': 'hooks:\n  PostToolUse:\n    - matcher: Write\n      hooks:\n        - type: command\n          command: echo hi\n',
     });
-    const layers = [await hat('kit', { plugins: ['one-tool@one', 'two-tool@two'] })];
+    const layers = [await layer('kit', { plugins: ['one-tool@one', 'two-tool@two'] })];
     const markets = { one: { kind: 'local', path: 'one' }, two: { kind: 'local', path: 'two' } } as const;
 
     const claude = await contribute('claude-code', layers, markets);
@@ -72,7 +72,7 @@ describe('plugins embedded in a hat', () => {
       `${base}/agent-hats/beta`,
     ]);
     expect(JSON.parse(content(claude, `${base}/agent-hats/alpha/.claude-plugin/plugin.json`)!)).toEqual({ name: 'alpha', version: '1.2.3' });
-    // The hat's own skill is src/content/'s business.
+    // The layer's own skill is src/content/'s business.
     expect(claude.changes?.filter((c) => c.path.includes('/own/'))).toEqual([]);
     expect(JSON.parse(content(claude, `${base}/agent-hats/beta/hooks/hooks.json`)!)).toMatchObject({ hooks: { PostToolUse: [{ matcher: 'Write' }] } });
 
@@ -86,34 +86,34 @@ describe('plugins embedded in a hat', () => {
     expect(lock.plugins.map((p: { kind: string }) => p.kind)).toEqual(['marketplace', 'marketplace', 'embedded', 'embedded']);
   });
 
-  it('lets the nearest hat win a plugin name and says so', async () => {
+  it('lets the nearest layer win a plugin name and says so', async () => {
     await put({
-      'hats/a/plugins/x/.claude-plugin/plugin.json': manifest('x'),
-      'hats/b/plugins/x/.claude-plugin/plugin.json': JSON.stringify({ name: 'x', version: '2.0.0' }),
+      'layers/a/plugins/x/.claude-plugin/plugin.json': manifest('x'),
+      'layers/b/plugins/x/.claude-plugin/plugin.json': JSON.stringify({ name: 'x', version: '2.0.0' }),
     });
-    const result = await contribute('claude-code', [await hat('a'), await hat('b')]);
+    const result = await contribute('claude-code', [await layer('a'), await layer('b')]);
     expect(result.findings).toEqual([expect.objectContaining({ severity: 'soft', code: 'plugin-shadowed', layer: 'b' })]);
     expect(content(result, '.claude/agent-hats/plugins/agent-hats/x/.claude-plugin/plugin.json')).toContain('2.0.0');
   });
 
-  it('refuses a missing manifest, a different name, and a link out of the hat', async () => {
+  it('refuses a missing manifest, a different name, and a link out of the layer', async () => {
     await put({
-      'hats/a/plugins/bare/skills/s/SKILL.md': skill('s'),
-      'hats/b/plugins/x/.claude-plugin/plugin.json': manifest('y'),
+      'layers/a/plugins/bare/skills/s/SKILL.md': skill('s'),
+      'layers/b/plugins/x/.claude-plugin/plugin.json': manifest('y'),
       'elsewhere/.claude-plugin/plugin.json': manifest('linked'),
-      'hats/c/plugins/README.md': 'Loose files are not plugins.\n',
+      'layers/c/plugins/README.md': 'Loose files are not plugins.\n',
     });
-    await symlink(join(repo, 'elsewhere'), join(repo, 'hats/c/plugins/linked'));
+    await symlink(join(repo, 'elsewhere'), join(repo, 'layers/c/plugins/linked'));
     for (const [name, code] of [['a', 'embedded-plugin-manifest-invalid'], ['b', 'plugin-name-mismatch'], ['c', 'embedded-plugin-unreadable']] as const) {
-      for (const host of ['claude-code', 'codex'] as const) expect(codes(await contribute(host, [await hat(name)]))).toEqual([`hard ${code}`]);
+      for (const host of ['claude-code', 'codex'] as const) expect(codes(await contribute(host, [await layer(name)]))).toEqual([`hard ${code}`]);
     }
   });
 
-  it('counts every file toward the hat\'s hash, a build in out/ included', async () => {
-    await put({ 'hats/a/plugins/x/.claude-plugin/plugin.json': manifest('x'), 'hats/a/plugins/x/out/server.js': '1' });
-    const before = (await hat('a')).hash;
-    await put({ 'hats/a/plugins/x/out/server.js': '2' });
-    expect((await hat('a')).hash).not.toBe(before);
+  it('counts every file toward the layer\'s hash, a build in out/ included', async () => {
+    await put({ 'layers/a/plugins/x/.claude-plugin/plugin.json': manifest('x'), 'layers/a/plugins/x/out/server.js': '1' });
+    const before = (await layer('a')).hash;
+    await put({ 'layers/a/plugins/x/out/server.js': '2' });
+    expect((await layer('a')).hash).not.toBe(before);
   });
 });
 
@@ -121,29 +121,29 @@ describe('content an embedded plugin would lose', () => {
   it('is reported: node_modules, and a hooks.json its YAML replaces', async () => {
     const yaml = 'hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: echo hi\n';
     await put({
-      'hats/a/plugins/x/.claude-plugin/plugin.json': manifest('x'),
-      'hats/a/plugins/x/server/node_modules/dep/index.js': '1',
-      'hats/a/plugins/x/hooks/claude.yaml': yaml,
-      'hats/a/plugins/x/hooks/hooks.json': '{"hooks":{}}',
+      'layers/a/plugins/x/.claude-plugin/plugin.json': manifest('x'),
+      'layers/a/plugins/x/server/node_modules/dep/index.js': '1',
+      'layers/a/plugins/x/hooks/claude.yaml': yaml,
+      'layers/a/plugins/x/hooks/hooks.json': '{"hooks":{}}',
     });
-    const first = await contribute('claude-code', [await hat('a')]);
+    const first = await contribute('claude-code', [await layer('a')]);
     expect(codes(first).sort()).toEqual(['soft embedded-plugin-node-modules-skipped', 'soft plugin-hooks-json-replaced']);
     // A hooks.json built from the same YAML is no conflict.
-    await put({ 'hats/a/plugins/x/hooks/hooks.json': content(first, '.claude/agent-hats/plugins/agent-hats/x/hooks/hooks.json')! });
-    expect(codes(await contribute('claude-code', [await hat('a')]))).toEqual(['soft embedded-plugin-node-modules-skipped']);
+    await put({ 'layers/a/plugins/x/hooks/hooks.json': content(first, '.claude/agent-hats/plugins/agent-hats/x/hooks/hooks.json')! });
+    expect(codes(await contribute('claude-code', [await layer('a')]))).toEqual(['soft embedded-plugin-node-modules-skipped']);
   });
 });
 
 describe('a plugin\'s subagents on Codex', () => {
-  it('are reported unless the hats declare them in Codex settings', async () => {
-    const plugin = { 'hats/a/plugins/x/.claude-plugin/plugin.json': manifest('x'), 'hats/b/plugins/x/.claude-plugin/plugin.json': manifest('x') };
-    await put({ ...plugin, 'hats/a/plugins/x/agents/reviewer.md': skill('reviewer') });
+  it('are reported unless the layers declare them in Codex settings', async () => {
+    const plugin = { 'layers/a/plugins/x/.claude-plugin/plugin.json': manifest('x'), 'layers/b/plugins/x/.claude-plugin/plugin.json': manifest('x') };
+    await put({ ...plugin, 'layers/a/plugins/x/agents/reviewer.md': skill('reviewer') });
     const report = expect.objectContaining({ severity: 'soft', code: 'codex-agents-not-loaded', path: 'x@agent-hats' });
-    expect((await contribute('codex', [await hat('a')])).findings).toEqual([report]);
-    expect((await contribute('claude-code', [await hat('a')])).findings).toEqual([]);
-    await put({ 'hats/b/plugins/x/agents/deep/file.md': skill('"other"') });
-    expect((await contribute('codex', [await hat('b')])).findings?.[0]?.message).toContain('folder: other.');
-    const declared = await hat('a', { settings: { codex: { agents: { reviewer: { description: 'Reviews.' } } } } });
+    expect((await contribute('codex', [await layer('a')])).findings).toEqual([report]);
+    expect((await contribute('claude-code', [await layer('a')])).findings).toEqual([]);
+    await put({ 'layers/b/plugins/x/agents/deep/file.md': skill('"other"') });
+    expect((await contribute('codex', [await layer('b')])).findings?.[0]?.message).toContain('folder: other.');
+    const declared = await layer('a', { settings: { codex: { agents: { reviewer: { description: 'Reviews.' } } } } });
     expect((await contribute('codex', [declared])).findings).toEqual([]);
   });
 });

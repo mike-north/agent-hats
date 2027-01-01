@@ -1,11 +1,11 @@
 /**
- * `hats run <profile> --host claude|codex` and `hats resume`.
+ * `hats run <hat> --host claude|codex` and `hats resume`.
  *
- * Order of a launch: freshness check (rebuild when the hats changed) -> read build.json (explain a
+ * Order of a launch: freshness check (rebuild when the layers changed) -> read build.json (explain a
  * missing host build) -> links for login and the session home -> check that Claude won't delete shared
- * history -> trust sync in -> the hats' MCP servers into .claude.json (Claude) -> start the host with its root env var -> on exit: restore links a host
- * replaced, write trust grants back, keep what the session changed in the profile (src/keep/), record the session for resume, report what else changed in the
- * profile's .claude.json.
+ * history -> trust sync in -> the layers' MCP servers into .claude.json (Claude) -> start the host with its root env var -> on exit: restore links a host
+ * replaced, write trust grants back, keep what the session changed in the hat (src/keep/), record the session for resume, report what else changed in the
+ * hat's .claude.json.
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -16,10 +16,10 @@ import { isDeepStrictEqual } from 'node:util';
 import type { BuildContributor, BuildJson, HostBuildStatus, HostId } from '../types.ts';
 import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { buildLocked } from '../core/build.ts';
-import { ProfileBusyError, withProfileLock } from '../core/lock.ts';
+import { HatBusyError, withHatLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
 import { canCompare, keepChanges } from '../keep/index.ts';
-import { loadRepoConfig } from '../core/load.ts';
+import { assertIsHat, loadRepoConfig } from '../core/load.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { extractAllowlisted, mergeAllowlisted, readClaudeJson, syncClaudeJsonIn, trustedSet, writeBackClaudeTrust } from '../sync/claude-json.ts';
 import { syncHatMcpServers } from '../sync/hat-mcp.ts';
@@ -48,7 +48,7 @@ import { LOGIN_ENV, type LoginPlan, pickLoginStrategy } from './login.ts';
 import {
   type Env,
   HOST_ENV,
-  PROFILE_ENV,
+  HAT_ENV,
   REAL_CLAUDE_DIR_ENV,
   REAL_CODEX_HOME_ENV,
   type RealHomes,
@@ -61,7 +61,7 @@ import { historyPreflight } from './retention.ts';
 import { listSessions, saveSession, type SessionRecord } from './state.ts';
 import { startLaunchTrustWatcher } from '../watch/index.ts';
 
-/** Exit code when the profile has no build for the requested host. */
+/** Exit code when the hat has no build for the requested host. */
 export const EXIT_NO_BUILD = 3;
 
 export class MissingBuildError extends Error {
@@ -71,7 +71,7 @@ export class MissingBuildError extends Error {
 export type SpawnHost = (command: string, args: readonly string[], options: { env: Record<string, string>; cwd: string }) => Promise<number | null>;
 
 export interface RunOptions {
-  profile: string;
+  hat: string;
   host: HostId;
   /** Hats repo (default: cwd). */
   repoDir: string;
@@ -87,11 +87,11 @@ export interface RunOptions {
   /** Login strategy name; default from AGENT_HATS_LOGIN_CLAUDE / _CODEX, then per-root. */
   login?: string;
   /**
-   * Claude only: the account asked for by name, for profiles that need Remote Control. It gets its
+   * Claude only: the account asked for by name, for hats that need Remote Control. It gets its
    * own root and login. The launch is refused when it can't be used.
    */
   account?: string;
-  /** Claude only: the account when none is asked for. Called only for profiles that need Remote Control. */
+  /** Claude only: the account when none is asked for. Called only for hats that need Remote Control. */
   defaultAccount?: () => Promise<string | undefined>;
   /** 'none' links nothing from the real home (isolated / blind-subject launches). */
   bookkeeping?: BookkeepingPolicy;
@@ -101,9 +101,9 @@ export interface RunOptions {
   syncTrust?: boolean;
   /** Watch trust while the session runs (default true when trust syncs; src/watch/). */
   watchTrust?: boolean;
-  /** Claude only: after the session, report what changed in the profile's .claude.json (default true). */
+  /** Claude only: after the session, report what changed in the hat's .claude.json (default true). */
   reportChanges?: boolean;
-  /** 'auto' rebuilds a stale profile; 'never' uses build.json as it is. */
+  /** 'auto' rebuilds a stale hat; 'never' uses build.json as it is. */
   rebuild?: 'auto' | 'never';
   /** Freshness check without marketplace lookups (they count as unverified, not stale). */
   offline?: boolean;
@@ -136,7 +136,7 @@ export interface PreparedLaunch {
   record: SessionRecord;
   /** The file folder trust is written back to; undefined when this launch syncs none. */
   trustFile: string | undefined;
-  /** Folders the profile trusted when the session started; only later grants are written back. */
+  /** Folders the hat trusted when the session started; only later grants are written back. */
   trustedBefore: ReadonlySet<string>;
   notes: string[];
   build: BuildJson;
@@ -144,21 +144,21 @@ export interface PreparedLaunch {
   tempDir?: string;
 }
 
-function missingBuildMessage(profile: string, host: HostId, build: BuildJson | undefined, outDir: string): string {
-  if (!build) return `Profile "${profile}" has no build in ${outDir}. Run \`hats build ${profile}\` and check its findings.`;
+function missingBuildMessage(hat: string, host: HostId, build: BuildJson | undefined, outDir: string): string {
+  if (!build) return `Hat "${hat}" has no build in ${outDir}. Run \`hats build ${hat}\` and check its findings.`;
   const status = build.hosts[host];
   const others = (Object.keys(build.hosts) as HostId[]).filter((h) => h !== host && build.hosts[h].status === 'built');
   const reason = status && status.status === 'skipped' ? `${status.detail} (${status.reason})` : 'no record for this host';
   const tail = others.length ? ` It is built for ${others.map((h) => HOST_LABEL[h]).join(', ')}.` : '';
-  return `Profile "${profile}" has no ${HOST_LABEL[host]} build: ${reason}.${tail}`;
+  return `Hat "${hat}" has no ${HOST_LABEL[host]} build: ${reason}.${tail}`;
 }
 
 export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
-  if (options.rebuild === 'never') return readBuildJson(join(outDir, options.profile));
+  if (options.rebuild === 'never') return readBuildJson(join(outDir, options.hat));
   try {
-    return await withProfileLock(options.repoDir, options.profile, () => freshBuildLocked(options, outDir, log), 20_000);
+    return await withHatLock(options.repoDir, options.hat, () => freshBuildLocked(options, outDir, log), 20_000);
   } catch (error) {
-    const existing = error instanceof ProfileBusyError ? await readBuildJson(join(outDir, options.profile)) : undefined;
+    const existing = error instanceof HatBusyError ? await readBuildJson(join(outDir, options.hat)) : undefined;
     if (!existing) throw error;
     log(`hats: ${(error as Error).message}; using the existing build.`);
     return existing;
@@ -166,34 +166,35 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
 }
 
 async function freshBuildLocked(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
-  const profileOut = join(outDir, options.profile);
+  const hatOut = join(outDir, options.hat);
   const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
-  // Before the freshness check: what it keeps goes into the profile, so the profile is then newer than its build.
+  await assertIsHat(options.repoDir, options.hat);
+  // Before the freshness check: what it keeps goes into the hat, so the hat is then newer than its build.
   let said: string[] = [];
   try {
-    said = (await keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir: profileOut, catalog })).lines;
+    said = (await keepChanges({ repoDir: resolve(options.repoDir), hat: options.hat, hatOutDir: hatOut, catalog })).lines;
     for (const line of said) log(`hats: ${line}`);
   } catch (error) {
     log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
-    return readBuildJson(profileOut);
+    return readBuildJson(hatOut);
   }
   let fresh: boolean;
   let reasons: string[] = [];
   try {
-    const check = await checkFreshness({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, offline: options.offline });
-    fresh = check.fresh && (check.recorded === undefined || (await canCompare(profileOut)));
+    const check = await checkFreshness({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, offline: options.offline });
+    fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
     reasons = check.reasons ?? [];
   } catch (error) {
-    const existing = await readBuildJson(profileOut);
+    const existing = await readBuildJson(hatOut);
     if (!existing) throw error;
-    log(`hats: couldn't check whether "${options.profile}" is up to date (${(error as Error).message}); using the existing build.`);
+    log(`hats: couldn't check whether "${options.hat}" is up to date (${(error as Error).message}); using the existing build.`);
     return existing;
   }
-  if (fresh) return readBuildJson(profileOut);
-  log(`hats: "${options.profile}" changed since its last build; rebuilding.`);
+  if (fresh) return readBuildJson(hatOut);
+  log(`hats: "${options.hat}" changed since its last build; rebuilding.`);
   for (const reason of reasons) log(`hats:   ${reason}`);
   const contributors = options.contributors ?? (await (await import('../contributors.ts')).defaultContributors());
-  const result = await buildLocked({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, contributors });
+  const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
     if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
@@ -202,13 +203,13 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   return result.build;
 }
 
-function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, hostOnlyArgs: readonly string[], user: readonly string[]) {
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, hatOut: string, sessionId: string, hostOnlyArgs: readonly string[], user: readonly string[]) {
   const launchArgs = [...(status.launch.args ?? [])];
   let hostSessionId: string | undefined;
   let source: SessionRecord['hostSessionIdSource'] = 'unknown';
   const args: string[] = [];
   if (options.host === 'claude-code') {
-    for (const dir of status.launch.pluginDirs ?? []) args.push('--plugin-dir', resolve(profileOut, dir));
+    for (const dir of status.launch.pluginDirs ?? []) args.push('--plugin-dir', resolve(hatOut, dir));
     args.push(...launchArgs, ...hostOnlyArgs);
     if (options.resume) {
       hostSessionId = options.resume.hostSessionId;
@@ -253,7 +254,7 @@ async function chooseHome(options: RunOptions, records: readonly SessionRecord[]
 }
 
 /**
- * Before session homes existed, --isolated kept its sessions in the root. Moves them to the profile's
+ * Before session homes existed, --isolated kept its sessions in the root. Moves them to the hat's
  * isolated home, so that linking the root to another home doesn't put them there.
  */
 async function moveIsolatedOut(host: HostId, root: string, home: HostHomes): Promise<string[]> {
@@ -262,33 +263,33 @@ async function moveIsolatedOut(host: HostId, root: string, home: HostHomes): Pro
   const outcomes = await ensureLinks(root, bookkeepingLinks(host, home), 'launch');
   const main = outcomes[0];
   if (main?.action !== 'adopted') return describeLinkOutcomes(outcomes);
-  return [`moved this profile's earlier --isolated sessions to ${host === 'claude-code' ? home.claudeDir : home.codexHome}; \`hats resume <id>\` still opens them.${main.kept ? ` The originals stay at ${main.kept}.` : ''}`, ...describeLinkOutcomes(outcomes.slice(1))];
+  return [`moved this hat's earlier --isolated sessions to ${host === 'claude-code' ? home.claudeDir : home.codexHome}; \`hats resume <id>\` still opens them.${main.kept ? ` The originals stay at ${main.kept}.` : ''}`, ...describeLinkOutcomes(outcomes.slice(1))];
 }
 
-/** Tells someone whose profile used their own home where the earlier sessions are and how to reach them. */
+/** Tells someone whose hat used their own home where the earlier sessions are and how to reach them. */
 function movedAwayNotes(outcomes: readonly LinkOutcome[], host: HostId, real: RealHomes, home: HostHomes): string[] {
   const own = host === 'claude-code' ? real.claudeDir : real.codexHome;
   const name = host === 'claude-code' ? 'projects' : 'sessions';
   if (!outcomes.some((o) => o.name === name && o.action === 'relinked' && o.from === join(own, name))) return [];
   return [
-    `this profile now keeps sessions in ${host === 'claude-code' ? home.claudeDir : home.codexHome}, apart from your own ${HOST_LABEL[host]} home.`,
+    `this hat now keeps sessions in ${host === 'claude-code' ? home.claudeDir : home.codexHome}, apart from your own ${HOST_LABEL[host]} home.`,
     `  Its earlier sessions are untouched in ${own}: \`hats resume --list\` shows them and \`hats resume <id>\` opens them there.`,
-    `  One the list doesn't show: \`hats run <profile> --host ${host === 'claude-code' ? 'claude' : 'codex'} --home shared -- ${host === 'claude-code' ? '--resume' : 'resume'} <id>\`.`,
+    `  One the list doesn't show: \`hats run <hat> --host ${host === 'claude-code' ? 'claude' : 'codex'} --home shared -- ${host === 'claude-code' ? '--resume' : 'resume'} <id>\`.`,
     `  To keep using your own home, pass --home shared or set home: 'shared' in hats.config.`,
   ];
 }
 
-/** Copies folder trust from `source` into the profile's config. Returns notes. */
+/** Copies folder trust from `source` into the hat's config. Returns notes. */
 async function carryTrustIn(host: HostId, source: string, root: string): Promise<string[]> {
   if (host === 'claude-code') {
-    await syncClaudeJsonIn({ realFile: source, profileFile: join(root, '.claude.json') });
+    await syncClaudeJsonIn({ realFile: source, hatFile: join(root, '.claude.json') });
     return [];
   }
-  const result = await carryCodexTrustIn({ realConfig: source, profileConfig: join(root, 'config.toml') });
-  return result.refused.map((r) => `couldn't carry trust for ${r.path} into the profile: ${r.reason}`);
+  const result = await carryCodexTrustIn({ realConfig: source, hatConfig: join(root, 'config.toml') });
+  return result.refused.map((r) => `couldn't carry trust for ${r.path} into the hat: ${r.reason}`);
 }
 
-/** Folders the profile's own config trusts. */
+/** Folders the hat's own config trusts. */
 async function trustedFolders(host: HostId, root: string): Promise<Set<string>> {
   if (host === 'claude-code') return trustedSet((await readClaudeJson(join(root, '.claude.json'))) ?? {});
   const trust = readTrust((await readFile(join(root, 'config.toml'), 'utf8').catch(() => '')));
@@ -297,8 +298,8 @@ async function trustedFolders(host: HostId, root: string): Promise<Set<string>> 
 
 /** Writes folder trust granted in the session to `target`. */
 async function carryTrustOut(host: HostId, target: string, root: string, before: ReadonlySet<string>): Promise<{ changed: string[]; refused: { path: string; reason: string }[] }> {
-  if (host === 'claude-code') return { changed: await writeBackClaudeTrust({ realFile: target, profileFile: join(root, '.claude.json'), before }), refused: [] };
-  return writeBackCodexTrust({ realConfig: target, profileConfig: join(root, 'config.toml'), before });
+  if (host === 'claude-code') return { changed: await writeBackClaudeTrust({ realFile: target, hatFile: join(root, '.claude.json'), before }), refused: [] };
+  return writeBackCodexTrust({ realConfig: target, hatConfig: join(root, 'config.toml'), before });
 }
 
 /** Everything up to starting the host. Writes links, synced files and nothing else. */
@@ -315,17 +316,17 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     const json = await freshBuild({ ...options, repoDir }, dir, log);
     const hostStatus = json?.hosts?.[options.host];
     if (!json || !hostStatus || hostStatus.status !== 'built') {
-      throw new MissingBuildError(missingBuildMessage(options.profile, options.host, json, dir));
+      throw new MissingBuildError(missingBuildMessage(options.hat, options.host, json, dir));
     }
     return { buildJson: json, status: hostStatus };
   };
-  // The plain build says whether the profile needs Remote Control, which decides if an account applies.
+  // The plain build says whether the hat needs Remote Control, which decides if an account applies.
   let outDir = baseOutDir;
   let { buildJson, status } = await builtIn(outDir);
   const remoteControl = options.host === 'claude-code' ? buildJson.remoteControl : undefined;
   if (options.account !== undefined && !remoteControl) {
     throw new Error(
-      `Can't use account ${options.account}: "${options.profile}" doesn't need Remote Control, so it has one sign-in of its own. To choose accounts for it, set remoteControl: true in one of its hats or in the profile. You then sign in separately for each profile, account and machine.`,
+      `Can't use account ${options.account}: "${options.hat}" doesn't need Remote Control, so it has one sign-in of its own. To choose accounts for it, set remoteControl: true in one of its layers or in the hat. You then sign in separately for each hat, account and machine.`,
     );
   }
   const account = remoteControl ? (options.account ?? (await options.defaultAccount?.())) : undefined;
@@ -338,21 +339,21 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     outDir = accountOutDir(baseOutDir, account);
     if (options.rebuild === 'never') {
       // Only a launch on the account rebuilds its root, so "as it is" can be older than the plain build.
-      const existing = await readBuildJson(join(outDir, options.profile));
+      const existing = await readBuildJson(join(outDir, options.hat));
       const isCurrent = existing?.inputsHash === buildJson.inputsHash && isDeepStrictEqual(existing.inputs, buildJson.inputs);
       if (!isCurrent) {
-        throw new MissingBuildError(`Profile "${options.profile}" has ${existing ? `a build for account ${account} that doesn't match its plain one` : `no build for account ${account}`}. Launch it on ${account} once without --no-rebuild.`);
+        throw new MissingBuildError(`Hat "${options.hat}" has ${existing ? `a build for account ${account} that doesn't match its plain one` : `no build for account ${account}`}. Launch it on ${account} once without --no-rebuild.`);
       }
     }
     ({ buildJson, status } = await builtIn(outDir));
   }
 
-  const profileOut = join(outDir, options.profile);
+  const hatOut = join(outDir, options.hat);
   const cwd = resolve(options.cwd ?? process.cwd());
   const heldModel = (root: string, launcherSettings?: Readonly<Record<string, unknown>>) =>
     modelArgs({ build: buildJson, host: options.host, root, cwd, env, args: options.args ?? [], ...(launcherSettings === undefined ? {} : { launcherSettings }) });
-  await heldModel(join(profileOut, HOST_ROOT_DIR[options.host])); // Before anything is written, because it can refuse the launch.
-  const rootPath = join(profileOut, HOST_ROOT_DIR[options.host]);
+  await heldModel(join(hatOut, HOST_ROOT_DIR[options.host])); // Before anything is written, because it can refuse the launch.
+  const rootPath = join(hatOut, HOST_ROOT_DIR[options.host]);
   await mkdir(rootPath, { recursive: true });
   // The same real path every time: Claude keys its Keychain entry to the config folder.
   const root = await realpath(rootPath);
@@ -360,7 +361,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const state = options.stateDir ?? defaultStateDir(env, real.home);
   const policy: BookkeepingPolicy = options.bookkeeping ?? 'link';
   const homeNotes: string[] = [];
-  const rootId = { profile: options.profile, outDir: baseOutDir, account };
+  const rootId = { hat: options.hat, outDir: baseOutDir, account };
   const homeCtx = { real, stateDir: state, root: rootId };
   const records = policy === 'link' ? await listSessions(state) : [];
   const chosen = policy === 'link' ? await chooseHome(options, records, { repoDir, state, real, account, notes: homeNotes }) : undefined;
@@ -368,11 +369,11 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const isolated = chosen?.isolated === true;
   const syncTrust = options.syncTrust ?? (home !== undefined && !isolated);
 
-  const login = strategy.plan({ host: options.host, profile: options.profile, real, stateDir: accountStateDir(state, account), platform: options.platform ?? process.platform });
+  const login = strategy.plan({ host: options.host, hat: options.hat, real, stateDir: accountStateDir(state, account), platform: options.platform ?? process.platform });
   const links = [...login.links, ...(home ? bookkeepingLinks(options.host, home) : [])];
   if (options.host === 'claude-code') await assertLinksNotInUse(root, links);
   if (home) await createSessionHome(home, options.host);
-  if (home && records.some((r) => isLegacyIsolated(r) && r.host === options.host && r.profile === options.profile && r.account === account && resolve(r.outDir) === resolve(baseOutDir))) {
+  if (home && records.some((r) => isLegacyIsolated(r) && r.host === options.host && r.hat === options.hat && r.account === account && resolve(r.outDir) === resolve(baseOutDir))) {
     homeNotes.push(...(await moveIsolatedOut(options.host, root, resolveSessionHome('isolated', homeCtx))));
   }
   const linkOutcomes = await ensureLinks(root, links, 'launch');
@@ -419,20 +420,20 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
   const trustedBefore = trustFile === undefined ? new Set<string>() : await trustedFolders(options.host, root);
 
-  // Not part of trust sync: these come from the hats, not from your own config.
+  // Not part of trust sync: these come from the layers, not from your own config.
   if (options.host === 'claude-code') {
-    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), profileFile: join(root, '.claude.json') })));
+    notes.push(...(await syncHatMcpServers({ serversFile: join(root, CLAUDE_MCP_FILE), hatFile: join(root, '.claude.json') })));
   }
 
   if (remoteControl) {
     const email = signedInEmail(await readClaudeJson(join(root, '.claude.json')).catch(() => undefined));
-    if (account !== undefined) notes.push(`${options.profile} on account ${account} (${email ? `last signed in as ${email}` : 'no sign-in recorded yet'})`);
+    if (account !== undefined) notes.push(`${options.hat} on account ${account} (${email ? `last signed in as ${email}` : 'no sign-in recorded yet'})`);
     if (!email && strategy.name === 'per-root') {
-      notes.push(`${options.profile} needs Remote Control (set by ${remoteControl.join(', ')}), which takes a separate /login sign-in for each profile, account and machine, and again when one expires. None is recorded here yet.`);
+      notes.push(`${options.hat} needs Remote Control (set by ${remoteControl.join(', ')}), which takes a separate /login sign-in for each hat, account and machine, and again when one expires. None is recorded here yet.`);
     }
     const args = options.args ?? [];
     if ((options.resume && !options.resume.hostSessionId) || claudeArgsContinue(args)) {
-      notes.push(`this carries on an earlier conversation, which goes to ${account === undefined ? "the profile's own sign-in" : `account ${account}`} whichever account it began on`);
+      notes.push(`this carries on an earlier conversation, which goes to ${account === undefined ? "the hat's own sign-in" : `account ${account}`} whichever account it began on`);
     }
   }
 
@@ -445,7 +446,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   } else if (model.settings) settingsArgs = ['--settings', model.settings.json];
 
   const id = randomUUID();
-  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, [...hostOnlyArgs, ...model.args, ...settingsArgs], model.userArgs);
+  const { args, hostSessionId, source } = hostArgs(options, status, hatOut, id, [...hostOnlyArgs, ...model.args, ...settingsArgs], model.userArgs);
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key) && !model.dropEnv.includes(key)) childEnv[key] = value;
   if (remoteControl) {
@@ -459,7 +460,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
     if (blocking.length) notes.push(`Remote Control won't be available in this session while ${blocking.join(', ')} is set`);
   }
   childEnv[HOST_ROOT_ENV[options.host]] = root;
-  childEnv[PROFILE_ENV] = options.profile;
+  childEnv[HAT_ENV] = options.hat;
   childEnv[HOST_ENV] = options.host;
   childEnv[SESSION_ENV] = id;
   childEnv[REAL_CLAUDE_DIR_ENV] = real.claudeDir;
@@ -468,7 +469,7 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const record: SessionRecord = {
     schema: 1,
     id,
-    profile: options.profile,
+    hat: options.hat,
     host: options.host,
     cwd,
     repoDir,
@@ -514,12 +515,12 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
     }
   }
 
-  // A blind subject's root is thrown away, and what happens there says nothing about the profile.
+  // A blind subject's root is thrown away, and what happens there says nothing about the hat.
   if (prepared.record.bookkeeping !== 'none') {
     try {
-      const { repoDir, profile } = prepared.record;
+      const { repoDir, hat } = prepared.record;
       const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
-      notes.push(...(await withProfileLock(repoDir, profile, () => keepChanges({ repoDir, profile, profileOutDir: dirname(prepared.root), now: now(), catalog }))).lines);
+      notes.push(...(await withHatLock(repoDir, hat, () => keepChanges({ repoDir, hat, hatOutDir: dirname(prepared.root), now: now(), catalog }))).lines);
     } catch (error) {
       notes.push(`couldn't keep what the session changed yet; the next launch tries again: ${(error as Error).message}`);
     }
@@ -580,22 +581,22 @@ function signalNumber(signal: NodeJS.Signals): number | undefined {
 }
 
 /**
- * Reads the profile's .claude.json before the host starts and returns a function that reads it
+ * Reads the hat's .claude.json before the host starts and returns a function that reads it
  * again after the exit steps and describes the difference. Nothing is written, and a file that
  * can't be read or compared costs a note, never the launch or the host's exit code. Error text is
  * left out of the note, because a parse error can quote the file.
  */
 async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<string[]>> {
-  const profileFile = join(prepared.root, '.claude.json');
-  const failed = [`couldn't tell what the session changed in ${profileFile}.`];
-  const before = await readClaudeJson(profileFile).then((json) => json ?? {}, () => undefined);
+  const hatFile = join(prepared.root, '.claude.json');
+  const failed = [`couldn't tell what the session changed in ${hatFile}.`];
+  const before = await readClaudeJson(hatFile).then((json) => json ?? {}, () => undefined);
   return async () => {
     if (!before) return failed;
     try {
-      const after = (await readClaudeJson(profileFile)) ?? {};
+      const after = (await readClaudeJson(hatFile)) ?? {};
       let real: Record<string, unknown> | undefined;
       if (prepared.trustFile !== undefined) {
-        // What the next launch carries in: your own file, plus folder trust kept in the hats' home.
+        // What the next launch carries in: your own file, plus folder trust kept in the layers' home.
         const read = (file: string) => readClaudeJson(file).catch(() => undefined);
         const own = await read(await realTrustFile(prepared.real, 'claude-code'));
         const kept = await read(prepared.trustFile);
@@ -603,7 +604,7 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
       }
       const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
       if (!lines.length) return [];
-      return [`changed in this profile's .claude.json while the session ran (this run copied none of it to your hats or your own config):`, ...lines.map((l) => `  ${l}`)];
+      return [`changed in this hat's .claude.json while the session ran (this run copied none of it to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
     } catch {
       return failed;
     }
@@ -611,7 +612,7 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
 }
 
 /** The whole launch. Returns the host's exit code. */
-export async function runProfile(options: RunOptions): Promise<number> {
+export async function runHat(options: RunOptions): Promise<number> {
   const log = options.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const prepared = await prepareLaunch(options);
   try {
@@ -638,7 +639,7 @@ async function runPrepared(prepared: PreparedLaunch, options: RunOptions, log: (
   for (const note of finished.notes) log(`hats: ${note}`);
   for (const problem of watched?.errors ?? []) log(`hats: trust watcher: ${problem}`);
   const writtenBack = [...new Set([...(watched?.trustWrittenBack ?? []), ...finished.trustWrittenBack])].sort();
-  if (writtenBack.length) log(`hats: ${prepared.record.home === 'shared' ? `trusted in your own ${HOST_LABEL[options.host]} config too` : 'trusted for your other profiles too'}: ${writtenBack.join(', ')}`);
+  if (writtenBack.length) log(`hats: ${prepared.record.home === 'shared' ? `trusted in your own ${HOST_LABEL[options.host]} config too` : 'trusted for your other hats too'}: ${writtenBack.join(', ')}`);
   for (const line of (await changes?.()) ?? []) log(`hats: ${line}`);
   if (failure) throw failure;
   return code ?? 1;

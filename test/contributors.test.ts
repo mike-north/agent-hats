@@ -25,7 +25,7 @@ describe('build contributors', () => {
       },
     };
     const out = await tempDir();
-    const result = await build({ repoDir: FIXTURE_REPO, outDir: out, profile: 'pm', catalog: await testCatalog(), contributors: [contributor] });
+    const result = await build({ repoDir: FIXTURE_REPO, outDir: out, hat: 'pm', catalog: await testCatalog(), contributors: [contributor] });
 
     expect(seen.map((c) => [c.host, c.rootDir, c.model?.model])).toEqual([
       ['claude-code', '.claude', 'claude-sonnet-5-5'],
@@ -52,7 +52,7 @@ describe('build contributors', () => {
           ? { findings: [{ severity: 'hard', code: 'plugin-missing', message: 'linear-triage@example-plugins has no Codex build.' }] }
           : {},
     };
-    const result = await compile({ repoDir: FIXTURE_REPO, outDir: await tempDir(), profile: 'pm', catalog: await testCatalog(), contributors: [contributor] });
+    const result = await compile({ repoDir: FIXTURE_REPO, outDir: await tempDir(), hat: 'pm', catalog: await testCatalog(), contributors: [contributor] });
     expect(result.build.hosts.codex).toEqual({ status: 'skipped', reason: 'hard-finding', detail: 'linear-triage@example-plugins has no Codex build.' });
     expect(result.build.hosts['claude-code'].status).toBe('built');
     expect(result.build.findings).toContainEqual(expect.objectContaining({ code: 'plugin-missing', host: 'codex' }));
@@ -64,14 +64,14 @@ describe('build contributors', () => {
       name: 'sloppy',
       contribute: () => ({ changes: [{ type: 'write', path: '.claude/../escape.txt', content: 'x' }] }),
     };
-    const result = await compile({ repoDir: FIXTURE_REPO, outDir: await tempDir(), profile: 'pm', catalog: await testCatalog(), contributors: [contributor] });
+    const result = await compile({ repoDir: FIXTURE_REPO, outDir: await tempDir(), hat: 'pm', catalog: await testCatalog(), contributors: [contributor] });
     expect(result.build.hosts['claude-code']).toMatchObject({ status: 'skipped', reason: 'hard-finding' });
     expect(result.build.findings).toContainEqual(expect.objectContaining({ code: 'contributor-bad-path' }));
   });
 
   it('turns a contributor that throws into a hard finding for that host', async () => {
     const contributor: BuildContributor = { name: 'boom', contribute: () => Promise.reject(new Error('network down')) };
-    const result = await compile({ repoDir: FIXTURE_REPO, outDir: await tempDir(), profile: 'pm', catalog: await testCatalog(), contributors: [contributor] });
+    const result = await compile({ repoDir: FIXTURE_REPO, outDir: await tempDir(), hat: 'pm', catalog: await testCatalog(), contributors: [contributor] });
     expect(result.build.findings).toContainEqual(
       expect.objectContaining({ severity: 'hard', code: 'contributor-failed', message: 'boom failed for claude-code: network down' }),
     );
@@ -98,7 +98,7 @@ describe('contributor removes', () => {
             }
           : {},
     };
-    const result = await build({ repoDir: FIXTURE_REPO, outDir: out, profile: 'pm', catalog: await testCatalog(), contributors: [contributor] });
+    const result = await build({ repoDir: FIXTURE_REPO, outDir: out, hat: 'pm', catalog: await testCatalog(), contributors: [contributor] });
     await expect(access(stale)).rejects.toThrow();
     expect(await readFile(join(out, 'pm', '.codex', 'plugins', 'cache', 'm', 'p', 'local', 'plugin.json'), 'utf8')).toBe('{}');
     const codex = result.build.hosts.codex;

@@ -1,6 +1,6 @@
 // agent-hats subagent guard: a PreToolUse hook for Claude Code and Codex.
 //
-// Copied as-is into a compiled profile at <root>/agent-hats/subagent-guard.mjs, next to the
+// Copied as-is into a compiled hat at <root>/agent-hats/subagent-guard.mjs, next to the
 // rules file subagent-guard.rules.json that agent-hats writes for that host. Plain ESM with
 // no dependencies, because it runs from the compiled root under whatever `node` is on PATH.
 //
@@ -98,11 +98,11 @@ export function checkRules(rules) {
 
 function applyTypeRules(rules, agentType, toolName) {
   if (!Object.hasOwn(rules.types, agentType)) {
-    return deny(`subagent type "${agentType}" is not declared by profile "${rules.profile}", so all its tool calls are blocked.`);
+    return deny(`subagent type "${agentType}" is not declared by hat "${rules.hat}", so all its tool calls are blocked.`);
   }
   for (const pattern of rules.types[agentType].deny) {
     if (patternMatches(pattern, toolName, rules.host)) {
-      return deny(`subagent type "${agentType}" may not use ${toolName} in profile "${rules.profile}" (rule "${pattern}").`);
+      return deny(`subagent type "${agentType}" may not use ${toolName} in hat "${rules.hat}" (rule "${pattern}").`);
     }
   }
   return ALLOW;
@@ -174,8 +174,8 @@ export function stateRoot(env = process.env) {
   return join(base, 'agent-hats', 'subagent-guard');
 }
 
-export function sessionDir(root, host, profile, sessionId) {
-  return join(root, keyOf(`${host}\0${profile}`), keyOf(sessionId));
+export function sessionDir(root, host, hat, sessionId) {
+  return join(root, keyOf(`${host}\0${hat}`), keyOf(sessionId));
 }
 
 /**
@@ -237,10 +237,10 @@ function writeOnce(path, content) {
 }
 
 /** Records a lifecycle event. Never throws. */
-export function recordLifecycle(event, input, { root, profile, host, now = Date.now() }) {
+export function recordLifecycle(event, input, { root, hat, host, now = Date.now() }) {
   try {
     if (!isObject(input) || typeof input.session_id !== 'string' || input.session_id.length === 0) return;
-    const dir = sessionDir(root, host, profile, input.session_id);
+    const dir = sessionDir(root, host, hat, input.session_id);
     if (event === 'SessionEnd') {
       rmSync(dir, { recursive: true, force: true });
       return;
@@ -263,9 +263,9 @@ export function recordLifecycle(event, input, { root, profile, host, now = Date.
 const PRUNE_AFTER_MS = 7 * 24 * 3600 * 1000;
 function pruneOldSessions(root, now) {
   try {
-    for (const profileKey of readdirSync(root)) {
-      for (const sessionKey of readdirSync(join(root, profileKey))) {
-        const dir = join(root, profileKey, sessionKey);
+    for (const hatKey of readdirSync(root)) {
+      for (const sessionKey of readdirSync(join(root, hatKey))) {
+        const dir = join(root, hatKey, sessionKey);
         if (now - statSync(dir).mtimeMs > PRUNE_AFTER_MS) rmSync(dir, { recursive: true, force: true });
       }
     }
@@ -280,7 +280,7 @@ export function decideWithState(input, rules, { root, now = Date.now() }) {
   if (!rules.canary || caller === undefined) return base;
   let dir;
   try {
-    dir = sessionDir(root, rules.host, rules.profile, input.session_id);
+    dir = sessionDir(root, rules.host, rules.hat, input.session_id);
     // Making the folder here proves the state root is writable, so a broken root can't hide
     // subagent starts (SubagentStart can't block, so it can't report a failed write).
     mkdirSync(dir, { recursive: true });
@@ -308,7 +308,7 @@ export function main({ rulesPath, mode = 'PreToolUse', readStdin = () => readFil
       if (EVENTS.includes(mode)) {
         const rules = JSON.parse(readFileSync(rulesPath, 'utf8'));
         if (!checkRules(rules)) {
-          recordLifecycle(mode, JSON.parse(readStdin()), { root: stateRoot(env), profile: rules.profile, host: rules.host, now });
+          recordLifecycle(mode, JSON.parse(readStdin()), { root: stateRoot(env), hat: rules.hat, host: rules.host, now });
         }
       }
     } catch {

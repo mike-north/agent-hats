@@ -71,13 +71,13 @@ describe('extractAllowlisted', () => {
 });
 
 describe('mergeAllowlisted', () => {
-  it("leaves the profile's own keys and its own login alone, and trust only grows", () => {
-    const profile = {
+  it("leaves the hat's own keys and its own login alone, and trust only grows", () => {
+    const hat = {
       oauthAccount: { emailAddress: 'profile-login@example.com' },
       userID: 'profile-user',
       projects: { '/work/untrusted': { hasTrustDialogAccepted: true, lastCost: 9 } },
     };
-    const { result, changed } = mergeAllowlisted(profile, extractAllowlisted(realFixture()));
+    const { result, changed } = mergeAllowlisted(hat, extractAllowlisted(realFixture()));
     expect(changed).toBe(true);
     expect(result.oauthAccount).toEqual({ emailAddress: 'profile-login@example.com' });
     expect(result.userID).toBe('profile-user');
@@ -103,14 +103,14 @@ describe('syncClaudeJsonIn', () => {
     const stateFile = join(dir, 'state', 'login', 'pm', 'claude-code', '.claude.json');
     await mkdir(join(dir, 'root'), { recursive: true });
     await mkdir(join(dir, 'state', 'login', 'pm', 'claude-code'), { recursive: true });
-    const profileFile = join(dir, 'root', '.claude.json');
-    await symlink(stateFile, profileFile);
+    const hatFile = join(dir, 'root', '.claude.json');
+    await symlink(stateFile, hatFile);
 
-    const result = await syncClaudeJsonIn({ realFile, profileFile });
+    const result = await syncClaudeJsonIn({ realFile, hatFile });
     expect(result.wrote).toBe(true);
     expect(result.trustedFolders).toEqual(['/work/a']);
-    expect((await lstat(profileFile)).isSymbolicLink()).toBe(true);
-    expect(await readlink(profileFile)).toBe(stateFile);
+    expect((await lstat(hatFile)).isSymbolicLink()).toBe(true);
+    expect(await readlink(hatFile)).toBe(stateFile);
     const written = JSON.parse(await readFile(stateFile, 'utf8'));
     expect(written.projects['/work/a'].hasTrustDialogAccepted).toBe(true);
     expect(written.mcpServers).toBeUndefined();
@@ -119,7 +119,7 @@ describe('syncClaudeJsonIn', () => {
 
   it('does nothing when there is no real file', async () => {
     const dir = await temp();
-    const result = await syncClaudeJsonIn({ realFile: join(dir, 'missing.json'), profileFile: join(dir, 'p.json') });
+    const result = await syncClaudeJsonIn({ realFile: join(dir, 'missing.json'), hatFile: join(dir, 'p.json') });
     expect(result).toEqual({ wrote: false, trustedFolders: [] });
   });
 });
@@ -135,12 +135,12 @@ describe('writeBackClaudeTrust', () => {
     const realFile = join(dir, '.claude.json');
     await symlink(realTarget, realFile);
 
-    const profileFile = join(dir, 'profile.json');
+    const hatFile = join(dir, 'layer.json');
     await writeFile(
-      profileFile,
+      hatFile,
       JSON.stringify({
         oauthAccount: { emailAddress: 'profile-login@example.com' },
-        mcpServers: { profileOnly: { command: 'p' } },
+        mcpServers: { hatOnly: { command: 'p' } },
         projects: {
           '/work/new': { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, allowedTools: ['Bash'] },
           '/work/untrusted': { hasTrustDialogAccepted: true },
@@ -150,7 +150,7 @@ describe('writeBackClaudeTrust', () => {
       }),
     );
 
-    const grants = await writeBackClaudeTrust({ realFile, profileFile });
+    const grants = await writeBackClaudeTrust({ realFile, hatFile });
     expect(grants).toEqual(['/work/new', '/work/untrusted']);
     expect((await lstat(realFile)).isSymbolicLink()).toBe(true);
     expect((await stat(realTarget)).mode & 0o777).toBe(0o640);
@@ -167,9 +167,9 @@ describe('writeBackClaudeTrust', () => {
     const realFile = join(dir, 'real.json');
     const text = JSON.stringify(realFixture());
     await writeFile(realFile, text);
-    const profileFile = join(dir, 'p.json');
-    await writeFile(profileFile, JSON.stringify({ projects: { '/work/a': { hasTrustDialogAccepted: true } } }));
-    expect(await writeBackClaudeTrust({ realFile, profileFile })).toEqual([]);
+    const hatFile = join(dir, 'p.json');
+    await writeFile(hatFile, JSON.stringify({ projects: { '/work/a': { hasTrustDialogAccepted: true } } }));
+    expect(await writeBackClaudeTrust({ realFile, hatFile })).toEqual([]);
     expect(await readFile(realFile, 'utf8')).toBe(text);
   });
 

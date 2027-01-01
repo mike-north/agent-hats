@@ -1,5 +1,5 @@
 /**
- * Embedded plugins: whole plugins kept inside a hat or profile folder, at `plugins/<name>/`.
+ * Embedded plugins: whole plugins kept inside a layer folder, at `plugins/<name>/`.
  *
  * Unlike the layer's own `skills/`, `agents/` and so on, which go straight into the root like a user's
  * own (src/content/), each embedded plugin stays a plugin: it keeps its name, manifest and version, and

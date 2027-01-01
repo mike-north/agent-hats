@@ -8,12 +8,12 @@ import { readTextIfExists } from '../sync/fsutil.ts';
 export type Env = Readonly<Record<string, string | undefined>>;
 
 /**
- * Env vars the launcher sets in every session so a nested `hats run` (from inside a profile
- * session, or from an orchestrator) still finds the person's real homes, not the profile root it runs in.
+ * Env vars the launcher sets in every session so a nested `hats run` (from inside a hat
+ * session, or from an orchestrator) still finds the person's real homes, not the hat root it runs in.
  */
 export const REAL_CLAUDE_DIR_ENV = 'AGENT_HATS_REAL_CLAUDE_DIR';
 export const REAL_CODEX_HOME_ENV = 'AGENT_HATS_REAL_CODEX_HOME';
-export const PROFILE_ENV = 'AGENT_HATS_PROFILE';
+export const HAT_ENV = 'AGENT_HATS_HAT';
 export const HOST_ENV = 'AGENT_HATS_HOST';
 export const SESSION_ENV = 'AGENT_HATS_SESSION';
 
@@ -39,17 +39,17 @@ function absolute(path: string, home: string): string {
 }
 
 /**
- * Resolves the person's real homes. Inside a profile session the ambient CLAUDE_CONFIG_DIR /
- * CODEX_HOME are the profile's, so the AGENT_HATS_REAL_* vars the launcher set win.
+ * Resolves the person's real homes. Inside a hat session the ambient CLAUDE_CONFIG_DIR /
+ * CODEX_HOME are the hat's, so the AGENT_HATS_REAL_* vars the launcher set win.
  */
 export async function resolveRealHomes(env: Env, home = env.HOME ?? homedir()): Promise<RealHomes> {
-  const insideProfile = !!env[PROFILE_ENV];
-  const claudeRaw = env[REAL_CLAUDE_DIR_ENV] ?? (insideProfile ? undefined : env.CLAUDE_CONFIG_DIR);
-  const codexRaw = env[REAL_CODEX_HOME_ENV] ?? (insideProfile ? undefined : env.CODEX_HOME);
+  const insideHat = !!env[HAT_ENV];
+  const claudeRaw = env[REAL_CLAUDE_DIR_ENV] ?? (insideHat ? undefined : env.CLAUDE_CONFIG_DIR);
+  const codexRaw = env[REAL_CODEX_HOME_ENV] ?? (insideHat ? undefined : env.CODEX_HOME);
   const claudeDir = claudeRaw ? absolute(claudeRaw, home) : join(home, '.claude');
   const codexHome = codexRaw ? absolute(codexRaw, home) : join(home, '.codex');
 
-  let sqliteHome: string | undefined = insideProfile ? undefined : env.CODEX_SQLITE_HOME;
+  let sqliteHome: string | undefined = insideHat ? undefined : env.CODEX_SQLITE_HOME;
   let store: string | undefined;
   const configText = await readTextIfExists(join(codexHome, 'config.toml'));
   if (configText?.trim()) {
@@ -78,11 +78,11 @@ export function stateDir(env: Env, home = env.HOME ?? homedir()): string {
 }
 
 /**
- * Where a profile's per-root login lives, outside the compiled cache, so a rebuild (or a host that
+ * Where a hat's per-root login lives, outside the compiled cache, so a rebuild (or a host that
  * stops being built) never signs it out. Linked into the root at every launch.
  */
-export function loginStateDir(state: string, profile: string, host: HostId): string {
-  return join(state, 'login', profile, host);
+export function loginStateDir(state: string, hat: string, host: HostId): string {
+  return join(state, 'login', hat, host);
 }
 
 /** Output folder: --out, then AGENT_HATS_OUT, then <repo>/out (the compiler CLI's default). */
@@ -90,6 +90,6 @@ export function resolveOutDir(options: { out?: string; repoDir: string; env: Env
   return resolve(options.out ?? options.env.AGENT_HATS_OUT ?? join(options.repoDir, 'out'));
 }
 
-export function profileRoot(outDir: string, profile: string, host: HostId): string {
-  return join(outDir, profile, HOST_ROOT_DIR[host]);
+export function hatRoot(outDir: string, hat: string, host: HostId): string {
+  return join(outDir, hat, HOST_ROOT_DIR[host]);
 }

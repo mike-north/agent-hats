@@ -11,19 +11,19 @@ export interface SubagentGuardOptions {
  * Pass to compile({ contributors }). For each built host, reads every layer's subagents.json,
  * and when any layer declares subagent types, adds the guard script, its rules file and a
  * PreToolUse hook on every tool. Invalid declarations and layers that disable hooks are hard
- * findings, so a profile never builds with its limits quietly missing.
+ * findings, so a hat never builds with its limits quietly missing.
  */
 export function createSubagentGuardContributor(options: SubagentGuardOptions = {}): BuildContributor {
   return {
     name: 'subagent-guard',
     async contribute(ctx) {
-      const { merged, findings } = await collectSubagentLimits(ctx.profile.layers);
+      const { merged, findings } = await collectSubagentLimits(ctx.hat.layers);
       const result = generateSubagentGuard({
         host: ctx.host,
-        profile: ctx.profile.name,
-        inputsHash: ctx.profile.inputsHash,
+        hat: ctx.hat.name,
+        inputsHash: ctx.hat.inputsHash,
         merged,
-        layers: ctx.profile.layers,
+        layers: ctx.hat.layers,
         capture: options.capture ?? false,
       });
       return { ...result, findings: [...findings.map((f) => ({ ...f, host: f.host ?? ctx.host })), ...(result.findings ?? [])] };
