@@ -50,7 +50,8 @@ export default defineLayer({ name: 'release-pm', hat: true, layers: ['pm'], inst
 ```
 
 `release-pm` gets everything `pm` has: what it builds on, what you wrote in its folder, and the
-changes your sessions made while wearing it, saved approvals included. Nothing goes the other way.
+changes your sessions made while wearing it, saved approvals included, once `hats run` or `hats build`
+has kept them in `pm`. Nothing goes the other way.
 
 Each layer comes after everything it builds on, and once, however many layers list it. The hat you
 launch is always last. Where that means a list can't be kept in the order you wrote it, the build says

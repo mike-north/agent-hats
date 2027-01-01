@@ -96,7 +96,8 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
       }
       const session = sessionPick(hat, host);
       const { pick, refused } = pickedModel(host, session.settings, chosen.choice, band);
-      const file = `${LOCAL_FILES[host].settings}${session.from === undefined || session.from.kind === 'hat' ? '' : ` in layers/${session.from.name}`}`;
+      const from = session.from(pick.model);
+      const file = `${LOCAL_FILES[host].settings}${from === undefined || from.kind === 'hat' ? '' : ` in layers/${from.name}`}`;
       model = { choice: chosen.choice, pick, band };
       const found = (code: string, message: string) => findings.push({ severity: 'soft', code, message: `${message} It is in ${file}.`, host, layer: hat.name });
       if (describeEntry(pick) !== describeEntry(chosen.choice)) found('model-picked-in-session', `${describeEntry(pick)} was picked in a session and is used instead of ${describeEntry(chosen.choice)}.`);
@@ -236,7 +237,7 @@ async function buildHost(
   const settings = merged.settings;
   if (host === 'codex') findings.push(...dropStranded(hat, settings));
   if (model === undefined) dropPickedDefaults(settings);
-  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band, sessionPick(hat, host).settings));
+  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band, sessionPick(hat, host).near));
   const prompt = applySystemPrompt(host, hat, settings, settingsSources);
   findings.push(...prompt.findings);
   if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });

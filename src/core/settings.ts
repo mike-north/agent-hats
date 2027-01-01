@@ -120,9 +120,9 @@ const CLAUDE_SETTINGS_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
 /**
  * Writes the band's choice into the merged settings, first in the file. A layer that set the keys
  * the band owns gets a soft `model-set-in-settings` finding and its value is replaced. `pick` is what a
- * session chose instead (pickedModel in band.ts), and `picked` the settings it is from (sessionPick there).
+ * session chose instead (pickedModel in band.ts), and `near` the layers whose picks count (sessionPick there).
  */
-export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice, band: ModelBand = [choice], picked: Readonly<Obj> = {}): Finding[] {
+export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sources: readonly SettingsSource[], pick: ModelChoice = choice, band: ModelBand = [choice], near?: ReadonlySet<string>): Finding[] {
   const findings: Finding[] = [];
   const flag = (source: SettingsSource, path: string, why: string) =>
     findings.push({
@@ -152,7 +152,16 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
 
   // Claude keeps an effort for each model, so a session may have set some for models other than the pick.
   const effortIn = (all: unknown, model: string): unknown => (isRecord(all) && isRecord(all[model]) ? all[model].effortLevel : undefined);
-  const sessionEffort = (model: string): unknown => effortIn(picked.modelSettings, model);
+  /** The nearest effort for a model the band's choice isn't about, passing over sessions' picks from below the band. */
+  const nearest = (model: string): { effort: unknown; session: boolean } | undefined => {
+    for (const source of [...sources].reverse()) {
+      const session = effortIn(source.session?.modelSettings, model);
+      if (session !== undefined && near !== undefined && !near.has(source.layer ?? '')) continue;
+      const effort = session ?? effortIn(source.settings.modelSettings, model);
+      if (effort !== undefined) return { effort, session: session !== undefined };
+    }
+    return undefined;
+  };
   const inSessions = new Set(sources.flatMap(({ session }) => Object.keys(isRecord(session?.modelSettings) ? session.modelSettings : {}).filter((model) => effortIn(session?.modelSettings, model) !== undefined)));
   for (const source of sources) {
     if (source.settings.model !== undefined && source.session?.model === undefined) flag(source, 'model', "the hat's model band decides it, so that value is replaced.");
@@ -182,11 +191,13 @@ export function applyModel(host: HostId, settings: Obj, choice: ModelChoice, sou
     else delete settings.modelSettings;
   };
   for (const model of inSessions) {
-    const effort = sessionEffort(model);
-    setEffort(model, typeof effort === 'string' && inBand({ model, effort }, band) ? effort : bandEffort(model, choice, band));
+    const found = nearest(model);
+    const effort = found?.effort;
+    const kept = typeof effort === 'string' && (!found!.session || inBand({ model, effort }, band));
+    setEffort(model, kept ? effort : bandEffort(model, choice, band));
   }
   setEffort(choice.model, choice.effort);
-  if (pick.effort !== undefined || sessionEffort(baseModel(pick.model)) !== undefined) setEffort(baseModel(pick.model), pick.effort);
+  if (pick.effort !== undefined || nearest(baseModel(pick.model))?.session) setEffort(baseModel(pick.model), pick.effort);
   return findings;
 }
 

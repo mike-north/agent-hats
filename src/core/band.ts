@@ -11,25 +11,29 @@ export function acceptedBand(hat: Pick<ResolvedHat, 'layers'>): ModelBand | unde
 
 /**
  * The model settings sessions left in the hat and in the hats it builds on, the nearest winning, down to
- * the layer whose band counts: a pick further down was made under a band this one replaces. `from` holds the pick.
+ * the layer whose band counts: a pick further down was made under a band this one replaces. `near` names those
+ * layers, and `from` gives the one that holds the pick of a model.
  */
-export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId): { settings: Obj; from?: LoadedLayer } {
+export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId): { settings: Obj; near: ReadonlySet<string>; from: (model: string) => LoadedLayer | undefined } {
   const from = Math.max(0, hat.layers.findLastIndex((layer) => layer.modelBand !== undefined));
   const settings: Record<string, unknown> = {};
   const efforts: Record<string, unknown> = {};
-  let model: LoadedLayer | undefined;
-  let effort: LoadedLayer | undefined;
-  for (const layer of hat.layers.slice(from)) {
+  let modelFrom: LoadedLayer | undefined;
+  let effortFrom: LoadedLayer | undefined;
+  const effortsFrom = new Map<string, LoadedLayer>();
+  const layers = hat.layers.slice(from);
+  for (const layer of layers) {
     const session = layer.sessionSettings?.[host] ?? {};
-    if (session.model !== undefined) [settings.model, model] = [session.model, layer];
-    if (session.model_reasoning_effort !== undefined) [settings.model_reasoning_effort, effort] = [session.model_reasoning_effort, layer];
+    if (session.model !== undefined) [settings.model, modelFrom] = [session.model, layer];
+    if (session.model_reasoning_effort !== undefined) [settings.model_reasoning_effort, effortFrom] = [session.model_reasoning_effort, layer];
     if (!isObj(session.modelSettings)) continue;
-    effort = layer;
-    for (const [name, entry] of Object.entries(session.modelSettings)) efforts[name] = { ...(isObj(efforts[name]) ? efforts[name] : {}), ...(isObj(entry) ? entry : {}) };
+    for (const [name, entry] of Object.entries(session.modelSettings)) {
+      if (isObj(entry) && entry.effortLevel !== undefined) effortsFrom.set(name, layer);
+      efforts[name] = { ...(isObj(efforts[name]) ? efforts[name] : {}), ...(isObj(entry) ? entry : {}) };
+    }
   }
   if (Object.keys(efforts).length > 0) settings.modelSettings = efforts;
-  const layer = model ?? effort;
-  return { settings, ...(layer === undefined ? {} : { from: layer }) };
+  return { settings, near: new Set(layers.map((l) => l.name)), from: (model) => modelFrom ?? effortFrom ?? effortsFrom.get(baseModel(model)) };
 }
 
 export type HostModelResult =

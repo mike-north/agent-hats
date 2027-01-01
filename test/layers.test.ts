@@ -156,6 +156,10 @@ describe('a hat built on another hat', () => {
     const sonnet = async (hat: string) => JSON.parse(fileOf(await compiled(repo, hat), '.claude/settings.json')).modelSettings['claude-sonnet-5-5'];
     expect(await sonnet('lead')).toEqual({ effortLevel: 'low' });
     expect(await sonnet('own')).toBeUndefined();
+    await writeFile(join(repo, 'layers/own/settings.claude-code.json'), efforts({ effortLevel: 'medium' }));
+    await writeFile(join(repo, 'layers/lead/settings.claude-code.json'), efforts({ effortLevel: 'medium' }));
+    expect(await sonnet('own')).toEqual({ effortLevel: 'medium' });
+    expect(await sonnet('lead')).toEqual({ effortLevel: 'medium' });
     expect(await sonnet('top')).toEqual({ other: 1 });
   });
 
