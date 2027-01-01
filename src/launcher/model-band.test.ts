@@ -105,6 +105,24 @@ describe('the settings files Claude reads', () => {
     expect(await asked()).toBe('medium');
   });
 
+  it('holds the effort in a new worktree, whatever is checked out there', async () => {
+    await put('repo/.claude/settings.json', effort('low'));
+    for (const args of [['--worktree', 'x'], ['--worktree=x'], ['-w', 'x'], ['-pw', 'x']]) {
+      const { settings, notes } = await launch('claude-code', args);
+      expect(JSON.parse(settings!.json), args[0]).toEqual({ env: { CLAUDE_CODE_EFFORT_LEVEL: 'medium' } });
+      expect(notes).toHaveLength(1);
+    }
+    expect((await launch('claude-code', ['--', '-w'])).settings).toBeUndefined();
+  });
+
+  it("doesn't start a background session that would need a copy of the person's settings file", async () => {
+    await put('repo/packages/a/mine.json', { theme: 'dark' });
+    expect((await launch('claude-code', ['--bg', '--settings', 'mine.json'])).settings).toBeUndefined();
+    await put('repo/packages/a/.claude/settings.json', effort('low'));
+    await expect(launch('claude-code', ['--bg', '--settings', 'mine.json'])).rejects.toThrow(/background session.*Nothing was started/);
+    expect((await launch('claude-code', ['--bg', '--settings', '{"theme":"dark"}'])).settings?.secret).toBe(false);
+  });
+
   it("notes a model mapped to another id, and leaves text that looks like a flag alone", async () => {
     await put('repo/packages/a/.claude/settings.json', { modelOverrides: { 'claude-sonnet-5-5': 'some-id' } });
     const { notes, userArgs } = await launch('claude-code', ['--append-system-prompt', '--model=x is a flag']);

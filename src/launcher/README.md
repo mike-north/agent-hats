@@ -62,9 +62,9 @@ one too, starts on one of them (`model-band.ts`):
 `opus` and the like stand for the band's model of that family. The result is passed as `--model` and
 `--effort`, or `-c` for Codex, which beat a repo's settings. Claude gets one `--settings` as well when
 settings hold an effort variable (`CLAUDE_CODE_EFFORT_LEVEL`), fallback models or a model mapping
-(`modelOverrides`) outside the band; it
+(`modelOverrides`) outside the band, and for `--worktree`, whose settings aren't known yet; it
 includes your own `--settings`; when that was a file, it goes in a private temporary file that is
-removed when the session ends.
+removed when the session ends, so a background session (`--bg`) that needs one isn't started.
 
 Only the start is held. `/model` and `/effort` work as usual during a session. Not covered: subagents
 with a model of their own, managed settings, a provider's own model id that

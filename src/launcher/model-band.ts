@@ -10,10 +10,11 @@
  * - Codex's -c beats a project's config.toml and -p, on `codex resume` too; -m, --effort and a later -c beat it.
  *   A review runs on `review_model` when something sets it, and --oss on a local default unless -m is given.
  * - Claude reads settings.json only in the folder it runs in, and settings.local.json there and, stronger, at
- *   the repository's root. In a linked worktree that root is the main checkout's.
+ *   the repository's root. In a linked worktree that root is the main checkout's. With --worktree it reads the
+ *   settings.json checked out at the new worktree's root, which can't be known before.
  */
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { bandEffort, baseModel, describeEntry, inBand } from '../core/band.ts';
 import type { BuildJson, Effort, HostId, ModelBand, ModelChoice } from '../types.ts';
@@ -146,24 +147,25 @@ async function projectFolders(start: string): Promise<string[]> {
   }
 }
 
-/** The main checkout of a linked worktree whose `.git` is this file. */
+/** The main checkout of a linked worktree whose `.git` is this file. None for a bare repository. */
 async function mainCheckout(gitFile: string): Promise<string | undefined> {
   try {
     const gitDir = /^gitdir: (.+)$/m.exec(await readFile(gitFile, 'utf8'))?.[1];
     if (gitDir === undefined) return undefined;
     const own = resolve(dirname(gitFile), gitDir.trim());
-    return dirname(resolve(own, (await readFile(join(own, 'commondir'), 'utf8')).trim()));
+    const common = resolve(own, (await readFile(join(own, 'commondir'), 'utf8')).trim());
+    return basename(common) === '.git' ? dirname(common) : undefined;
   } catch {
     return undefined; // A plain repository, or a submodule.
   }
 }
 
 /** The project settings files Claude reads for a session in `cwd`, strongest first. `sources` is --setting-sources. */
-async function claudeProjectFiles(cwd: string, sources: string | undefined): Promise<string[]> {
+async function claudeProjectFiles(cwd: string, sources: string | undefined, newWorktree: boolean): Promise<string[]> {
   const reads = (name: string): boolean => sources === undefined || sources.split(',').some((s) => s.trim() === name);
   const root = (await projectFolders(cwd)).at(-1)!;
   const local = [...new Set([(await mainCheckout(join(root, '.git'))) ?? root, cwd])].map((dir) => join(dir, '.claude', 'settings.local.json'));
-  return [...(reads('local') ? local : []), ...(reads('project') ? [join(cwd, '.claude', 'settings.json')] : [])];
+  return [...(reads('local') ? local : []), ...(reads('project') ? [join(newWorktree ? root : cwd, '.claude', 'settings.json')] : [])];
 }
 
 /** A settings file that can't be used is left to the host to complain about. */
@@ -194,7 +196,10 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   // From the strongest to the weakest.
   const layers: { from: string; settings: Obj; explicit?: boolean }[] = own === undefined ? [] : [{ from: '--settings', settings: own, explicit: true }];
   const sources = last(takeOptions(rest, { '--setting-sources': 'sources' }).values, 'sources');
-  for (const file of await claudeProjectFiles(cwd, sources)) {
+  const end = rest.indexOf('--');
+  const flags = end === -1 ? rest : rest.slice(0, end);
+  const newWorktree = flags.some((arg) => /^(--worktree(=|$)|-[a-zA-Z]*w)/.test(arg));
+  for (const file of await claudeProjectFiles(cwd, sources, newWorktree)) {
     const settings = await readObj(file, JSON.parse);
     if (settings) layers.push({ from: file, settings });
   }
@@ -224,7 +229,7 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   const all = [...layers, { from: 'the profile', settings: (await readObj(join(options.root, 'settings.json'), JSON.parse)) ?? {} }];
   const overlay: Obj = {};
   const strongest = all.map(({ settings }) => envOf(settings, EFFORT_ENV)).find((value) => value !== undefined);
-  if (strongest !== undefined && use.effort !== undefined && strongest !== use.effort) overlay.env = { ...(isObj(own?.env) ? own.env : {}), [EFFORT_ENV]: use.effort };
+  if (use.effort !== undefined && (newWorktree || (strongest !== undefined && strongest !== use.effort))) overlay.env = { ...(isObj(own?.env) ? own.env : {}), [EFFORT_ENV]: use.effort };
 
   // What Claude turns to when the model is overloaded.
   const accepted = (model: string): string | undefined => inBand({ model }, band)?.model;
@@ -261,6 +266,10 @@ async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs):
   }
   // One that can't be read is left for Claude to complain about.
   if (Object.keys(overlay).length === 0 || (given !== undefined && own === undefined)) return { args, userArgs: rest, dropEnv, notes };
+  // It reads the file after hats has exited and removed it, and again on every restart.
+  if (given !== undefined && !isInlineJson(given) && flags.some((arg) => arg === '--bg' || arg === '--background')) {
+    throw new Error(`"${build.profile}" has to add the effort or models it accepts to your --settings file, and can't for a background session. Pass the settings as JSON text instead, or leave out --bg. Nothing was started.`);
+  }
   const settings = { json: JSON.stringify({ ...options.launcherSettings, ...own, ...overlay }), secret: given !== undefined && !isInlineJson(given) };
   return { args, settings, userArgs: settingsArg.rest, dropEnv, notes };
 }
