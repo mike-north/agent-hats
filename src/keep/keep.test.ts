@@ -658,13 +658,20 @@ describe('copies of one hat', () => {
     expect((await buildOne('pm', other)).kept).toBeUndefined();
     expect((await buildOne()).kept!.join()).toMatch(/skill z.*hook|hook.*skill z/);
     await buildOne('pm', other);
-    // Also when one takes the place of another. The rest doesn't wait.
-    await editJson('pm/.claude/settings.json', (s) => (s.hooks = hook('"$CLAUDE_CONFIG_DIR/skills/z/new.sh"')));
-    await writeFile(join(out, 'pm/.claude/settings.json'), `${JSON.stringify(JSON.parse(await inOut('pm/.claude/settings.json')), null, 2)}\n`);
-    expect((await buildOne('pm', other)).kept).toBeUndefined();
-    await buildOne();
-    await writeFile(join(out, 'pm/.claude/settings.json'), (await inOut('pm/.claude/settings.json')).replace('{', '{\n  "language": "fr",'));
-    expect((await buildOne('pm', other)).kept!.join()).toContain('setting language');
+    // Also when one takes the place of another. The rest goes in by its time: what comes after it is newer.
+    await editJson('pm/.claude/settings.json', (s) => Object.assign(s, { hooks: hook('"$CLAUDE_CONFIG_DIR/skills/z/new.sh"'), env: { TONE: 'older' } }));
+    await utimes(join(out, 'pm/.claude/settings.json'), new Date(), new Date(Date.now() + 5_000));
+    await editJson('.accounts/work/pm/.claude/settings.json', (s) => (s.env.TONE = 'newer'));
+    await utimes(join(other, 'pm/.claude/settings.json'), new Date(), new Date(Date.now() + 10_000));
+    await buildOne('pm', other);
+    const now = async (to: string) => JSON.parse(await readFile(join(to, 'pm/.claude/settings.json'), 'utf8'));
+    expect(JSON.stringify((await now(other)).hooks)).toContain('g.sh');
+    for (const to of [out, other]) {
+      await buildOne('pm', to);
+      expect((await now(to)).env.TONE).toBe('newer');
+      expect(JSON.stringify((await now(to)).hooks)).toMatch(/new\.sh/);
+      expect(JSON.stringify((await now(to)).hooks)).not.toContain('g.sh');
+    }
   });
 
   it('leaves servers to the copy they were changed in, since no file says when that was', async () => {

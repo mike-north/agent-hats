@@ -45,6 +45,8 @@ export interface KeepOptions {
   periodWritten?: boolean;
   /** Only this host's settings file. */
   settingsOf?: HostId;
+  /** The copy's files aren't taken in yet, so a hook or other setting that may run one of them isn't either. */
+  withoutFiles?: true;
 }
 
 interface FileWrite {
@@ -143,6 +145,8 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     added: new Set((await readChanges(hatDir)).filter((e) => e.kept && e.action === 'added').map((e) => `${e.kind}:${e.in}`)),
     seen: new Map(),
   };
+
+  if (options.withoutFiles) for (const host of HOST_IDS) await holdBack(ctx, host);
 
   const groups: Group[] = [];
   for (const host of HOST_IDS) {
@@ -315,6 +319,41 @@ function settingEntry(host: HostId, change: SettingChange, before: Obj): NewEntr
   const action = change.type === 'set' ? (change.had ? 'changed' : 'added') : change.type === 'add' ? 'added' : 'removed';
   if (top === 'permissions' && second !== undefined && 'entry' in change) return { host, kind: 'permission', name: second, ...entry, action, kept: true };
   return { host, kind: top === 'hooks' && second !== 'state' ? 'hook' : 'setting', name: change.path.join('.'), ...entry, action, kept: true };
+}
+
+/**
+ * Compares a settings file as if new settings that name its root weren't there. They stay new, so that the copy's own
+ * turn finds them, together with the files they may run.
+ */
+async function holdBack(ctx: Ctx, host: HostId): Promise<void> {
+  const path = comparedText(host).settings;
+  const was = ctx.asBuilt.text[path];
+  const now = await rootBytes(ctx, path);
+  if (was === undefined || now === undefined) return;
+  let before: Obj;
+  let after: Obj;
+  try {
+    [before, after] = [parseSettings(host, was), parseSettings(host, text(now))];
+  } catch {
+    return; // changedSettings() deals with it.
+  }
+  // A text in a list, such as a permission or a folder, runs nothing.
+  const names = (value: unknown): boolean => /CLAUDE_CONFIG_DIR|CODEX_HOME/.test(JSON.stringify(value)) || JSON.stringify(value).includes(ctx.out);
+  const held = diffSettings(before, after).filter((c) => (c.type === 'set' && names(c.value)) || (c.type === 'add' && isObj(c.entry) && names(c.entry)));
+  if (held.length === 0) return;
+  for (const { path: at } of held) {
+    // All of one hook event, server or the like, since an edit also took the old one out.
+    const [top, name] = at as [string, string | undefined];
+    const table = after[top];
+    const [parent, was, key] = name !== undefined && isObj(table) && !WHOLE.includes(top) ? [table, valueAt(before, [top]), name] : [after, before, top];
+    const old = valueAt(isObj(was) ? was : {}, [key]);
+    if (old === undefined) delete parent[key];
+    else parent[key] = old;
+    if (isEmpty(table) && before[top] === undefined) delete after[top];
+  }
+  const [comment] = was.split('\n') as [string];
+  const rest = host === 'claude-code' ? JSON.stringify(after, null, 2) : `${hasComment(was, text(now)) ? `${comment}\n` : ''}${stringifyToml(after)}`;
+  ctx.seen.set(path, bytes(`${rest}\n`));
 }
 
 async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefined> {

@@ -16,17 +16,14 @@ async function copiesOf(hatOutDir: string): Promise<string[]> {
   return [...new Set([join(base, hat), ...accounts.sort().map((name) => join(base, ACCOUNTS_DIR, name, hat)), hatOutDir])];
 }
 
-/** Lines of settings that name the root they are in. */
-const namingRoot = (settings: string, hatOutDir: string): string[] => settings.split('\n').filter((line) => /CLAUDE_CONFIG_DIR|CODEX_HOME/.test(line) || line.includes(hatOutDir)).map((line) => line.trim().replace(/,$/, ''));
-
-/** When a host's settings were written in a copy, if they differ from what was last compared, and whether what is new there may need a file of that copy. */
-async function waitingSince(hatOutDir: string, host: HostId): Promise<{ at: number; needsFiles: boolean } | undefined> {
+/** When a host's settings were written in a copy, if they differ from what was last compared. */
+async function waitingSince(hatOutDir: string, host: HostId): Promise<number | undefined> {
   const path = comparedText(host).settings;
   const was = (await readAsBuilt(hatOutDir))?.text[path];
   try {
     const file = join(hatOutDir, path);
     const now = was === undefined ? undefined : await readTextIfExists(file);
-    return now === undefined || now === was ? undefined : { at: (await stat(file)).mtimeMs, needsFiles: namingRoot(now, hatOutDir).some((line) => !namingRoot(was!, hatOutDir).includes(line)) };
+    return now === undefined || now === was ? undefined : (await stat(file)).mtimeMs;
   } catch {
     return undefined; // Nothing to keep from there. For the copy asked for, keepChanges() says why.
   }
@@ -47,9 +44,8 @@ export async function keepAllCopies(options: KeepOptions): Promise<{ lines: stri
     for (const host of HOST_IDS) {
       const waiting: { dir: string; at: number }[] = [];
       for (const dir of copies) {
-        const since = await waitingSince(dir, host);
-        // A hook and the script it runs go in together, at that copy's own turn.
-        if (since !== undefined && (dir === hatOutDir || !since.needsFiles)) waiting.push({ dir, at: since.at });
+        const at = await waitingSince(dir, host);
+        if (at !== undefined) waiting.push({ dir, at });
       }
       if (!waiting.some(({ dir }) => dir !== hatOutDir)) continue;
       for (const { dir } of waiting.sort((a, b) => a.at - b.at)) {
@@ -58,7 +54,7 @@ export async function keepAllCopies(options: KeepOptions): Promise<{ lines: stri
           continue;
         }
         try {
-          lines.push(...(await keepChanges({ ...rest, hatOutDir: dir, settingsOf: host })).lines.map((line) => `${line} (changed in ${dir})`));
+          lines.push(...(await keepChanges({ ...rest, hatOutDir: dir, settingsOf: host, withoutFiles: true })).lines.map((line) => `${line} (changed in ${dir})`));
         } catch (error) {
           const line = `couldn't keep what was changed in ${dir} yet: ${(error as Error).message}`;
           if (!lines.includes(line)) lines.push(line);
