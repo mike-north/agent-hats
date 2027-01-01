@@ -62,6 +62,8 @@ interface Group {
   parts?: { keys: string[]; without: (reasons: ReadonlyMap<string, string>) => Group };
   /** What to leave out of the layers below. Each is dropped again when nothing there has it. `entry` is the removal it stands for. */
   omits?: { omit: OmitInput; entry?: NewEntry }[];
+  /** The settings file was reset, so the next launch rebuilds the hat. */
+  reset?: boolean;
   /** Removals to make in the JSON files someone wrote in the hat. An omit doesn't reach the hat's own. */
   takes?: { host: HostId; change: SettingChange }[];
   /** Given a build of the hat as it is now: which parts would take out something written in the hat since the compared build. */
@@ -98,8 +100,8 @@ const ifThere = (error: NodeJS.ErrnoException): undefined => {
 const listRoot = async (ctx: Ctx, rel: string) => (await readdir(join(ctx.out, rel), { withFileTypes: true }).catch(ifThere)) ?? [];
 
 /** Whether the settings file of each built root is there. Without it, a session would start without what the layers set. */
-export async function hasSettings(hatOutDir: string, build: BuildJson): Promise<boolean> {
-  for (const host of HOST_IDS) {
+export async function hasSettings(hatOutDir: string, build: BuildJson, hosts: readonly HostId[] = HOST_IDS): Promise<boolean> {
+  for (const host of hosts) {
     if (build.hosts[host].status === 'built' && !(await stat(join(hatOutDir, comparedText(host).settings)).catch(ifThere))) return false;
   }
   return true;
@@ -183,6 +185,7 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
 
   for (const path of done) remember(ctx, path, await rootBytes(ctx, path));
   if (servers.now) asBuilt.mcpServers = servers.now;
+  if (groups.some((group) => group.reset)) asBuilt.reset = true;
   await atomicWriteFollowingLinks(join(out, AS_BUILT), `${JSON.stringify(asBuilt, null, 2)}\n`);
   if (entries.length > 0) {
     await ensureIgnored(hatDir)
@@ -253,6 +256,9 @@ function pickChanges(host: HostId, changes: readonly SettingChange[], after: Obj
   return [...changes, ...same.map((key): SettingChange => ({ path: [key], type: 'set', value: after[key], had: true })).filter((c) => acceptsPick(host, c, after, band))];
 }
 
+const RESET = 'it was reset or cut short, which is not taken as a wish to remove everything in it';
+const isSilent = (owner: ReturnType<typeof settingOwner>): boolean => owner !== undefined && 'silent' in owner;
+
 /** Settings that aren't the session's to change: written by the launcher (nothing said), or decided elsewhere in the hat. */
 function settingOwner(host: HostId, path: readonly string[], before: Obj): { silent: true } | { reason: string } | undefined {
   const [top] = path;
@@ -293,11 +299,10 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   } catch {
     return undefined; // Broken, maybe half written. The launcher says so, and a build copies it aside first.
   }
-  // With nothing left of what the build wrote, not even its comment, or an end in the middle of a line, it was reset or cut short.
-  const brought = Object.keys(before).filter((key) => !(settingOwner(host, [key], before) as { silent?: true } | undefined)?.silent);
-  const reset = !brought.some((key) => Object.hasOwn(after, key)) && !(host === 'codex' && text(now).includes(was.split('\n')[0]!));
-  if (reset || (was.startsWith(text(now)) && !text(now).endsWith('\n'))) {
-    if (brought.length > 0) return refusal(host, 'setting', path, [path], 'it was reset or cut short, which is not taken as a wish to remove everything in it');
+  // An end in the middle of a line means it was cut short. Codex leaves an empty line when it takes out the last thing.
+  const brought = Object.keys(before).filter((key) => !isSilent(settingOwner(host, [key], before)));
+  if (was.startsWith(text(now)) && !text(now).endsWith('\n')) {
+    if (brought.length > 0) return { ...refusal(host, 'setting', path, [path], RESET), reset: true };
   }
   const local = LOCAL_FILES[host].settings;
   const own = (await readTextIfExists(join(ctx.hatDir, local))) ?? '';
@@ -309,7 +314,14 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   const written = await writtenJson(ctx.hatDir, host);
 
   // One of two equal entries taken out changes nothing.
-  const changes = pickChanges(host, diffSettings(before, after), after, ctx.band).filter((c) => c.type !== 'drop' || countIn(after, c) === 0);
+  const found = diffSettings(before, after).filter((c) => c.type !== 'drop' || countIn(after, c) === 0);
+  // With nothing left of several things the build wrote, not even its comment, the file was reset. A single one can have been removed.
+  const removed = found.filter((c) => takesAway(c) && !isSilent(settingOwner(host, c.path, before)));
+  const reset =
+    new Set(removed.map((c) => canonicalJson({ ...settingEntry(host, c, before), action: '' }))).size > 1 &&
+    !brought.some((key) => Object.hasOwn(after, key)) &&
+    !(host === 'codex' && text(now).includes(was.split('\n')[0]!));
+  const changes = pickChanges(host, reset ? found.filter((c) => !takesAway(c)) : found, after, ctx.band);
   // An edited object in a list, such as a hook, shows as one dropped and one added. Apart, both could run.
   const edited = new Set(changes.filter((c) => c.type === 'drop' && isObj(c.entry) && changes.some((d) => d.type === 'add' && isObj(d.entry) && samePath(c, d))).map((c) => c.path.join('\0')));
   const items = new Map<string, { entries: NewEntry[]; changes: SettingChange[] }>();
@@ -329,7 +341,8 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   }
 
   const without = (reasons: ReadonlyMap<string, string>): Group => {
-    const group: Group = { entries: [], writes: new Map(), covers: [path], isNew: false, copyAside: reasons.size > 0, omits: [] };
+    const group: Group = { entries: [], writes: new Map(), covers: [path], isNew: false, copyAside: reasons.size > 0 || reset, omits: [] };
+    if (reset) Object.assign(group, { reset, entries: [{ host, kind: 'setting', name: path, action: 'changed', kept: false, reason: RESET }] });
     const target = parseSettings(host, own);
     const takenAway: SettingChange[] = [];
     const omit = (part: OmitInput, entry?: NewEntry): void => void group.omits!.push({ omit: part, ...(entry === undefined ? {} : { entry }) });
@@ -403,16 +416,18 @@ const NOT_ACCEPTED = "Claude Code doesn't accept a rule of this form and takes i
 function droppedByClaude(change: SettingChange): { silent: true } | { reason: string } | undefined {
   if (change.type === 'unset' && change.path[0] === 'skipAutoPermissionPrompt') return { silent: true };
   if (change.type !== 'drop' || change.path[0] !== 'permissions' || typeof change.entry !== 'string') return undefined;
-  const [, tool, inside] = /^([^()]*)(?:\((.*)\))?$/s.exec(change.entry) ?? [];
+  const list = change.path[1];
+  const [, tool, inside] = /^([^(]*)(?:\((.*)\))?$/s.exec(change.entry) ?? [];
   const accepted =
     tool !== undefined &&
-    (tool.startsWith('mcp__')
-      ? inside === undefined
-      : /^[A-Z]/.test(tool) &&
-        inside !== '' &&
-        !(tool === 'WebFetch' && inside !== undefined && !inside.startsWith('domain:')) &&
-        !(tool === 'WebSearch' && inside !== undefined && /[*?]/.test(inside)) &&
-        !(['Read', 'Edit', 'Write', 'Glob', 'NotebookEdit', 'NotebookRead'].includes(tool) && inside?.includes(':*')));
+    inside !== '' &&
+    !(list === 'allow' && tool.includes('*') && !/^mcp__[^*]+__/.test(tool)) &&
+    !(tool.startsWith('mcp__') && inside !== undefined) &&
+    !(/^[a-z]/.test(tool) && !tool.startsWith('mcp_')) &&
+    !(tool === 'WebFetch' && inside !== undefined && inside !== '*' && !/^domain:(?!.*:\/\/)/.test(inside)) &&
+    !(tool === 'WebSearch' && inside !== undefined && inside !== '*' && /[*?]/.test(inside)) &&
+    !(tool === 'Bash' && inside === ':*') &&
+    !(['Read', 'Edit', 'Write', 'Glob', 'NotebookEdit', 'NotebookRead'].includes(tool) && inside?.includes(':*'));
   return accepted ? undefined : { reason: NOT_ACCEPTED };
 }
 

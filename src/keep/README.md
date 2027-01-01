@@ -71,16 +71,18 @@ keep it.
 These don't count as removals:
 
 - a file that can't be read, which stops the build or launch with the error
-- a settings file that is missing, empty, broken, ends in the middle of a line, or has nothing left of what the build
-  wrote. A launch rebuilds the hat when one is missing
+- a settings file that is missing, broken, ends in the middle of a line, or has nothing left of several things the
+  build wrote. What was added to it is kept. The next launch rebuilds the hat, and with `--no-rebuild` it refuses to
+  start when the file is missing
 - one of two equal entries in a list
 - a permission rule in a form Claude Code doesn't accept, such as `WebFetch(https://x.com/*)`. Claude takes it out
-  whenever it saves settings, and doesn't enforce it. This is said once for each rule
+  whenever it saves settings. This is said once for each rule
 - a whole `skills/`, `agents/`, `commands/` or `rules/` folder that is gone, or the whole CLAUDE.md or AGENTS.md
 - a server missing from a `.claude.json` that is broken, was reset, or was restored from an older backup. The launcher
   puts `agentHatsServers` in the file, which says which servers it put there last
 
-Not told apart from a removal: a settings file cut short exactly at the end of a line, and a whole root put back from an older copy.
+Not told apart from a removal: a settings file cut short exactly at the end of a line, one that was reset and then given
+another value for something the build had set, one that held a single thing, and a whole root put back from an older copy.
 
 ## The record
 

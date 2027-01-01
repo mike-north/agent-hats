@@ -132,7 +132,11 @@ describe('hats run --host claude', () => {
     const settings = join(w.out, 'code-reviewer/.claude/settings.json');
     await launch();
     const built = JSON.parse(await readFile(settings, 'utf8'));
+    await writeFile(settings, '{}');
+    await launch();
+    expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
     await rm(join(w.out, 'code-reviewer/.claude'), { recursive: true });
+    await expect(runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', rebuild: 'never', spawnHost: async () => 0 })).rejects.toThrow(/settings file is missing.*without --no-rebuild/);
     await launch();
     await launch();
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual(built);
