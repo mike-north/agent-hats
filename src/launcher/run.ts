@@ -165,6 +165,9 @@ export async function freshBuild(options: RunOptions, outDir: string, log: (line
   }
 }
 
+/** Soft findings that change what the person gets, or what happened to something of theirs. */
+const SAID: ReadonlySet<string> = new Set(['session-setting-unused', 'your-file-replaced', 'root-set-aside', 'instructions-replaced', 'setting-not-combined', 'edited-file-copied']);
+
 async function freshBuildLocked(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
   const hatOut = join(outDir, options.hat);
   const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
@@ -197,7 +200,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   const result = await buildLocked({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
-    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'instructions-replaced' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (SAID.has(f.code)) log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;

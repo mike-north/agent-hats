@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.5"
+    "version": "0.0.6"
   },
   "hat": "code-reviewer",
-  "inputsHash": "4a7912e3a6cdf4938cec99829286482be713bc980ce1fb13da0322c9ce808aa9",
+  "inputsHash": "38dab75a77b6804e4cfec8d42d7df5c24c3ed9188bd464f096a6ec4a16f09ee8",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -104,5 +104,37 @@
       }
     ]
   },
-  "findings": []
+  "leftOutSettings": [
+    {
+      "host": "claude-code",
+      "layer": "baseline",
+      "path": "cleanupPeriodDays"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "approval_policy"
+    },
+    {
+      "host": "codex",
+      "layer": "baseline",
+      "path": "sandbox_mode"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets cleanupPeriodDays for claude-code, which code-reviewer doesn't get: taking this setting from a layer isn't supported yet. To have it, set it in code-reviewer.",
+      "host": "claude-code",
+      "layer": "baseline"
+    },
+    {
+      "severity": "soft",
+      "code": "setting-not-combined",
+      "message": "baseline sets approval_policy, sandbox_mode for codex, which code-reviewer doesn't get: taking these settings from a layer isn't supported yet. So sandbox rules from baseline don't apply. To have them, set them in code-reviewer.",
+      "host": "codex",
+      "layer": "baseline"
+    }
+  ]
 }

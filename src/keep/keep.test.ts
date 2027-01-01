@@ -441,7 +441,7 @@ describe('cases that lost or broke something once', () => {
   });
 
   it("replaces a layer's list that is one value instead of adding to it", async () => {
-    await put(join(repo, 'layers/base/settings.codex.toml'), 'notify = ["a", "b"]\n');
+    await put(join(repo, 'layers/pm/settings.codex.toml'), 'notify = ["a", "b"]\n');
     await buildOne();
     await editToml(/notify = .*/, 'notify = ["a", "c"]');
     await buildOne();
@@ -489,7 +489,7 @@ describe('cases that lost or broke something once', () => {
 
   it("leaves out what a session set on a server or provider the layer later changes or drops", async () => {
     await put(join(repo, 'layers/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { command: 'node' } } }));
-    await put(join(repo, 'layers/base/settings.codex.toml'), '[model_providers.p]\nname = "P"\nbase_url = "https://a.test"\n');
+    await put(join(repo, 'layers/pm/settings.codex.toml'), '[model_providers.p]\nname = "P"\nbase_url = "https://a.test"\n');
     await buildOne();
     await editToml('command = "node"', 'enabled = false\ncommand = "node"');
     await editToml('https://a.test', 'https://b.test');
@@ -497,7 +497,7 @@ describe('cases that lost or broke something once', () => {
     expect((await codex()).mcp_servers.foo.enabled).toBe(false);
     expect((await codex()).model_providers.p).toEqual({ name: 'P', base_url: 'https://b.test' });
     await put(join(repo, 'layers/base/.mcp.json'), JSON.stringify({ mcpServers: { foo: { type: 'sse', url: 'https://x.test' } } }));
-    await rm(join(repo, 'layers/base/settings.codex.toml'));
+    await rm(join(repo, 'layers/pm/settings.codex.toml'));
     expect((await buildOne()).failed).toBe(false);
     expect(await codex()).not.toHaveProperty('mcp_servers');
     expect(await codex()).not.toHaveProperty('model_providers');

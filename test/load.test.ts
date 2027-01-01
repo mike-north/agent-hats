@@ -16,7 +16,7 @@ describe('resolveHat', () => {
       'layer:product-manager',
       'hat:pm',
     ]);
-    expect(findings).toEqual([]);
+    expect(findings.filter((f) => f.code !== 'setting-not-combined')).toEqual([]);
     expect(hat.repoConfig.marketplaces?.['example-plugins']).toEqual({ kind: 'local', path: '../marketplace' });
   });
 
@@ -27,10 +27,11 @@ describe('resolveHat', () => {
     // The hat's own template includes them.
     expect(hat.layers.at(-1)!.instructions.shared).toContain('Shape problems');
     expect(hat.layers.at(-1)!.instructions['claude-code']).toContain('linear-triage skill');
-    expect(pm.settings.codex).toEqual({ features: { web_search: true } });
     // permission lists are pulled out of settings.json fragments; other permission keys stay
     expect(pm.permissions['claude-code'].allow).toEqual(['WebFetch(domain:linear.app)']);
-    expect(pm.settings['claude-code'].permissions).toEqual({ defaultMode: 'default' });
+    const alone = await loadLayer('layer', join(FIXTURE_REPO, 'layers/product-manager'), { name: 'product-manager' });
+    expect(alone.settings.codex).toEqual({ features: { web_search: true } });
+    expect(alone.settings['claude-code'].permissions).toEqual({ defaultMode: 'default' });
   });
 
   it('needs Remote Control when any one layer does, and names it in the build', async () => {
@@ -47,7 +48,7 @@ describe('resolveHat', () => {
 
   it('turns a missing layer into a hard hat-level finding', async () => {
     const { findings } = await resolveHat({ repoDir: FIXTURE_REPO, hat: 'broken', catalog: await testCatalog() });
-    expect(findings).toEqual([expect.objectContaining({ severity: 'hard', code: 'layer-not-found', layer: 'no-such-layer' })]);
+    expect(findings.filter((f) => f.severity === 'hard')).toEqual([expect.objectContaining({ code: 'layer-not-found', layer: 'no-such-layer' })]);
     expect(findings[0]!.host).toBeUndefined();
   });
 
@@ -133,7 +134,7 @@ describe('loadLayer validation', () => {
     await writeFile(join(repo, 'layers', 'avoid-coding', 'layer.json'), '{ not json');
     await writeFile(join(repo, 'layers', 'code-reviewer', 'layer.json'), JSON.stringify({ name: 'code-reviewer', hat: true, layers: ['baseline', 'avoid-coding'] }));
     const { findings } = await resolveHat({ repoDir: repo, hat: 'code-reviewer', catalog: await testCatalog() });
-    expect(findings).toEqual([expect.objectContaining({ severity: 'hard', code: 'definition-unreadable', layer: 'avoid-coding' })]);
+    expect(findings.filter((f) => f.severity === 'hard')).toEqual([expect.objectContaining({ code: 'definition-unreadable', layer: 'avoid-coding' })]);
   });
 
   it('refuses two definition files in one folder', async () => {

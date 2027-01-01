@@ -303,6 +303,8 @@ export interface LoadedLayer {
   codexSessionRules?: string;
   /** Settings that came from a session, per host. `settings` has them merged in already. */
   sessionSettings?: Readonly<Partial<Record<HostId, Readonly<Record<string, unknown>>>>>;
+  /** `settings` without what came from a session. Only there when `sessionSettings` is. */
+  writtenSettings?: LoadedLayer['settings'];
   /** What sessions added to CLAUDE.md or AGENTS.md. It comes after the layer's instructions and isn't a version of its own. */
   addedInstructions?: Readonly<Partial<Record<HostId, string>>>;
   /** What it leaves out of the layers below it: the definition's `omit`, then omit.local.json. */
@@ -320,6 +322,8 @@ export interface ResolvedHat {
   layers: readonly LoadedLayer[];
   /** What layers left out. Core has applied it to what a LoadedLayer holds; a contributor asks about what it reads itself. */
   omits?: Omits;
+  /** Settings of lower layers that hats don't get from a layer (src/core/combined.ts). Already out of `layers`. */
+  leftOut?: readonly LeftOutSetting[];
   /** Absent means true. */
   keepCodingInstructions?: boolean;
   /** sha256 over: compiler version, catalog hash, every layer hash in order. */
@@ -469,7 +473,18 @@ export interface BuildJson {
     'claude-code': readonly { list: 'allow' | 'ask' | 'deny'; rule: string; layer: string }[];
     codex: readonly { layer: string; lines: number }[];
   };
+  /** Settings of lower layers that the hat doesn't get, because layers don't combine them. Absent when there are none. */
+  leftOutSettings?: readonly LeftOutSetting[];
   findings: readonly Finding[];
+}
+
+export interface LeftOutSetting {
+  host: HostId;
+  layer: string;
+  /** The key, or a table and one key in it: `theme`, `tui.theme`. */
+  path: string;
+  /** Set when only a session saved it, in a hat this one builds on. The build has no finding for it then. */
+  session?: true;
 }
 
 /** Name of the build record inside out/<hat>/. */

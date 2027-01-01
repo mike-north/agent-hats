@@ -86,14 +86,14 @@ describe('a hat built on another hat', () => {
     const repo = await repoOf(
       { pm: { hat: true, modelBand: BAND }, lead: { hat: true, layers: ['pm'], modelBand: BAND } },
       {
-        'layers/pm/settings.claude-code.local.json': JSON.stringify({ theme: 'dark', permissions: { allow: ['Bash(ls)'] } }),
+        'layers/pm/settings.claude-code.local.json': JSON.stringify({ env: { A: '1' }, permissions: { allow: ['Bash(ls)'] } }),
         'layers/pm/rules.codex.local.rules': 'prefix_rule(pattern=["ls"], decision="allow")\n',
         'layers/lead/settings.claude-code.local.json': JSON.stringify({ permissions: { allow: ['Bash(pwd)'] } }),
         'layers/lead/rules.codex.local.rules': 'prefix_rule(pattern=["pwd"], decision="allow")\n',
       },
     );
     const lead = await compiled(repo, 'lead');
-    expect(JSON.parse(fileOf(lead, '.claude/settings.json'))).toMatchObject({ theme: 'dark', permissions: { allow: ['Bash(ls)', 'Bash(pwd)'] } });
+    expect(JSON.parse(fileOf(lead, '.claude/settings.json'))).toMatchObject({ env: { A: '1' }, permissions: { allow: ['Bash(ls)', 'Bash(pwd)'] } });
     expect(fileOf(lead, '.codex/rules/agent-hats.rules')).toContain('"ls"');
     expect(lead.changes).toContainEqual(expect.objectContaining({ path: '.codex/rules/agent-hats.rules', mode: 0o600 }));
     // The file Codex itself writes to holds only the worn hat's, so the next comparison sees no change.
@@ -174,7 +174,7 @@ describe('a hat built on another hat', () => {
     const repo = await repoOf({ pm: { hat: true }, lead: { hat: true, layers: ['pm'] } });
     const all = async () => buildAll({ repoDir: repo, outDir: join(repo, 'out'), catalog: await testCatalog() });
     expect((await all()).map((r) => r.hat)).toEqual(['pm', 'lead']);
-    await writeFile(join(repo, 'out/pm/.claude/settings.json'), JSON.stringify({ theme: 'dark' }));
+    await writeFile(join(repo, 'out/pm/.claude/settings.json'), JSON.stringify({ env: { TONE: 'dark' } }));
     await all();
     expect(await readFile(join(repo, 'out/lead/.claude/settings.json'), 'utf8')).toContain('dark');
   });

@@ -9,7 +9,4 @@ export default defineLayer({
     'Write in plain sentences. Say what you did and what is left.',
     'When you are unsure whether something is in your remit, say so and ask, rather than guessing.',
   ].join('\n'),
-  settings: {
-    'claude-code': { cleanupPeriodDays: 30 },
-  },
 });

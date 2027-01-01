@@ -164,13 +164,6 @@ describe('omit', () => {
     expect(notes(r, 'omitted-settings-unused')).toHaveLength(1);
   });
 
-  it('takes part of the built-in provider, and leaves the rest and what the hat sets', async () => {
-    const bedrock = (aws: string) => `model_provider = "amazon-bedrock"\n[model_providers.amazon-bedrock.aws]\n${aws}\n`;
-    const r = await build({ base: {}, pm: pm({ settings: { codex: [['model_providers', 'amazon-bedrock', 'aws', 'region']] } }) }, { ...BASE, 'layers/base/settings.codex.toml': bedrock('profile = "p"\nregion = "r"') });
-    expect(text(r, '.codex/config.toml')).toContain('profile = "p"');
-    expect(text(r, '.codex/config.toml')).not.toContain('region');
-  });
-
   it('says nothing stays when one path omits a plugin by name and the other for each host', async () => {
     const id = 'notes@agent-hats';
     const r = await build({ base: {}, mid: { layers: ['base'], omit: { plugins: [id] } }, mid2: { layers: ['base'], omit: { settings: { 'claude-code': [['enabledPlugins', id]], codex: [['plugins', id]] } } }, pm: pm({}, { layers: ['mid', 'mid2'] }) }, BASE);

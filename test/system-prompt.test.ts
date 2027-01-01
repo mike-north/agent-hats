@@ -50,9 +50,9 @@ describe('system prompt', () => {
 
   it('flags a layer that sets outputStyle itself when the hat has a system prompt', async () => {
     const repo = await copyFixtureRepo();
-    await writeFile(join(repo, 'layers', 'avoid-coding', 'settings.claude-code.json'), JSON.stringify({ outputStyle: 'Concise' }));
+    await writeFile(join(repo, 'layers', 'pm', 'settings.claude-code.json'), JSON.stringify({ outputStyle: 'Concise' }));
     const result = await compile({ repoDir: repo, outDir: await tempDir(), hat: 'pm', catalog: await testCatalog() });
-    expect(result.build.findings).toContainEqual(expect.objectContaining({ code: 'system-prompt-key-set', layer: 'avoid-coding', path: 'outputStyle' }));
+    expect(result.build.findings).toContainEqual(expect.objectContaining({ code: 'system-prompt-key-set', layer: 'pm', path: 'outputStyle' }));
   });
 });
 
