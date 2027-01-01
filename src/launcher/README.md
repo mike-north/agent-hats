@@ -3,7 +3,7 @@
 ```
 hats run <hat> --host claude|codex [--account name] [--login per-root|link-real|shared-store] [--home separate|shared|<folder>] [--isolated]
          [--no-rebuild] [--offline] [--allow-history-cleanup] [--codex-bypass-hook-trust] [--repo dir] [--out dir] [--cwd dir] [-- host args]
-hats resume [session] [--account name] [-- host args]      hats resume --list
+hats resume [session] [--hat <other hat>] [--account name] [-- host args]      hats resume --list
 ```
 
 `src/cli.ts` dispatches `run` and `resume` here (`hats run ...`); `node src/launcher/cli.ts run ...`
@@ -46,6 +46,8 @@ also works.
 
 `hats resume` reruns the same hat and host in the recorded folder with `--resume <id>`
 (Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
+`--hat` takes another hat instead, with its own root and sign-in. A session's account carries over when the
+other hat uses accounts. It refuses an `--isolated` session.
 
 ## Holding a launch to the model band
 

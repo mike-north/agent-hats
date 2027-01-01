@@ -126,6 +126,33 @@ describe('the separate home (default)', () => {
   });
 });
 
+describe('hats resume --hat', () => {
+  it('opens the session in the other hat from then on, in the folder it began in', async () => {
+    const w = await world();
+    await w.run('code-reviewer');
+    const id = (await w.latest()).id;
+    expect(await w.hats(['resume', '--hat', 'pm'])).toBe(0);
+    expect(w.seen[1]?.root).toContain(join('out', 'pm'));
+    expect(w.seen[1]?.args).toEqual(expect.arrayContaining(['--resume', id]));
+    expect(w.logs.join('\n')).toContain('ran in "code-reviewer"; opening it in "pm"');
+    expect(await w.latest()).toMatchObject({ hat: 'pm', hostSessionId: id, cwd: w.work });
+    await w.hats(['resume']);
+    expect(w.seen[2]?.root).toBe(w.seen[1]?.root);
+  });
+
+  it('refuses an isolated session, a layer that is no hat, and hats run', async () => {
+    const w = await world();
+    await w.run('code-reviewer', ['--isolated']);
+    expect(await w.hats(['resume', '--hat', 'pm'])).toBe(1);
+    expect(w.logs.join('\n')).toContain('keeps it to "code-reviewer"');
+    await w.run('code-reviewer');
+    expect(await w.hats(['resume', '--hat', 'baseline'])).toBe(1);
+    expect(w.logs.join('\n')).toContain('hat: true');
+    expect(await w.run('code-reviewer', ['--hat', 'pm'])).toBe(1);
+    expect(w.seen).toHaveLength(2);
+  });
+});
+
 describe('sessions from before the separate home', () => {
   /** A hat that ran while its sessions still went to the person's own home. */
   async function earlier() {
@@ -148,6 +175,7 @@ describe('sessions from before the separate home', () => {
 
   it.each([
     ['hats resume', (id: string) => [['resume', id], []]],
+    ['hats resume --hat', (id: string) => [['resume', id, '--hat', 'pm'], []]],
     ['--resume <id> in another hat', (id: string) => [['run', 'pm', '--host', 'claude'], ['--resume', id]]],
     ['--resume=<id> in another hat', (id: string) => [['run', 'pm', '--host', 'claude'], [`--resume=${id}`]]],
   ])('are found in the own home by %s, and stay found the next time', async (_, command) => {
