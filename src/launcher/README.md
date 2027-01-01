@@ -53,7 +53,7 @@ A profile can state the models and efforts it accepts (`modelBand`). Then every 
 one too, starts on one of them (`model-band.ts`):
 
 - **Asked for on the command line** (`--model`, `--effort`, `--fallback-model`, `--settings`; Codex's
-  `-m`, `--effort`, `-c model=...`, `-c model_reasoning_effort=...`): used when accepted. Otherwise
+  `-m`, `--effort`, `-c model=...`, `-c model_reasoning_effort=...`, `-c review_model=...`, `--oss`): used when accepted. Otherwise
   nothing starts, and the line says what the profile accepts. These go after `--`.
 - **Asked for by the repo's settings or your environment:** used when accepted, as the host would.
   Otherwise passed over, with a note.
@@ -61,11 +61,14 @@ one too, starts on one of them (`model-band.ts`):
 
 `opus` and the like stand for the band's model of that family. The result is passed as `--model` and
 `--effort`, or `-c` for Codex, which beat a repo's settings. Claude gets one `--settings` as well when
-settings hold an effort variable (`CLAUDE_CODE_EFFORT_LEVEL`) or fallback models outside the band; it
-includes your own `--settings`.
+settings hold an effort variable (`CLAUDE_CODE_EFFORT_LEVEL`), fallback models or a model mapping
+(`modelOverrides`) outside the band; it
+includes your own `--settings`; when that was a file, it goes in a private temporary file that is
+removed when the session ends.
 
 Only the start is held. `/model` and `/effort` work as usual during a session. Not covered: subagents
-with a model of their own, managed settings, and sessions that a host's subcommand starts, such as
+with a model of their own, managed settings, a provider's own model id that
+`modelOverrides` maps to (a repo's gets a note), and sessions that a host's subcommand starts, such as
 `claude remote-control`.
 
 ## Where sessions are kept

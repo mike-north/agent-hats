@@ -2,7 +2,7 @@
  * Launcher end to end with a fake host: a copy of the fixture repo, a temp HOME standing in for
  * the person's real home, and a spawn seam that plays the host. Never touches a real home.
  */
-import { appendFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readlink, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -324,6 +324,19 @@ describe('hats run --host claude', () => {
     await writeFile(join(w.work, '.claude/settings.json'), '{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"low"}}');
     expect(await period(run)).toBe(KEEP_ALL_DAYS);
     expect(JSON.parse(args[args.lastIndexOf('--settings') + 1]!)).toEqual({ cleanupPeriodDays: KEEP_ALL_DAYS, env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' } });
+    // A settings file of the person's can hold secrets, so its content stays off the command line.
+    const mine = { cleanupPeriodDays: KEEP_ALL_DAYS, env: { TOKEN: 'sk-mine' } };
+    await writeFile(join(w.work, 'mine.json'), JSON.stringify(mine));
+    let file = '';
+    const reading: SpawnHost = async (_command, given) => {
+      expect(given.join(' ')).not.toContain('sk-mine');
+      file = given[given.lastIndexOf('--settings') + 1]!;
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...mine, env: { ...mine.env, CLAUDE_CODE_EFFORT_LEVEL: 'high' } });
+      expect((await stat(file)).mode & 0o077).toBe(0);
+      return 0;
+    };
+    expect(await launcherMain([...run, '--', '--settings', 'mine.json'], { ...seams, spawnHost: reading })).toBe(0);
+    await expect(stat(file)).rejects.toThrow('ENOENT');
     // This -p is npx's. The extra period does no harm, but a session id would name a session that never starts.
     await period([...run, '--', 'mcp', 'add', 'web', 'npx', '-p', 'pkg']);
     expect(args).not.toContain('--session-id');
