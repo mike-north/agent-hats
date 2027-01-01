@@ -49,7 +49,8 @@ A new rules file with the path of one a layer brings is kept under another name 
 the session both loaded, and at the same path the hat's would replace the layer's.
 
 Added text has a file of its own because instructions a hat has written take the place of the layers'; added text
-replaces nothing. A file compiled from a template can't take an edit, since the source holds another form of it.
+replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If the build says that file replaces the layers'
+instructions and a session wrote it, rename it to `instructions.added.md`.) A file compiled from a template can't take an edit, since the source holds another form of it.
 
 Undoing a change, such as uninstalling the plugin, takes it out of the hat again. A skill,
 subagent or command leaves the hat's folder only if a session put it there, and then moves to

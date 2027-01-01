@@ -291,6 +291,19 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     expect(await inOut('pm/.codex/AGENTS.md')).not.toContain('From Codex.');
   });
 
+  it('adds up what both hosts added or edited, without garbling it', async () => {
+    await put(join(repo, 'layers/pm/instructions.added.md'), 'Use npm\n');
+    await buildOne();
+    await add('pm/.claude/CLAUDE.md', 'X para.\n\nShared.');
+    await writeFile(join(out, 'pm/.codex/AGENTS.md'), (await inOut('pm/.codex/AGENTS.md')).replace('Use npm', 'Use npm or pnpm'));
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.added.md')).toBe('Use npm or pnpm\n\nX para.\n\nShared.\n');
+    await add('pm/.claude/CLAUDE.md', 'Both.');
+    await add('pm/.codex/AGENTS.md', 'Both.\n\nMore.');
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.added.md')).toBe('Use npm or pnpm\n\nX para.\n\nShared.\n\nBoth.\n\nMore.\n');
+  });
+
   it("leaves the hat's own file to edits of its text", async () => {
     await put(join(repo, 'layers/pm/instructions.claude-code.md'), 'Own line.\n');
     await buildOne();
@@ -301,7 +314,29 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await buildOne();
     expect(await inRepo('layers/pm/instructions.claude-code.md')).toBe('Own line, edited.\n');
     expect(await inRepo('layers/pm/instructions.added.md')).toBe('Added.\n');
+    for (const more of [' And more', ' Again']) {
+      await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace(/(Own line, .*)/, `$1${more}`));
+      await buildOne();
+      if (more === ' And more') await rm(join(repo, 'layers/pm/instructions.added.md'));
+      await buildOne();
+    }
+    expect(await inRepo('layers/pm/instructions.claude-code.md')).toBe('Own line, edited. And more Again\n');
+    expect(await exists(join(repo, 'layers/pm/instructions.added.md'))).toBe(false);
   });
+});
+
+it('keeps a new skill as it was made, a file named like a template too, and takes an edit of it', async () => {
+  const asset = 'pm/.claude/skills/mk/ticket.md.tmpl';
+  await put(join(out, 'pm/.claude/skills/mk/SKILL.md'), skill('mk', 'Copy ticket.md.tmpl'));
+  await put(join(out, asset), 'A {{ include base/instructions.md }}\n');
+  await buildOne();
+  expect(await inOut(asset)).toBe('A {{ include base/instructions.md }}\n');
+  expect(await inOut('pm/.codex/skills/mk/ticket.md.tmpl')).toBe('A {{ include base/instructions.md }}\n');
+  await writeFile(join(out, asset), 'B {{ include base/instructions.md }}\n');
+  await touchLayer();
+  await buildOne();
+  expect(await inOut(asset)).toBe('B {{ include base/instructions.md }}\n');
+  expect(await inRepo('layers/pm/skills/mk/ticket.md.tmpl.tmpl')).toBe('B \\{{ include base/instructions.md }}\n');
 });
 
 describe('what a session cannot change in the hat', () => {
@@ -625,6 +660,7 @@ describe('cases that lost or broke something once', () => {
 describe('pieces', () => {
   it('ownInstructions tells added text and own edits from edits to inherited text', () => {
     expect(ownInstructions('A\n\nB\n', 'A\n\nB\nnew\n', '')).toBe('new');
+    expect(ownInstructions('A\n\nB\n', 'A\n\nB and more\n', '')).toBeUndefined();
     expect(ownInstructions('A\n\nmine\n', 'A\n\nmine, edited\n', 'mine')).toBe('mine, edited');
     expect(ownInstructions('A\n\nmine\n', 'A\n', 'mine')).toBeUndefined();
     expect(ownInstructions('A\nB\n', 'A\nnew\nB\n', '')).toBe('new');

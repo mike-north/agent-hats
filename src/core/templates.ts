@@ -31,8 +31,13 @@ const INCLUDE = /(\\?)\{\{[ \t]*include[ \t]+([^{}\r\n]*?)[ \t]*\}\}/g;
 /** Text written so that a template has it as it is. */
 export const escapeIncludes = (text: string): string => text.replace(INCLUDE, (match) => match.replace('{{', '\\{{'));
 
+/** What a template compiles to when it includes nothing, else undefined. */
+export function literalText(text: string): string | undefined {
+  return [...text.matchAll(INCLUDE)].every((match) => match[1] === '\\') ? text.replace(INCLUDE, (match) => match.slice(1)) : undefined;
+}
+
 /** Something in braces that was probably meant as one. */
-const NEARLY = /\{\{[^{}\r\n]*\binclude\b[^{}\r\n]*(?:\}\}?)?|\{%[^\r\n]*\binclude\b/i;
+const NEARLY = /\{\{[^{}\r\n]*\binclude[sd]?\b[^{}\r\n]*(?:\}\}?)?|\{%[^\r\n]*\binclude\b/i;
 
 interface From {
   name: string;
@@ -87,6 +92,9 @@ export class Templates {
       }
       const to = path.slice(0, -TEMPLATE_SUFFIX.length);
       if (plain.has(to.toLowerCase())) throw bothForms(layer, to);
+      if (path.startsWith('skills/') && to.endsWith('.md') && [...(await readFile(join(layer.dir, path), 'utf8')).matchAll(INCLUDE)].length === 0) {
+        this.#note(layer.name, 'template-without-include', path, `${path} has no include, so all that changes is its name; to ship a file with that name, call it ${path}${TEMPLATE_SUFFIX}`);
+      }
       out.set(to, await this.#compile(layer, to, CONTENT.test(path), []));
     }
     return out;
@@ -124,6 +132,8 @@ export class Templates {
     const [, name, path, heading] = /^([^/#]+)\/([^#]+?)[ \t]*(?:#(.*))?$/.exec(target) ?? fail(`"${target}" isn't <layer>/<path>#<Heading>, with the heading optional`);
     const below = this.#below.get(layer.name) ?? [];
     if (!below.includes(name!)) {
+      // What a broken layer builds on isn't always known.
+      if (below.some((layer) => this.broken.has(layer))) return '';
       const can = below.length > 0 ? `it can include from ${below.join(', ')}` : 'it builds on none';
       fail(`includes ${target}, but ${layer.name} doesn't build on a layer "${name}"; ${can}`);
     }
@@ -138,7 +148,7 @@ export class Templates {
       const [by, file] = [chain[0]!.slice(0, chain[0]!.indexOf('/')), chain[0]!.slice(chain[0]!.indexOf('/') + 1)];
       if (INSTRUCTIONS.test(file)) this.included.add(`${by}/${file} ${name}/${path}`);
       const text = this.instructions.get(`${name}/${path}`) ?? fail(`includes ${target}, but ${name} has no ${path}`);
-      return this.#part(name!, text, content, heading, (message) => fail(`includes ${target}, but ${message}`));
+      return this.#part(name!, splitFrontmatter(text).body, content, chain, heading, (message) => fail(`includes ${target}, but ${message}`));
     }
 
     const from = { name: name!, dir: this.#dirOf(name!) };
@@ -146,10 +156,14 @@ export class Templates {
     if (asIs && template) throw bothForms(from, path!);
     if (!asIs && !template) fail(`includes ${target}, but ${name} has no ${path}`);
     const text = template ? await this.#compile(from, path!, content, chain) : await readFile(join(from.dir, path!), 'utf8');
-    return this.#part(name!, splitFrontmatter(text).body, content, heading, (message) => fail(`includes ${target}, but ${message}`));
+    return this.#part(name!, splitFrontmatter(text).body, content, chain, heading, (message) => fail(`includes ${target}, but ${message}`));
   }
 
-  #part(from: string, text: string, content: boolean, heading: string | undefined, fail: (message: string) => never): string {
+  #part(from: string, text: string, content: boolean, chain: readonly string[], heading: string | undefined, fail: (message: string) => never): string {
+    if (!content && text.search(LAYER_ROOT_REF) >= 0) {
+      const [, by, path] = /^([^/]+)\/(.*)$/.exec(chain[0]!)!;
+      this.#note(by!, 'layer-root-not-replaced', path!, `${path} includes text from ${from} with \${LAYER_ROOT}, which is replaced only in skills, subagents and commands, so it stays as text`);
+    }
     // It means the folder of the layer that wrote it.
     const own = content ? text.replace(LAYER_ROOT_REF, () => `\${LAYER_ROOT:${from}}`) : text;
     return heading === undefined ? own.trim() : section(own, heading.trim(), fail);
@@ -197,6 +211,7 @@ function section(text: string, heading: string, fail: (message: string) => never
   const lines = text.split(/\r?\n/);
   const headings: { line: number; level: number; title: string }[] = [];
   let fence: string | undefined;
+  let comment = false;
   for (const [line, content] of lines.entries()) {
     const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
     if (mark) {
@@ -204,7 +219,19 @@ function section(text: string, heading: string, fail: (message: string) => never
       else if (mark[1]!.startsWith(fence) && mark[2]!.trim() === '') fence = undefined;
       continue;
     }
-    const found = fence === undefined ? /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(content) : undefined;
+    if (fence !== undefined) continue;
+    const inside: boolean = comment;
+    const open = content.lastIndexOf('<!--');
+    if (open >= 0 || comment) comment = content.lastIndexOf('-->') < Math.max(open, 0);
+    if (inside) continue;
+    const before = lines[line - 1] ?? '';
+    const under = /^ {0,3}(=+|-+)[ \t]*$/.exec(content);
+    // A line of text underlined. Under anything else, dashes are a rule or a table.
+    if (under && /^ {0,3}\S/.test(before) && !/^ {0,3}([#>|]|[*+-][ \t]|\d+[.)][ \t]|`{3}|~{3}|[-=*_]+[ \t]*$)|-->/.test(before)) {
+      headings.push({ line: line - 1, level: under[1]!.startsWith('=') ? 1 : 2, title: before.trim() });
+      continue;
+    }
+    const found = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/.exec(content);
     if (found) headings.push({ line, level: found[1]!.length, title: (found[2] ?? '').trim() });
   }
   const named = headings.filter((h) => h.title.toLowerCase() === heading.toLowerCase());

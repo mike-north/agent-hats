@@ -168,6 +168,10 @@ function emptyPermissions(): Required<{ allow: string[]; ask: string[]; deny: st
   return { allow: [], ask: [], deny: [] };
 }
 
+function assertDefinition(value: unknown, name: string, dir: string): asserts value is Record<string, unknown> {
+  if (!isRecord(value)) throw new HatsError('invalid-definition', `layer ${name}: default export must be an object`, dir);
+}
+
 function addClaudePermissions(target: ReturnType<typeof emptyPermissions>, value: unknown, where: string): void {
   if (value === undefined) return;
   if (!isRecord(value)) throw new HatsError('invalid-definition', `${where} must be an object`);
@@ -216,7 +220,7 @@ const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 's
 export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unknown, templates = new Templates()): Promise<LoadedLayer> {
   const folderName = dir.split(/[\\/]/).filter(Boolean).pop() ?? '';
   const where = `layer ${folderName}`;
-  if (!isRecord(value)) throw new HatsError('invalid-definition', `${where}: default export must be an object`, dir);
+  assertDefinition(value, folderName, dir);
   for (const key of Object.keys(value)) {
     if (!LAYER_KEYS.has(key)) throw new HatsError('invalid-definition', `${where}: unknown field "${key}"`, dir);
   }
@@ -604,6 +608,7 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
         return;
       }
       const value = await loadDefinitionModule(file);
+      assertDefinition(value, name, dirOf(name));
       // A template takes text from what its layer builds on, so that comes first.
       const builtOn = await putOnBelow(name, value, path);
       below.set(name, [...builtOn]);
@@ -616,10 +621,11 @@ export async function resolveHat(options: ResolveOptions): Promise<ResolveOutcom
       findings.push({ severity: 'hard', code: error.code, message: error.message, layer: name });
       hashInputs.push(`broken:${name}`);
       templates.broken.add(name);
-      below.set(name, []);
+      if (!below.has(name)) below.set(name, []);
     }
   };
-  checkMarked(options.hat, hatValue as Record<string, unknown>, hatFile);
+  assertDefinition(hatValue, options.hat, dirOf(options.hat));
+  checkMarked(options.hat, hatValue, hatFile);
   const builtOn = await putOnBelow(options.hat, hatValue, []);
   below.set(options.hat, builtOn);
   const top = await loadLayer('hat', options.hatFrom ?? dirOf(options.hat), hatValue, templates);

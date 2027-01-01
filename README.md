@@ -133,7 +133,7 @@ You shape specs and plans.
 {{ include baseline/instructions.md#Testing }}
 ```
 
-- The build names what it replaces and doesn't include, in a soft `instructions-replaced` finding. To leave
+- The build and `hats run` name the files it replaces and takes nothing from (`instructions-replaced`). To leave
   something out on purpose without that, add `omit: { instructions: ['<layer>'] }`.
 - `instructions.claude-code.md` and `instructions.codex.md` are parts of their own: include those too, from the
   file of the same host. A hat that only has text for Codex replaces nothing in Claude Code.
@@ -143,7 +143,7 @@ You shape specs and plans.
 In the same way, a `skills/review/SKILL.md.tmpl` takes the place of `baseline`'s `review` and can include the
 parts to keep.
 
-- Templates work for `instructions*.md`, `system-prompt*.md` and the markdown files in `rules/`, `skills/`,
+- Templates work for `instructions.md`, `system-prompt.md`, those two for one host, and the markdown files in `rules/`, `skills/`,
   `agents/` and `commands/`. Embedded plugins are taken as they are.
 - Name the file as it is in the other layer's folder, without `.tmpl` if it is a template there too; what that
   one compiles to is used. Only `.md` files can be included, and only from layers that this one builds on.
@@ -152,7 +152,8 @@ parts to keep.
   `x.md.tmpl`. Headings match in any case; one that occurs twice in the file can't be used.
 - Something that looks like an include but isn't one stays as text, with a note. To write one out, put a
   backslash before it: `\{{ include ... }}`.
-- `${LAYER_ROOT}` in included text still means the folder of the layer it comes from. Relative links in it
+- In a skill, subagent or command, `${LAYER_ROOT}` in included text still means the folder of the layer it
+  comes from. Elsewhere it stays as text, as it does without a template. Relative links in it
   aren't changed.
 - To ship a file named `x.md.tmpl` in a skill, name it `x.md.tmpl.tmpl`. Files such as `x.json.tmpl` are left alone there.
 

@@ -19,6 +19,7 @@ import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
+import { escapeIncludes, isTemplate, literalText, TEMPLATE_SUFFIX } from '../core/templates.ts';
 import { HatsError } from '../core/errors.ts';
 import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, ADDED_INSTRUCTIONS, LOCAL_FILES } from '../core/load.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
@@ -370,8 +371,13 @@ async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
   if (first === undefined || second === undefined || rest.length > 0) return [...groups];
   const was = ((await readTextIfExists(join(ctx.hatDir, ADDED_INSTRUCTIONS))) ?? '').trim();
   const [a, b] = [first, second].map((g) => text(g.writes.get(ADDED_INSTRUCTIONS)?.content ?? new Uint8Array()).trim());
-  const more = (to: string, from: string): string => [to, from.slice(was.length).trim()].filter(Boolean).join('\n\n');
-  const both = a === b ? a! : b!.startsWith(was) ? more(a!, b!) : a!.startsWith(was) ? more(b!, a!) : undefined;
+  const onlyAdds = (next: string): boolean => was === '' || next === was || next.startsWith(`${was}\n`);
+  /** `to` with the paragraphs that `from` adds and `to` doesn't have. */
+  const more = (to: string, from: string): string => {
+    const has = new Set(to.split(/\n{2,}/));
+    return [to, ...from.slice(was.length).trim().split(/\n{2,}/).filter((p) => !has.has(p))].filter(Boolean).join('\n\n');
+  };
+  const both = a === b ? a! : onlyAdds(b!) ? more(a!, b!) : onlyAdds(a!) ? more(b!, a!) : undefined;
   // Two different edits of the same text. The first is kept, and the other is said to be refused.
   if (both === undefined) return groups.map((g) => (g === second ? { ...g, writes: new Map(), entries: g.entries.map((e) => ({ ...e, kept: false, reason: 'the other host edited the same text' })) } : g));
   const joined: Group = { entries: [...first.entries, ...second.entries], writes: new Map([[ADDED_INSTRUCTIONS, both === '' ? null : { content: bytes(`${both}\n`) }]]), covers: [...first.covers, ...second.covers], isNew: first.isNew && second.isNew };
@@ -385,9 +391,9 @@ function editedPart(was: string, is: string, own: string, added: string): string
   if (!built.endsWith(`${own}${end}`)) return undefined;
   const start = built.slice(0, built.length - own.length - end.length);
   // What only follows it was added, not edited.
-  if (now.startsWith(built) || !now.startsWith(start) || !now.endsWith(end) || now.length < start.length + end.length) return undefined;
+  if (now.startsWith(`${built}\n`) || !now.startsWith(start) || !now.endsWith(end) || now.length < start.length + end.length) return undefined;
   const part = now.slice(start.length, now.length - end.length).trim();
-  return part === own || (end !== '' && part.startsWith(own)) ? undefined : part;
+  return part === own || part.startsWith(`${own}\n`) ? undefined : part;
 }
 
 /**
@@ -396,7 +402,8 @@ function editedPart(was: string, is: string, own: string, added: string): string
  */
 export function ownInstructions(was: string, is: string, own: string): string | undefined {
   const built = was.trimEnd();
-  if (built.endsWith(own)) {
+  // Without text of its own, more on the last line is an edit of someone else's.
+  if (built.endsWith(own) && (own !== '' || !is.startsWith(built) || /^\s*(\n|$)/.test(is.slice(built.length)))) {
     const inherited = built.slice(0, built.length - own.length);
     if (is.startsWith(inherited)) return is.slice(inherited.length).trim();
   }
@@ -620,7 +627,7 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
 
   if (before.length === 0) {
     if (!now.has(`${base}SKILL.md`)) return undefined; // Not a skill yet.
-    const writes = new Map<string, FileWrite | null>(files.map((f) => [`skills/${name}/${f.path.slice(base.length)}`, { content: f.content, ...(f.mode === undefined ? {} : { mode: f.mode }) }]));
+    const writes = new Map<string, FileWrite | null>(files.map((f) => [`skills/${name}/${inSource(f.path.slice(base.length))}`, { content: asSource(f.path, f.content), ...(f.mode === undefined ? {} : { mode: f.mode }) }]));
     return { entries: [{ host, kind: 'skill', name, action: 'added', kept: true, in: `skills/${name}` }], writes, covers, isNew: true };
   }
 
@@ -645,16 +652,28 @@ async function changedSkill(ctx: Ctx, host: HostId, name: string, before: readon
   for (const path of covers) {
     const rel = path.slice(base.length);
     const built = ctx.asBuilt.files[path];
-    const original = theirs.get(rel);
+    const target = `${to}/${inSource(rel)}`;
+    const original = builtFrom(theirs, rel);
     // Only a file the build copied as it was can take the edit.
     if (built === undefined ? original !== undefined && sha256(original.content) !== sha256(now.get(path)!.content) : original === undefined || sha256(original.content) !== built) {
       return refusal(host, 'skill', name, covers, CONVERTED);
     }
     const file = now.get(path);
-    if (file === undefined && source.from !== undefined) writes.delete(`${to}/${rel}`);
-    else writes.set(`${to}/${rel}`, file === undefined ? null : { content: file.content, ...(file.mode === undefined ? {} : { mode: file.mode }) });
+    if (file === undefined && source.from !== undefined) writes.delete(target);
+    else writes.set(target, file === undefined ? null : { content: asSource(rel, file.content), ...(file.mode === undefined ? {} : { mode: file.mode }) });
   }
   return { entries: [{ host, kind: 'skill', name, action: 'changed', kept: true, in: to, ...(source.from === undefined ? {} : { replaces: source.from }) }], writes, covers, isNew: false };
+}
+
+// A session's file is text, also when it is named like a template. In the hat's folder it is written so that it compiles to itself.
+const inSource = (path: string): string => (isTemplate(path) ? `${path}${TEMPLATE_SUFFIX}` : path);
+const asSource = (path: string, content: Uint8Array): Uint8Array => (isTemplate(path) ? bytes(escapeIncludes(text(content))) : content);
+/** The source of a built file as it was built, when only its includes were written out. */
+function builtFrom(files: ReadonlyMap<string, FileWrite>, path: string): FileWrite | undefined {
+  const file = files.get(inSource(path));
+  if (file === undefined || !isTemplate(path)) return file;
+  const literal = literalText(text(file.content));
+  return literal === undefined ? undefined : { ...file, content: bytes(literal) };
 }
 
 const usesLayerRoot = (content: Uint8Array): boolean => text(content).search(LAYER_ROOT_REF) >= 0;

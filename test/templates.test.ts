@@ -12,7 +12,7 @@ const BAND = [{ model: 'claude-opus-5-5', effort: 'high' }, { model: 'gpt-6.1-so
 const GUIDE = 'Intro.\n\n## Testing\n\nRun tests.\n\n### Fast\n\nOnly some.\n\n```\n# not a heading\n```\n\n## Style\n\nBe brief.\n\n## Twice\n\n## Twice\n';
 const skill = (name: string, body: string) => `---\nname: ${name}\ndescription: d\n---\n\n${body}\n`;
 
-async function build(files: Record<string, string>, options: { pm?: object; mid?: object; links?: Record<string, string> } = {}): Promise<BuildResult> {
+async function build(files: Record<string, string>, options: { pm?: object; mid?: object; raw?: Record<string, string>; links?: Record<string, string> } = {}): Promise<BuildResult> {
   const repoDir = await mkdtemp(join(tmpdir(), 'hats-templates-'));
   const layers = { base: {}, other: {}, mid: { layers: ['base'], ...options.mid }, pm: { hat: true, layers: ['mid'], modelBand: BAND, ...options.pm } };
   const all = { 'layers/base/instructions.md': GUIDE, ...files, ...Object.fromEntries(Object.entries(layers).map(([name, rest]) => [`layers/${name}/layer.json`, JSON.stringify({ name, ...rest })])) };
@@ -20,6 +20,7 @@ async function build(files: Record<string, string>, options: { pm?: object; mid?
     await mkdir(dirname(join(repoDir, path)), { recursive: true });
     await writeFile(join(repoDir, path), content);
   }
+  for (const [name, content] of Object.entries(options.raw ?? {})) await writeFile(join(repoDir, `layers/${name}/layer.json`), content);
   for (const [path, target] of Object.entries(options.links ?? {})) await symlink(target, join(repoDir, path));
   return compile({ repoDir, hat: 'pm', outDir: join(repoDir, 'out'), catalog: await testCatalog(), contributors: [createContentContributor()] });
 }
@@ -93,6 +94,23 @@ describe('templates', () => {
   it('end when layers build on each other in a loop', async () => {
     const r = await build({ 'layers/mid/rules/a.md.tmpl': '{{ include pm/rules/a.md }}', 'layers/pm/rules/a.md.tmpl': '{{ include mid/rules/a.md }}' }, { mid: { layers: ['pm'] } });
     expect(hard(r).map((f) => f.code)).toEqual(['layer-loop']);
+  });
+
+  it('read headings as markdown does', async () => {
+    const r = await build({
+      'layers/base/rules/h.md': 'One\n===\n\na\n\n---\n\n- item\n---\n\nTwo\n---\n\nb\n\n<!--\n# Not one\n-->\n\n# Three\n\nc',
+      'layers/pm/rules/a.md.tmpl': '{{ include base/rules/h.md#Two }}',
+      'layers/pm/rules/b.md.tmpl': '{{ include base/rules/h.md#One }}',
+    });
+    expect(text(r, '.claude/rules/agent-hats/03-pm/a.md')).toBe('Two\n---\n\nb\n\n<!--\n# Not one\n-->');
+    expect(text(r, '.claude/rules/agent-hats/03-pm/b.md')).toMatch(/^One\n===[^]*Not one\n-->$/);
+  });
+
+  it('do not hide what is wrong with a definition', async () => {
+    for (const [bad, message] of [['null', 'must be an object'], ['{"name":"mid","layers":["base"],"bogus":1}', 'unknown field "bogus"']] as const) {
+      const r = await build({ 'layers/pm/rules/a.md.tmpl': '{{ include base/instructions.md }}' }, { raw: { mid: bad } });
+      expect(hard(r).map((f) => f.message).join(), bad).toContain(message);
+    }
   });
 
   it('leave other text as it is, and note what was probably meant as an include', async () => {
