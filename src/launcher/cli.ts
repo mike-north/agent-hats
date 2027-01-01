@@ -144,28 +144,31 @@ export async function launcherMain(argv: readonly string[], seams: Partial<RunOp
     if (!record.hostSessionId) log(`hats: no ${HOST_LABEL[record.host]} session id was recorded for ${record.id}; resuming the most recent one in ${record.cwd}.`);
     const hat = values.hat ?? record.hat;
     const switched = hat !== record.hat;
+    let began = record.account;
     if (switched) {
-      if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(`Session ${record.id} ran with --isolated, which keeps it to "${record.hat}", so it can't be opened in "${hat}".`);
+      const found = await homeOfSession(records, record, { real, stateDir: state });
+      began ??= found.account; // A hat in between may have had no accounts.
+      if (found.isolated) throw new Error(`Session ${record.id} ran with --isolated, which keeps it to "${record.hat}", so it can't be opened in "${hat}".`);
       log(`hats: this session ran in "${record.hat}"; opening it in "${hat}" sends the conversation so far to that hat's sign-in.`);
     }
     // Another hat may not take accounts at all, so there the recorded one is a default, not a demand.
     let account = switched ? undefined : record.account;
-    if (values.account !== undefined && values.account !== record.account) {
+    if (values.account !== undefined && (switched || values.account !== record.account)) {
       if ((await homeOfSession(records, record, { real, stateDir: state })).isolated) throw new Error(isolatedStays(positionals[0] ?? record.id));
       account = record.host === 'claude-code' ? await chooseAccount({ requested: values.account, hat, env }) : values.account;
-      log(`hats: this session ran on ${record.account ? `account ${record.account}` : "the hat's own login"}; resuming on ${account} sends the whole conversation to that account.`);
+      if (account !== began) log(`hats: this session ran on ${began ? `account ${began}` : "the hat's own login"}; resuming on ${account} sends the whole conversation to that account.`);
     }
     return await runHat({
       ...seams,
       ...common,
       account,
-      ...(switched ? { defaultAccount: () => chooseAccount({ ...(record.account === undefined ? {} : { requested: record.account }), hat, env }) } : {}),
+      ...(switched ? { defaultAccount: () => chooseAccount({ ...(began === undefined ? {} : { requested: began }), hat, env }) } : {}),
       out: values.out ?? record.outDir,
       hat,
       host: record.host,
       repoDir: resolve(values.repo ?? record.repoDir),
       cwd: record.cwd,
-      login: values.login ?? record.login,
+      login: values.login ?? (switched ? undefined : record.login),
       resume: { hostSessionId: record.hostSessionId, from: record },
     });
   } catch (error) {

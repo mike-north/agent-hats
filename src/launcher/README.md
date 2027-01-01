@@ -47,7 +47,7 @@ also works.
 `hats resume` reruns the same hat and host in the recorded folder with `--resume <id>`
 (Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
 `--hat` takes another hat instead, with its own root and sign-in. A session's account carries over when the
-other hat uses accounts. An `--isolated` session stays with its hat.
+other hat uses accounts. It refuses an `--isolated` session.
 
 ## Holding a launch to the model band
 

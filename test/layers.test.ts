@@ -160,6 +160,12 @@ describe('a hat built on another hat', () => {
     await writeFile(join(repo, 'layers/lead/settings.claude-code.json'), efforts({ effortLevel: 'medium' }));
     expect(await sonnet('own')).toEqual({ effortLevel: 'medium' });
     expect(await sonnet('lead')).toEqual({ effortLevel: 'medium' });
+    const opus = (effortLevel: string) => JSON.stringify({ modelSettings: { 'claude-opus-5-5': { effortLevel } } });
+    const any = await repoOf(
+      { pm: { hat: true, modelBand: [{ model: 'claude-opus-5-5' }] }, lead: { hat: true, layers: ['pm'] } },
+      { 'layers/pm/settings.claude-code.local.json': opus('low'), 'layers/lead/settings.claude-code.json': opus('medium') },
+    );
+    expect(fileOf(await compiled(any, 'lead'), '.claude/settings.json')).toContain('"effortLevel": "low"'); // The band decides its own choice, so what is written doesn't count.
     await writeFile(join(repo, 'layers/lead/settings.claude-code.local.json'), JSON.stringify({ model: 'claude-sonnet-5-5' }));
     expect(await sonnet('lead')).toEqual({ effortLevel: 'medium' }); // The same once a session picks that model.
     expect(await sonnet('top')).toEqual({ other: 1 });

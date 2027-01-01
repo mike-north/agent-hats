@@ -14,7 +14,7 @@ export function acceptedBand(hat: Pick<ResolvedHat, 'layers'>): ModelBand | unde
  * the layer whose band counts: a pick further down was made under a band this one replaces. `near` names those
  * layers, and `from` gives the one that holds the pick of a model.
  */
-export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId): { settings: Obj; near: ReadonlySet<string>; from: (model: string) => LoadedLayer | undefined } {
+export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId, choice: ModelChoice): { settings: Obj; near: ReadonlySet<string>; from: (model: string) => LoadedLayer | undefined } {
   const from = Math.max(0, hat.layers.findLastIndex((layer) => layer.modelBand !== undefined));
   const settings: Record<string, unknown> = {};
   const efforts: Record<string, unknown> = {};
@@ -26,10 +26,10 @@ export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId): { s
     const session = layer.sessionSettings?.[host] ?? {};
     if (session.model !== undefined) [settings.model, modelFrom] = [session.model, layer];
     if (session.model_reasoning_effort !== undefined) [settings.model_reasoning_effort, effortFrom] = [session.model_reasoning_effort, layer];
-    // One written in this layer is nearer than a pick in a lower hat.
+    // One written in this layer is nearer than a pick in a lower hat. Not for the band's choice, where the band replaces what is written.
     const written = layer.settings[host].modelSettings;
     for (const [name, entry] of Object.entries(isObj(written) ? written : {})) {
-      if (isObj(entry) && entry.effortLevel !== undefined && isObj(efforts[name])) delete (efforts[name] as Record<string, unknown>).effortLevel;
+      if (name !== choice.model && isObj(entry) && entry.effortLevel !== undefined && isObj(efforts[name])) delete (efforts[name] as Record<string, unknown>).effortLevel;
     }
     if (!isObj(session.modelSettings)) continue;
     for (const [name, entry] of Object.entries(session.modelSettings)) {

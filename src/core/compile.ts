@@ -94,7 +94,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
         hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: chosen.detail };
         continue;
       }
-      const session = sessionPick(hat, host);
+      const session = sessionPick(hat, host, chosen.choice);
       const { pick, refused } = pickedModel(host, session.settings, chosen.choice, band);
       const from = session.from(pick.model);
       const file = `${LOCAL_FILES[host].settings}${from === undefined || from.kind === 'hat' ? '' : ` in layers/${from.name}`}`;
@@ -237,7 +237,7 @@ async function buildHost(
   const settings = merged.settings;
   if (host === 'codex') findings.push(...dropStranded(hat, settings));
   if (model === undefined) dropPickedDefaults(settings);
-  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band, sessionPick(hat, host).near));
+  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band, sessionPick(hat, host, model.choice).near));
   const prompt = applySystemPrompt(host, hat, settings, settingsSources);
   findings.push(...prompt.findings);
   if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });

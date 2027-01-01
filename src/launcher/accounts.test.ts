@@ -263,6 +263,17 @@ describe('hats run --account', () => {
     expect(await w.hats(['resume', '--hat', 'pm'])).toBe(0);
     expect((await listSessions(w.state))[0]).toMatchObject({ hat: 'pm' });
     expect((await listSessions(w.state))[0]?.account).toBe(account);
+    // And back in the first hat, also after one without accounts.
+    await w.hats(['resume', '--hat', 'code-reviewer']);
+    expect((await listSessions(w.state))[0]).toMatchObject({ hat: 'code-reviewer', account: 'work' });
+    expect(await w.hats(['resume', '--hat', 'pm', '--account', 'work'])).toBe(uses ? 0 : 1);
+  });
+
+  it("uses the other hat's own way to sign in, not the one the session ran with", async () => {
+    const w = await world({ accounts: ['work'] }, false);
+    await w.hats([...RUN, '--login', 'link-real']);
+    await w.hats(['resume', '--hat', 'pm']);
+    expect((await listSessions(w.state)).map((r) => r.login)).toEqual(['per-root', 'link-real']);
   });
 
   it('keeps a session from before accounts on its own login', async () => {
