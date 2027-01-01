@@ -18,7 +18,8 @@ import { HOST_ROOT_DIR, HOST_ROOT_ENV } from '../types.ts';
 import { buildLocked } from '../core/build.ts';
 import { HatBusyError, withHatLock } from '../core/lock.ts';
 import { DEFAULT_CATALOG, loadCatalog } from '../core/catalog.ts';
-import { canCompare, keepChanges } from '../keep/index.ts';
+import { readAsBuilt } from '../core/as-built.ts';
+import { canCompare, hasSettings, keepChanges } from '../keep/index.ts';
 import { assertIsHat, loadRepoConfig } from '../core/load.ts';
 import { checkFreshness, readBuildJson } from '../core/freshness.ts';
 import { extractAllowlisted, mergeAllowlisted, readClaudeJson, syncClaudeJsonIn, trustedSet, writeBackClaudeTrust } from '../sync/claude-json.ts';
@@ -154,7 +155,13 @@ function missingBuildMessage(hat: string, host: HostId, build: BuildJson | undef
 }
 
 export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
-  if (options.rebuild === 'never') return readBuildJson(join(outDir, options.hat));
+  if (options.rebuild === 'never') {
+    const existing = await readBuildJson(join(outDir, options.hat));
+    if (existing && !(await hasSettings(join(outDir, options.hat), existing, [options.host]))) {
+      throw new MissingBuildError(`The settings file is missing from the build of hat "${options.hat}" in ${outDir}, so a session would start without what its layers set. Launch it once without --no-rebuild.`);
+    }
+    return existing;
+  }
   try {
     return await withHatLock(options.repoDir, options.hat, () => freshBuildLocked(options, outDir, log), 20_000);
   } catch (error) {
@@ -187,6 +194,11 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
     const check = await checkFreshness({ repoDir: options.repoDir, hat: options.hat, outDir, catalog, offline: options.offline });
     fresh = check.fresh && (check.recorded === undefined || (await canCompare(hatOut)));
     reasons = check.reasons ?? [];
+    const existing = await readBuildJson(hatOut);
+    if (existing && (!(await hasSettings(hatOut, existing)) || (await readAsBuilt(hatOut))?.reset)) {
+      fresh = false;
+      reasons = [...reasons, 'a settings file is missing from the build, or was reset'];
+    }
   } catch (error) {
     const existing = await readBuildJson(hatOut);
     if (!existing) throw error;

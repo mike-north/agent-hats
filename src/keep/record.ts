@@ -8,6 +8,7 @@
 import { join } from 'node:path';
 import { canonicalJson } from '../core/hash.ts';
 import type { HostId } from '../types.ts';
+import { OMIT_FILE } from '../core/omit.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../sync/fsutil.ts';
 
 export { CHANGES_FILE } from '../core/hash.ts';
@@ -56,7 +57,7 @@ export async function recordChanges(hatDir: string, entries: readonly NewEntry[]
   for (const entry of entries) {
     const key = keyOf(entry);
     const prior = byKey.get(key);
-    if (entry.action === 'removed' && entry.kept) {
+    if (entry.action === 'removed' && entry.kept && entry.in !== OMIT_FILE) {
       byKey.delete(key);
       continue;
     }

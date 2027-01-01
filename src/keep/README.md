@@ -15,17 +15,19 @@ launcher's freshness check and before every build. What differs goes into the ha
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |
 | a new skill, subagent, command or rules file | `skills/`, `agents/`, `commands/`, `rules/` |
-| an edit to one of those that a layer brought | the same, as the hat's own version (not for rules files) |
+| an edit to one of those that a layer brought | the same, as the hat's own version |
 | text added to CLAUDE.md or AGENTS.md | `instructions.added.md`, which both hosts get |
 | an edit of the hat's own text for one host | `instructions.claude-code.md`, `instructions.codex.md` |
 | `settings.json`: settings, permissions, hooks, plugins, marketplaces | `settings.claude-code.local.json` |
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
 | Codex's `rules/default.rules` | `rules.codex.local.rules`, put back under its own name |
+| any of these removed, when a layer brought it | `omit.local.json` |
 
 Settings are compared key by key. Lists of what is allowed, blocked or extra (permissions, hooks,
 sandbox lists, allowed and denied MCP servers, writable folders, tool lists, `skills.config`) are
 compared entry by entry, and add to what the hat has without them, now and later. Any other list, such as a server's arguments,
 is one value: a session's replaces the layers'. An MCP server or plugin is kept as a whole or not at all.
+An edited hook takes the original's place: the original is omitted and the edited one added.
 What a session set on a server, provider or marketplace that the layers later drop or change so that it no
 longer works is left out of the build and reported (`session-setting-unused`).
 
@@ -52,9 +54,35 @@ Added text has a file of its own because instructions a hat has written take the
 replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If the build says that file replaces the layers'
 instructions and a session wrote it, rename it to `instructions.added.md`.) A file compiled from a template can't take an edit, since the source holds another form of it.
 
-Undoing a change, such as uninstalling the plugin, takes it out of the hat again. A skill,
-subagent or command leaves the hat's folder only if a session put it there, and then moves to
-`out/<hat>/replaced/hat/`.
+## Removals
+
+Something removed in a session stays out of this hat, deny rules included, until it is added back. Other hats
+keep it.
+
+- What a layer brings is written to `omit.local.json`, in the form `omit` has in a definition. Skills, subagents,
+  commands, rules files, MCP servers, plugins and marketplaces are omitted by name, so on both hosts.
+  Settings, permissions and hooks are omitted for the host they were removed in.
+- What the hat itself has is taken out of its folder: files move to `out/<hat>/replaced/hat/`, and
+  `settings.claude-code.json`, `permissions.claude-code.json` and `.mcp.json` are copied there before they are
+  edited. One written there again since the build isn't what the session removed, so it stays, and that is said.
+- An omit that matches nothing in the layers isn't written.
+- `claude mcp remove` takes a layer's server out of the hat's `.claude.json`, which counts the same.
+
+These don't count as removals:
+
+- a file that can't be read, which stops the build or launch with the error
+- a settings file that is missing, broken, ends in the middle of a line, or has nothing left of several things the
+  build wrote. What was added to it is kept. The next launch rebuilds the hat, and with `--no-rebuild` it refuses to
+  start when the file is missing
+- one of two equal entries in a list
+- a permission rule in a form Claude Code doesn't accept, such as `WebFetch(https://x.com/*)`. Claude takes it out
+  whenever it saves settings. This is said once for each rule
+- a whole `skills/`, `agents/`, `commands/` or `rules/` folder that is gone, or the whole CLAUDE.md or AGENTS.md
+- a server missing from a `.claude.json` that is broken, was reset, or was restored from an older backup. The launcher
+  puts `agentHatsServers` in the file, which says which servers it put there last
+
+Not told apart from a removal: a settings file cut short exactly at the end of a line, one that was reset and then given
+another value for something the build had set, one that held a single thing, and a whole root put back from an older copy.
 
 ## The record
 
@@ -67,10 +95,10 @@ offered later. Nothing reads it yet.
 
 These hold until the next rebuild. Each is said once and recorded with `kept: false`.
 
-- **Removing what a layer brings**, or what you wrote in the hat by hand: a skill, a permission, a
-  setting. Turning something off is a setting of its own, so that is kept.
-- **Editing a layer's instructions, rules file or hook in place.** For a rules file, put your version in
-  the hat's `rules/` at the same path; it replaces the layer's.
+- **Editing a layer's instructions in place.**
+- **Removing what the hat's definition sets, what the build adds, or what is in one of the hat's own files in another
+  form**: a template, TOML, YAML, `hooks/hooks.json` or a linked file. Take it out there.
+- **Removing the hat's model**, when it has a model band.
 - **A model or effort the hat's model band doesn't accept.**
 - **The setting the hat's system prompt uses.**
 - **`cleanupPeriodDays`**, which the launcher sets so that no session deletes shared history. Nothing is said.

@@ -168,6 +168,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     build,
     changes,
     failed: findings.some((f) => f.severity === 'hard'),
+    ...(hat.omits?.any ? { unusedOmits: hat.omits.unused(hat.name) } : {}),
   };
 }
 

@@ -17,6 +17,8 @@ export interface AsBuilt {
   text: Record<string, string>;
   /** Claude: servers the session's own .claude.json had, by name, as a hash. */
   mcpServers?: Record<string, string>;
+  /** A settings file was found reset, so it lacks what the layers set until the next build. */
+  reset?: true;
 }
 
 /** Every file of a host compared piece by piece: also the approvals Codex saves. */

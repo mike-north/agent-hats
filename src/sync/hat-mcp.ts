@@ -7,6 +7,9 @@
  * brought. A record beside the file says which those are, by name and hash, and keeps the server of the
  * session's own that one replaced. When the layers no longer bring it, theirs goes and the session's own
  * comes back, unless it was changed since. Everything else stays.
+ *
+ * A mark in .claude.json says which servers were last put there. A file that was reset, or restored from a
+ * backup, lacks it or has an older one, so the servers it misses don't look removed by someone.
  */
 import { dirname, join } from 'node:path';
 import { canonicalJson, sha256 } from '../core/hash.ts';
@@ -14,6 +17,7 @@ import { readClaudeJson } from './claude-json.ts';
 import { atomicWriteFollowingLinks, resolveWriteTarget } from './fsutil.ts';
 
 export const HAT_MCP_RECORD = 'hat-mcp-servers.json';
+const MARK = 'agentHatsServers';
 
 type Json = Record<string, unknown>;
 
@@ -26,6 +30,13 @@ interface Applied {
 
 const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value);
 const digest = (value: unknown): string => sha256(canonicalJson(value));
+
+const markOf = (record: unknown): string => sha256(canonicalJson(record)).slice(0, 16);
+
+/** Whether .claude.json is the one the recorded servers were put in, with whatever was changed in it since. */
+export function hasRecordedServers(hat: Json, record: unknown): boolean {
+  return isObject(hat['mcpServers']) && hat[MARK] === markOf(record);
+}
 
 /** Returns one line per server of the session's own that was replaced or put back. */
 export async function syncHatMcpServers(options: { serversFile: string; hatFile: string }): Promise<string[]> {
@@ -68,9 +79,11 @@ export async function syncHatMcpServers(options: { serversFile: string; hatFile:
     next.set(name, server);
   }
   await atomicWriteFollowingLinks(recordFile, toJson(underWay));
+  const { [MARK]: oldMark, ...rest } = hat;
+  const mark = record.size === 0 ? undefined : markOf(Object.fromEntries(record));
   const mcpServers = Object.fromEntries(next);
-  if (canonicalJson(mcpServers) !== canonicalJson(Object.fromEntries(before))) {
-    await atomicWriteFollowingLinks(options.hatFile, `${JSON.stringify({ ...hat, mcpServers }, null, 2)}\n`);
+  if (mark !== oldMark || canonicalJson(mcpServers) !== canonicalJson(Object.fromEntries(before))) {
+    await atomicWriteFollowingLinks(options.hatFile, `${JSON.stringify({ ...rest, ...(mark === undefined ? {} : { [MARK]: mark }), mcpServers }, null, 2)}\n`);
   }
   await atomicWriteFollowingLinks(recordFile, toJson(record));
   return notes;
