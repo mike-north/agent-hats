@@ -276,7 +276,7 @@ describe('hats run --account', () => {
 
     expect(await w.hats([...RUN, '--account', 'personal'])).toBe(0);
     expect(w.logs.join('\n')).toContain("isn't built in");
-    await writeFile(join(w.repo, 'layers', 'baseline', 'instructions.md'), 'A new rule.');
+    await writeFile(join(w.repo, 'layers', 'baseline', 'AGENTS.md'), 'A new rule.');
     await w.hats([...RUN, '--account', 'work']);
     expect(w.logs.join('\n')).toContain('changed since its last build; rebuilding');
     expect(await built('work')).not.toBe(before);
@@ -310,7 +310,7 @@ describe('hats run --account', () => {
     expect(await w.hats(asIs)).toBe(3);
     expect(w.logs.join('\n')).toContain('Run `hats build code-reviewer --account work`');
     await w.hats([...RUN, '--account', 'work']);
-    await writeFile(join(w.repo, 'layers', 'baseline', 'instructions.md'), 'A new rule.');
+    await writeFile(join(w.repo, 'layers', 'baseline', 'AGENTS.md'), 'A new rule.');
     expect(await w.hats(asIs)).toBe(0);
     expect(w.logs.join('\n')).not.toContain('rebuilding');
   });

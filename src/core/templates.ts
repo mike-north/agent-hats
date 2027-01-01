@@ -13,6 +13,7 @@ import type { Finding } from '../types.ts';
 import { LAYER_ROOT_REF } from '../content/paths.ts';
 import { HatsError } from './errors.ts';
 import { splitFrontmatter } from './frontmatter.ts';
+import { OLD_INSTRUCTION_FILES } from './instructions.ts';
 
 export const TEMPLATE_SUFFIX = '.tmpl';
 /** `x.md.tmpl.tmpl` is for a layer that ships a template of its own: it compiles to `x.md.tmpl`. */
@@ -22,8 +23,8 @@ export const isTemplate = (path: string): boolean => TEMPLATE.test(path);
 /** What can hold templates. An embedded plugin is taken whole, and hooks/ and scripts/ hold programs. */
 const FOLDERS = ['rules', 'skills', 'agents', 'commands'];
 const CONTENT = /^(skills|agents|commands)\//;
-const TOP = /^(instructions|system-prompt)(\.(claude-code|codex))?\.md$/;
-const INSTRUCTIONS = /^instructions(\.(claude-code|codex|added))?\.md$/;
+const TOP = /^(AGENTS(\.codex)?|CLAUDE|system-prompt(\.(claude-code|codex))?)\.md$/;
+const INSTRUCTIONS = /^(AGENTS(\.(codex|added))?|CLAUDE)\.md$/;
 /** Files a layer is read from that can't be templates. Skipping one silently would lose it. */
 const NOT_MARKDOWN = /^(layer\..*|settings\..*|permissions\..*|rules\.codex\..*|subagents\.json|omit\.local\.json|\.mcp\.json|hooks\/(hooks\.json|claude\.yaml))\.tmpl$/;
 
@@ -49,7 +50,7 @@ export class Templates {
   /** What to report once the layers are loaded. */
   readonly notes: Finding[] = [];
   /**
-   * Each layer's instructions by file, such as `base/instructions.md`, with what its definition says inline.
+   * Each layer's instructions by file, such as `base/AGENTS.md`, with what its definition says inline.
    * An include of one of these gives all of it, wherever it was written.
    */
   readonly instructions = new Map<string, string>();
@@ -77,7 +78,7 @@ export class Templates {
     const out = new Map<string, string>();
     const files = await markdownFiles(layer);
     for (const entry of await readdir(layer.dir)) {
-      if (isTemplate(entry) && !files.includes(entry)) this.#note(layer.name, 'template-ignored', entry, `${entry} isn't a file a layer is read from; what would be CLAUDE.md or AGENTS.md goes in instructions.md${TEMPLATE_SUFFIX}`);
+      if (isTemplate(entry) && !files.includes(entry)) this.#note(layer.name, 'template-ignored', entry, `${entry} isn't a file a layer is read from`);
     }
     const plain = new Set(files.filter((path) => !isTemplate(path)).map((path) => path.toLowerCase()));
     for (const path of files) {
@@ -144,6 +145,8 @@ export class Templates {
     // These aren't part of the layer's hash, so a change there would go unnoticed.
     if (posix.normalize(path!) !== path || path!.startsWith('/') || path!.includes('\\') || /^\.\.(\/|$)|^out\/|(^|\/)(node_modules|\.git)\//.test(path!)) fail(`includes ${target}, which isn't a path in the layer`);
 
+    const renamed = OLD_INSTRUCTION_FILES[path!];
+    if (renamed !== undefined) fail(`includes ${target}; that file is called ${renamed} now`);
     if (INSTRUCTIONS.test(path!)) {
       const [by, file] = [chain[0]!.slice(0, chain[0]!.indexOf('/')), chain[0]!.slice(chain[0]!.indexOf('/') + 1)];
       if (INSTRUCTIONS.test(file)) this.included.add(`${by}/${file} ${name}/${path}`);

@@ -25,14 +25,15 @@ export interface AsBuilt {
 
 /** Every file of a host compared piece by piece: also the approvals Codex saves. */
 export function comparedPaths(host: HostId): string[] {
-  return [...Object.values(comparedText(host)), ...(host === 'codex' ? [`${HOST_ROOT_DIR.codex}/${HOST_FILES.codex.sessionRules}`] : [])];
+  const { settings, instructions } = comparedText(host);
+  return [settings, ...instructions, ...(host === 'codex' ? [`${HOST_ROOT_DIR.codex}/${HOST_FILES.codex.sessionRules}`] : [])];
 }
 
 /** Each host's settings and instructions. */
-export function comparedText(host: HostId): { settings: string; instructions: string } {
+export function comparedText(host: HostId): { settings: string; instructions: string[] } {
   return {
     settings: `${HOST_ROOT_DIR[host]}/${HOST_FILES[host].settings}`,
-    instructions: `${HOST_ROOT_DIR[host]}/${HOST_FILES[host].instructions}`,
+    instructions: [...(host === 'claude-code' ? [HOST_FILES[host].instructions] : []), HOST_FILES.codex.instructions].map((file) => `${HOST_ROOT_DIR[host]}/${file}`),
   };
 }
 

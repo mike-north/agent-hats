@@ -22,7 +22,8 @@ import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
 import { escapeIncludes, isTemplate, literalText, TEMPLATE_SUFFIX } from '../core/templates.ts';
 import { HatsError } from '../core/errors.ts';
-import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, ADDED_INSTRUCTIONS, LOCAL_FILES } from '../core/load.ts';
+import { assertIsHat, findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
+import { ADDED_INSTRUCTIONS, INSTRUCTION_FILES, withoutImport } from '../core/instructions.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
 import { mergeOmits, OMIT_FILE, readOmits, withoutOmits } from '../core/omit.ts';
 import type { BuildJson, BuildResult, FileChange, HarnessCatalog, HostId, ModelBand, OmitInput } from '../types.ts';
@@ -45,6 +46,8 @@ export interface KeepOptions {
   periodWritten?: boolean;
   /** Only this host's settings file. */
   settingsOf?: HostId;
+  /** The copy's files aren't taken in yet, so a hook or other setting that may run one of them isn't either. */
+  withoutFiles?: true;
 }
 
 interface FileWrite {
@@ -144,6 +147,8 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     seen: new Map(),
   };
 
+  if (options.withoutFiles) for (const host of HOST_IDS) if (!(await holdBack(ctx, host))) return { lines: [], landed: false };
+
   const groups: Group[] = [];
   for (const host of HOST_IDS) {
     if (build.hosts[host].status !== 'built') continue;
@@ -151,8 +156,10 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     if ((await rootBytes(ctx, comparedText(host).settings)) === undefined) continue;
     if (options.settingsOf === undefined) {
       groups.push(...(await changedFiles(ctx, host)));
-      const instructions = await changedInstructions(ctx, host);
-      if (instructions) groups.push(instructions);
+      for (const path of comparedText(host).instructions) {
+        const instructions = await changedInstructions(ctx, host, path);
+        if (instructions) groups.push(instructions);
+      }
     } else if (host !== options.settingsOf) continue;
     const settings = await changedSettings(ctx, host);
     if (settings) groups.push(settings);
@@ -315,6 +322,44 @@ function settingEntry(host: HostId, change: SettingChange, before: Obj): NewEntr
   const action = change.type === 'set' ? (change.had ? 'changed' : 'added') : change.type === 'add' ? 'added' : 'removed';
   if (top === 'permissions' && second !== undefined && 'entry' in change) return { host, kind: 'permission', name: second, ...entry, action, kept: true };
   return { host, kind: top === 'hooks' && second !== 'state' ? 'hook' : 'setting', name: change.path.join('.'), ...entry, action, kept: true };
+}
+
+/**
+ * Compares a settings file as if new settings that name its root weren't there. They stay new, so that the copy's own
+ * turn finds them, together with the files they may run. False when such a file looks like it was reset: taken apart,
+ * the second half would no longer show that, so all of it has to wait.
+ */
+async function holdBack(ctx: Ctx, host: HostId): Promise<boolean> {
+  const path = comparedText(host).settings;
+  const was = ctx.asBuilt.text[path];
+  const now = await rootBytes(ctx, path);
+  if (was === undefined || now === undefined) return true;
+  let before: Obj;
+  let after: Obj;
+  try {
+    [before, after] = [parseSettings(host, was), parseSettings(host, text(now))];
+  } catch {
+    return true; // changedSettings() deals with it.
+  }
+  // A text in a list, such as a permission or a folder, runs nothing.
+  const names = (value: unknown): boolean => /CLAUDE_CONFIG_DIR|CODEX_HOME/.test(JSON.stringify(value)) || JSON.stringify(value).includes(ctx.out);
+  const held = diffSettings(before, after).filter((c) => (c.type === 'set' && names(c.value)) || (c.type === 'add' && isObj(c.entry) && names(c.entry)));
+  if (held.length === 0) return true;
+  if (ctx.asBuilt.reset || doubtful(host, before, after, settingChanges(before, after), ctx.periodWritten, hasComment(was, text(now))).size > 0) return false;
+  for (const { path: at } of held) {
+    // All of one hook event, server or the like, since an edit also took the old one out.
+    const [top, name] = at as [string, string | undefined];
+    const table = after[top];
+    const [parent, was, key] = name !== undefined && isObj(table) && !WHOLE.includes(top) ? [table, valueAt(before, [top]), name] : [after, before, top];
+    const old = valueAt(isObj(was) ? was : {}, [key]);
+    if (old === undefined) delete parent[key];
+    else parent[key] = old;
+    if (isEmpty(table) && before[top] === undefined) delete after[top];
+  }
+  const [comment] = was.split('\n') as [string];
+  const rest = host === 'claude-code' ? JSON.stringify(after, null, 2) : `${hasComment(was, text(now)) ? `${comment}\n` : ''}${stringifyToml(after)}`;
+  ctx.seen.set(path, bytes(`${rest}\n`));
+  return true;
 }
 
 async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefined> {
@@ -491,7 +536,7 @@ export async function looksReset(hatOutDir: string, host: HostId): Promise<boole
  *
  * Without either (Codex drops the comment with the first table, and a root can be used without `hats run`), something
  * that protects must show that it was taken out: its list is left, empty or with another of its entries, or with an
- * edited one in its place. The rest counts as removed when something else the build wrote is still as it was (not a
+ * edited one in its place while something else is still as it was. The rest counts as removed when something else the build wrote is still as it was (not a
  * model or effort: those get picked again), or an
  * emptied list or table is left, or when it was the only thing.
  */
@@ -503,7 +548,8 @@ function doubtful(host: HostId, before: Obj, after: Obj, found: readonly Setting
   const same = (c: SettingChange): boolean => (c.type === 'drop' ? countIn(after, c) > 0 : canonicalJson(valueAt(after, c.path) ?? null) === canonicalJson(valueAt(before, c.path)));
   const emptied = (c: SettingChange): boolean => c.path.some((_, i) => isEmpty(valueAt(after, c.path.slice(0, i + 1))));
   const things = new Set(all.map((c) => (isModelPick(host, c.path) ? 'pick' : canonicalJson('entry' in c ? [c.path, c.entry] : c.path.slice(0, c.path[0] === 'env' || isTable(settingEntry(host, c, before)) ? 2 : 1)))));
-  const shows = things.size === 1 || all.some((c) => emptied(c) || (same(c) && !isModelPick(host, c.path)));
+  const whole = all.some((c) => emptied(c) || (same(c) && !isModelPick(host, c.path)));
+  const shows = things.size === 1 || whole;
   if (host === 'claude-code') {
     // With nothing at all beside it, it was written to a file that had been reset.
     if (after['cleanupPeriodDays'] !== undefined) return new Set(Object.keys(after).length > 1 || things.size === 1 ? [] : gone);
@@ -512,7 +558,7 @@ function doubtful(host: HostId, before: Obj, after: Obj, found: readonly Setting
   const taken = (c: SettingChange): boolean => {
     const list = valueAt(after, c.path);
     if (c.type !== 'drop' || !Array.isArray(list)) return false;
-    return list.length === 0 || all.some((other) => other.type === 'drop' && samePath(other, c) && countIn(after, other) > 0) || (isObj(c.entry) && found.some((other) => other.type === 'add' && isObj(other.entry) && samePath(other, c)));
+    return list.length === 0 || all.some((other) => other.type === 'drop' && samePath(other, c) && countIn(after, other) > 0) || (whole && isObj(c.entry) && found.some((other) => other.type === 'add' && isObj(other.entry) && samePath(other, c)));
   };
   return new Set(gone.filter((c) => (PROTECTS[host].includes(c.path[0]!) ? !taken(c) : !shows)));
 }
@@ -619,16 +665,17 @@ const STILL_THERE = "the hat's own files bring it in a way that can't be edited 
 
 /**
  * Text a session adds goes in a file of its own, which both hosts get and which replaces nothing. (Instructions
- * of the hat's own would take the place of the layers'.) An edit of the hat's own file for the host goes there.
+ * of the hat's own would take the place of the layers'.) An edit of the hat's own file for one host goes there:
+ * CLAUDE.md, or AGENTS.codex.md, which is part of Codex's AGENTS.md.
  */
-async function changedInstructions(ctx: Ctx, host: HostId): Promise<Group | undefined> {
-  const path = comparedText(host).instructions;
+async function changedInstructions(ctx: Ctx, host: HostId, path: string): Promise<Group | undefined> {
   const was = ctx.asBuilt.text[path] ?? '';
   if (await isLink(ctx, path)) return undefined;
   const now = await rootBytes(ctx, path);
   const is = now === undefined ? undefined : text(now);
   if (is === was || (is === undefined && was === '')) return undefined;
-  const hosts = `instructions.${host}.md`;
+  const isClaudeMd = basename(path) === INSTRUCTION_FILES['claude-code'];
+  const hosts = isClaudeMd || host === 'codex' ? INSTRUCTION_FILES[host] : undefined;
   const entry: NewEntry = { host, kind: 'instructions', name: basename(path), action: 'changed', kept: true, in: ADDED_INSTRUCTIONS };
   const group: Group = { entries: [entry], writes: new Map(), covers: [path], isNew: was === '' };
   if (is === undefined) {
@@ -636,22 +683,28 @@ async function changedInstructions(ctx: Ctx, host: HostId): Promise<Group | unde
     return group;
   }
   const read = async (file: string): Promise<string> => ((await readTextIfExists(join(ctx.hatDir, file))) ?? '').trim();
-  const [added, own] = [await read(ADDED_INSTRUCTIONS), await read(hosts)];
-  const edited = own === '' ? undefined : editedPart(was, is, own, added);
-  const file = edited === undefined ? ADDED_INSTRUCTIONS : hosts;
-  const [before, next] = edited === undefined ? [added, ownInstructions(was, is, added)] : [own, edited];
+  const added = await read(ADDED_INSTRUCTIONS);
+  const source = hosts === undefined ? '' : await read(hosts);
+  const own = isClaudeMd ? withoutImport(source) : source;
+  const at = lastWholeLines(source, own);
+  // What sessions added is in AGENTS.md, which CLAUDE.md only imports. Before 0.0.7 it was in CLAUDE.md, at the end.
+  const edited = own === '' || at < 0 ? undefined : ((isClaudeMd ? editedPart(was, is, own, '') : undefined) ?? editedPart(was, is, own, added));
+  const file = edited === undefined ? ADDED_INSTRUCTIONS : hosts!;
+  const [before, next] = edited === undefined ? [added, ownInstructions(was, is, added)] : [source, source.slice(0, at) + edited + source.slice(at + own.length)];
   entry.in = file;
   if (next === undefined) Object.assign(entry, { kept: false, reason: "it edits text from the layers or the hat as written; only added text and edits to the hat's own last part are kept" });
   else if (next !== before) group.writes.set(file, next === '' ? null : { content: bytes(`${next}\n`) });
   return group;
 }
 
-/** Text added in both hosts since the last build goes in the one file, so it is one change. */
+/** Text added since the last build, in either host or file, goes in the one file, so it is one change. */
 async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
-  const [first, second, ...rest] = groups.filter((g) => g.writes.has(ADDED_INSTRUCTIONS));
-  if (first === undefined || second === undefined || rest.length > 0) return [...groups];
+  // The two AGENTS.md first: they hold the same text, so the same change is often in both.
+  const inClaudeMd = (g: Group): boolean => g.covers.some((path) => basename(path) === INSTRUCTION_FILES['claude-code']);
+  const [first, ...others] = groups.filter((g) => g.writes.has(ADDED_INSTRUCTIONS)).sort((a, b) => Number(inClaudeMd(a)) - Number(inClaudeMd(b)));
+  if (first === undefined || others.length === 0) return [...groups];
   const was = ((await readTextIfExists(join(ctx.hatDir, ADDED_INSTRUCTIONS))) ?? '').trim();
-  const [a, b] = [first, second].map((g) => text(g.writes.get(ADDED_INSTRUCTIONS)?.content ?? new Uint8Array()).trim());
+  const textOf = (group: Group): string => text(group.writes.get(ADDED_INSTRUCTIONS)?.content ?? new Uint8Array()).trim();
   const onlyAdds = (next: string): boolean => was === '' || next === was || next.startsWith(`${was}\n`);
   const addedBy = (next: string): string => (onlyAdds(next) ? next.slice(was.length).trim() : '');
   const startsWith = (one: string, other: string): boolean => one === other || one.startsWith(`${other}\n`);
@@ -661,11 +714,25 @@ async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
     if (ours === '' || startsWith(theirs, ours)) return to;
     return theirs !== '' && startsWith(ours, theirs) ? from : [to, ours].filter(Boolean).join('\n\n');
   };
-  const both = a === b ? a! : onlyAdds(b!) ? more(a!, b!) : onlyAdds(a!) ? more(b!, a!) : undefined;
-  // Two different edits of the same text. The first is kept, and the other is said to be refused.
-  if (both === undefined) return groups.map((g) => (g === second ? { ...g, writes: new Map(), entries: g.entries.map((e) => ({ ...e, kept: false, reason: 'the other host edited the same text' })) } : g));
-  const joined: Group = { entries: [...first.entries, ...second.entries], writes: new Map([[ADDED_INSTRUCTIONS, both === '' ? null : { content: bytes(`${both}\n`) }]]), covers: [...first.covers, ...second.covers], isNew: first.isNew && second.isNew };
-  return [...groups.filter((g) => g !== first && g !== second), joined];
+  let joined = first;
+  const taken = new Set([textOf(first)]);
+  const refused: Group[] = [];
+  for (const group of others) {
+    const [a, b] = [textOf(joined), textOf(group)];
+    const both = taken.has(b) ? a : onlyAdds(b) ? more(a, b) : onlyAdds(a) ? more(b, a) : undefined;
+    // Two different edits of the same text. The first is kept, and the other is said to be refused.
+    if (both === undefined) refused.push({ ...group, writes: new Map(), entries: group.entries.map((e) => ({ ...e, kept: false, reason: 'the same text was edited in another file' })) });
+    else taken.add(b);
+    if (both !== undefined) joined = { entries: [...joined.entries, ...group.entries], writes: new Map([[ADDED_INSTRUCTIONS, both === '' ? null : { content: bytes(`${both}\n`) }]]), covers: [...joined.covers, ...group.covers], isNew: joined.isNew && group.isNew };
+  }
+  return [...groups.filter((g) => g !== first && !others.includes(g)), joined, ...refused];
+}
+
+/** Where `part` last stands in `text` as whole lines, or -1. */
+function lastWholeLines(text: string, part: string): number {
+  let at = text.lastIndexOf(part);
+  while (at > 0 && !(text[at - 1] === '\n' && /^\r?(\n|$)/.test(text.slice(at + part.length)))) at = text.lastIndexOf(part, at - 1);
+  return at === 0 && !/^\r?(\n|$)/.test(text.slice(part.length)) ? -1 : at;
 }
 
 /** The hat's own text for a host after an edit of it, when all that is around it is as it was. */

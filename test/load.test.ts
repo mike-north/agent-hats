@@ -60,7 +60,7 @@ describe('resolveHat', () => {
     const repo = await copyFixtureRepo();
     const catalog = await testCatalog();
     const before = await resolveHat({ repoDir: repo, hat: 'pm', catalog });
-    await appendFile(join(repo, 'layers', 'product-manager', 'instructions.md'), '\nOne more line.\n');
+    await appendFile(join(repo, 'layers', 'product-manager', 'AGENTS.md'), '\nOne more line.\n');
     const after = await resolveHat({ repoDir: repo, hat: 'pm', catalog });
     const hashes = (r: typeof before) => Object.fromEntries(r.hat.layers.map((l) => [l.name, l.hash]));
     const [b, a] = [hashes(before), hashes(after)];

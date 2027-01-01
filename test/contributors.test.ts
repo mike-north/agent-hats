@@ -37,7 +37,7 @@ describe('build contributors', () => {
     expect(claude.permissions.deny).toEqual(['Read(./.env)', 'Read(./secrets/**)', 'Bash(curl:*)']);
     expect(result.build.hosts['claude-code']).toMatchObject({
       status: 'built',
-      files: ['.claude/CLAUDE.md', '.claude/output-styles/agent-hats-pm.md', '.claude/plugins/p/plugin.json', '.claude/settings.json'],
+      files: ['.claude/AGENTS.md', '.claude/CLAUDE.md', '.claude/output-styles/agent-hats-pm.md', '.claude/plugins/p/plugin.json', '.claude/settings.json'],
       launch: { pluginDirs: ['.claude/plugins/p'] },
     });
     expect(await readFile(join(out, 'pm', '.codex', 'config.toml'), 'utf8')).toContain('[plugins."p@m"]');

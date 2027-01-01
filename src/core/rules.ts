@@ -109,7 +109,7 @@ export function claudeRuleFiles(hat: ResolvedHat): { path: string; content: stri
 }
 
 /** A layer's rules as AGENTS.md text, or '' when it has none. */
-export function codexRulesText(layer: LoadedLayer): string {
+export function codexRulesText(layer: { rules?: LoadedLayer['rules'] | undefined }): string {
   return (layer.rules ?? [])
     .filter((rule) => rule.body !== '')
     .map((rule) => {

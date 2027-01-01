@@ -32,6 +32,11 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       const files: Record<string, string> = {
         'repo/layers/p/layer.json': JSON.stringify({ name: 'p', hat: true, layers: ['kit'], modelBand: [{ model: 'claude-sonnet-5-5', effort: 'medium' }, { model: 'gpt-6.1-sol', effort: 'medium' }] }),
         'repo/layers/kit/layer.json': '{"name":"kit"}',
+        'repo/layers/kit/AGENTS.md': 'KIT for both.\n',
+        'repo/layers/kit/rules/style.md': 'KIT rule.\n',
+        'repo/layers/p/CLAUDE.md': '@AGENTS.md\n\nONLY claude.\n',
+        'repo/layers/p/AGENTS.codex.md': 'ONLY codex.\n',
+        'repo/layers/p/AGENTS.added.md': 'ADDED in a session.\n',
         'repo/layers/kit/skills/review/SKILL.md': skill('review', 'LAYER'),
         'repo/layers/kit/skills/hatonly/SKILL.md': skill('hatonly', 'LAYER'),
         // Claude Code calls a user's skill by its folder.
@@ -73,6 +78,12 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       expect(log).toContain(host === 'claude' ? 'mcp__hatserver__layer_only' : 'mcp__hatserver');
       expect(await readFile(join(world.markers, 'own-hook.log'), 'utf8')).toContain('ran');
     }, 120_000);
+
+    it('gives the host its instructions: the shared ones, its own, and what sessions added, each once', async () => {
+      const main = JSON.stringify((await readLog(world))[0]!.body);
+      for (const text of ['KIT for both.', 'KIT rule.', `ONLY ${host}.`, 'ADDED in a session.']) expect(main.split(text), text).toHaveLength(2);
+      expect(main).not.toContain(host === 'claude' ? 'ONLY codex.' : 'ONLY claude.');
+    });
 
     it.runIf(host === 'claude')('has a user\'s precedence against the project: its skill wins, the project\'s subagent and server win', async () => {
       const before = (await readLog(world)).length;

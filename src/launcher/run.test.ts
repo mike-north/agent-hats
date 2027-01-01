@@ -190,7 +190,7 @@ describe('hats run --host claude', () => {
       return 0;
     };
     await runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost: play });
-    await appendFile(join(w.repo, 'layers', 'code-reviewer', 'instructions.md'), '\nChanged.\n');
+    await appendFile(join(w.repo, 'layers', 'code-reviewer', 'AGENTS.md'), '\nChanged.\n');
 
     let credentials = '';
     const check: SpawnHost = async (_c, _a, { env }) => {
@@ -330,7 +330,7 @@ describe('hats run --host claude', () => {
     };
     const launch = () => runHat({ ...options(w), hat: 'code-reviewer', host: 'claude-code', spawnHost });
     await launch();
-    await writeFile(join(w.repo, 'layers', 'code-reviewer', 'instructions.md'), 'Changed.\n');
+    await writeFile(join(w.repo, 'layers', 'code-reviewer', 'AGENTS.md'), 'Changed.\n');
     await launch();
     expect(w.logs.filter((l) => l.includes('building'))).toHaveLength(2);
     expect(seen).toEqual([KEEP_ALL_DAYS, KEEP_ALL_DAYS]);

@@ -14,16 +14,20 @@ launcher's freshness check and before every build. What differs goes into the ha
 
 A hat can have several copies in an output folder, one for each account. Settings changed in another copy may still wait
 there, because its session is open or crashed. A launch, a build and the end of a session take those in too, in the
-order the settings files were written, so that an older one can't undo a newer one later. The rest of what changed there,
-such as files and MCP servers, waits for that copy's own launch, build or session end, so if two copies changed the same
-skill or server, the one compared last counts. Copies in other output folders aren't looked at.
+order the settings files were written, so that an older one can't undo a newer one later.
+
+The rest of what changed there, such as files and MCP servers, waits for that copy's own launch, build or session end.
+So does a hook or other setting that names the copy's own folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or its path),
+because it may run a file from there, and with it all settings of a file that looks like it was reset. If two copies changed the same one of these, no order is promised: of a server or
+setting, the one compared last counts; of a skill, the first, and the other is copied to `replaced/`. Copies in other
+output folders aren't looked at.
 
 | Changed in the root | Lands in `layers/<name>/` |
 | --- | --- |
 | a new skill, subagent, command or rules file | `skills/`, `agents/`, `commands/`, `rules/` |
 | an edit to one of those that a layer brought | the same, as the hat's own version |
-| text added to CLAUDE.md or AGENTS.md | `instructions.added.md`, which both hosts get |
-| an edit of the hat's own text for one host | `instructions.claude-code.md`, `instructions.codex.md` |
+| text added to CLAUDE.md or AGENTS.md, in either host | `AGENTS.added.md`, which both hosts get in AGENTS.md |
+| an edit of the hat's own text for one host, in Claude's CLAUDE.md or Codex's AGENTS.md | `CLAUDE.md`, `AGENTS.codex.md` |
 | Claude's MCP servers (`claude mcp add --scope user`) and hooks | `settings.local.json`, which both hosts get |
 | `settings.json`: settings, permissions, plugins, marketplaces | `settings.claude-code.local.json` |
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
@@ -77,8 +81,9 @@ A new rules file with the path of one a layer brings is kept under another name 
 the session both loaded, and at the same path the hat's would replace the layer's.
 
 Added text has a file of its own because instructions a hat has written take the place of the layers'; added text
-replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If the build says that file replaces the layers'
-instructions and a session wrote it, rename it to `instructions.added.md`.) A file compiled from a template can't take an edit, since the source holds another form of it.
+replaces nothing. (Before 0.0.5 it went in `instructions.<host>.md`. If a session wrote that file, rename it to
+`AGENTS.added.md`.) Taking the line `@AGENTS.md` out of Claude's CLAUDE.md isn't kept, and neither is an edit of a layer's
+own CLAUDE.md that has text on both sides of that line. A file compiled from a template can't take an edit, since the source holds another form of it.
 
 ## Removals
 
@@ -115,7 +120,8 @@ it never puts the period in one. Where neither is there to tell, as in a
 root used without `hats run` or after `codex mcp remove` of the last server:
 
 - permissions, hooks, the sandbox and the approval policy count as removed only when that shows: their list is there,
-  empty or with another of its entries, or has an edited entry in place of the old one
+  empty or with another of its entries, or has an edited entry in place of the old one while
+  something else is still as the build wrote it
 - anything else counts as removed when something else is still as the build wrote it, when an empty list or table is
   left in its place, or when it was the only thing
 

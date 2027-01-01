@@ -2,10 +2,10 @@
   "schema": 2,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.6"
+    "version": "0.0.7"
   },
   "hat": "code-reviewer",
-  "inputsHash": "38dab75a77b6804e4cfec8d42d7df5c24c3ed9188bd464f096a6ec4a16f09ee8",
+  "inputsHash": "822d0879f40c09ffdde9935d3e4781663d7367fdb481bc53ac6ec6672bc58775",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -50,6 +50,7 @@
         "effort": "high"
       },
       "files": [
+        ".claude/AGENTS.md",
         ".claude/CLAUDE.md",
         ".claude/settings.json"
       ],

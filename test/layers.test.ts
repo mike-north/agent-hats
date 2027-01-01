@@ -67,7 +67,7 @@ describe('what a hat builds on', () => {
     const layers = { baseline: {}, pm: { hat: true, layers: ['baseline'], modelBand: BAND }, lead: { hat: true, layers: ['pm'], modelBand: BAND } };
     const repo = await repoOf(layers);
     const before = (await resolved(repo, 'lead')).hat.inputsHash;
-    await writeFile(join(repo, 'layers/baseline/instructions.md'), 'New.');
+    await writeFile(join(repo, 'layers/baseline/AGENTS.md'), 'New.');
     expect((await resolved(repo, 'lead')).hat.inputsHash).not.toBe(before);
   });
 });
@@ -78,8 +78,8 @@ describe('a hat built on another hat', () => {
       pm: { hat: true, modelBand: BAND, instructions: 'You are pm.' },
       lead: { hat: true, layers: ['pm'], modelBand: BAND },
     });
-    expect(fileOf(await compiled(repo, 'lead'), '.claude/CLAUDE.md')).toContain('## Layer: pm\n\nYou are pm.');
-    expect(fileOf(await compiled(repo, 'pm'), '.claude/CLAUDE.md')).toContain('## Hat: pm\n\nYou are pm.');
+    expect(fileOf(await compiled(repo, 'lead'), '.claude/AGENTS.md')).toContain('## Layer: pm\n\nYou are pm.');
+    expect(fileOf(await compiled(repo, 'pm'), '.claude/AGENTS.md')).toContain('## Hat: pm\n\nYou are pm.');
   });
 
   it('gets what sessions kept in the lower hat, approvals included, and the lower hat gets nothing back', async () => {

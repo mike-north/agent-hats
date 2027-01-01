@@ -54,9 +54,10 @@ export async function keepAllCopies(options: KeepOptions): Promise<{ lines: stri
           continue;
         }
         try {
-          lines.push(...(await keepChanges({ ...rest, hatOutDir: dir, settingsOf: host })).lines.map((line) => `${line} (changed in ${dir})`));
+          lines.push(...(await keepChanges({ ...rest, hatOutDir: dir, settingsOf: host, withoutFiles: true })).lines.map((line) => `${line} (changed in ${dir})`));
         } catch (error) {
-          lines.push(`couldn't keep what was changed in ${dir} yet: ${(error as Error).message}`);
+          const line = `couldn't keep what was changed in ${dir} yet: ${(error as Error).message}`;
+          if (!lines.includes(line)) lines.push(line);
         }
       }
     }
