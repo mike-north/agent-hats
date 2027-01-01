@@ -18,7 +18,7 @@ export const DEFAULT_CATALOG: HarnessCatalog = {
     'claude-code': {
       host: 'claude-code',
       notes:
-        'Model written to settings.json `model`. Effort low..xhigh goes to `modelSettings.<model>.effortLevel` (a top-level `effortLevel` is ignored in user settings for these models); `max` is not accepted in settings, so it goes to the launcher as CLAUDE_CODE_EFFORT_LEVEL.',
+        'Model written to settings.json `model`. Effort low..xhigh goes to `modelSettings.<model>.effortLevel` (a top-level `effortLevel` is ignored in user settings for these models); `max` is not accepted in settings, so the launcher passes it with --effort.',
       models: [
         { id: 'claude-fable-5-2', efforts: CLAUDE_EFFORTS, evidence: CLAUDE_EVIDENCE },
         { id: 'claude-opus-5-5', efforts: CLAUDE_EFFORTS, evidence: CLAUDE_EVIDENCE },

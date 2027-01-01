@@ -1,0 +1,280 @@
+/**
+ * Holds a launch to the models and efforts the profile accepts (its model band), whatever a repo's
+ * settings, the environment or the host's own flags ask for. Only the start is held: a switch during
+ * the session is the person's. What the profile accepts and someone asks for is used as it would be
+ * without agent-hats.
+ *
+ * Which setting wins was tried with Claude Code 2.1.358 and Codex 0.180.0:
+ * - Claude's --model beats settings, ANTHROPIC_MODEL and an agent's own model, from a project too.
+ *   CLAUDE_CODE_EFFORT_LEVEL beats --effort, and only --settings beats one in a project's `env`.
+ * - Codex's -c beats a project's config.toml and -p, on `codex resume` too; -m, --effort and a later -c beat it.
+ */
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { parse as parseToml } from 'smol-toml';
+import { bandEffort, baseModel, describeEntry, inBand } from '../core/band.ts';
+import type { BuildJson, Effort, HostId, ModelBand, ModelChoice } from '../types.ts';
+import { claudeArgsRunSubcommand, codexArgsRunSubcommand } from './hosts.ts';
+import type { Env } from './paths.ts';
+
+type Obj = Record<string, unknown>;
+const isObj = (value: unknown): value is Obj => value !== null && typeof value === 'object' && !Array.isArray(value);
+const str = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined);
+
+/** One place that asks for a model or an effort. */
+export interface ModelAsk {
+  /** Names the place in a message. */
+  from: string;
+  model?: string | undefined;
+  /** An effort, or one for each model. */
+  effort?: Effort | ((model: string) => Effort | undefined) | undefined;
+  /** Given for this launch. Then one that isn't accepted stops the launch, where others are passed over. */
+  explicit?: boolean;
+}
+
+/**
+ * The model and effort to start with. `asks` go from the strongest to the weakest. undefined when the
+ * profile accepts any model, or has no build for the host.
+ */
+export function chooseForLaunch(build: BuildJson, host: HostId, asks: readonly ModelAsk[]): { use: ModelChoice; notes: string[] } | undefined {
+  const band = build.effectiveBand;
+  const status = build.hosts[host];
+  const pick = status.status === 'built' ? status.model : undefined;
+  if (band === undefined || pick === undefined) return undefined;
+  const passedOver: { from: string; what: string }[] = [];
+  const refuse = (ask: ModelAsk, what: string): void => {
+    if (ask.explicit) throw new Error(`"${build.profile}" doesn't accept ${what} (${ask.from}). It accepts ${acceptedText(band, host)}. Nothing was started.`);
+    passedOver.push({ from: ask.from, what });
+  };
+  let model: string | undefined;
+  for (const ask of asks) {
+    if (ask.model === undefined || model !== undefined) continue;
+    const accepted = inBand({ model: ask.model }, band);
+    if (!accepted) refuse(ask, ask.model);
+    else model = accepted.model;
+  }
+  model ??= pick.model;
+  let effort: Effort | undefined;
+  for (const ask of asks) {
+    const asked = typeof ask.effort === 'function' ? ask.effort(baseModel(model)) : ask.effort;
+    if (asked === undefined || effort !== undefined) continue;
+    if (inBand({ model, effort: asked }, band)) effort = asked;
+    else refuse(ask, describeEntry({ model, effort: asked }));
+  }
+  effort ??= bandEffort(model, pick, band);
+  const use = effort === undefined ? { model } : { model, effort };
+  return { use, notes: passedOver.map(({ from, what }) => `"${build.profile}" doesn't accept ${what}, which ${from} asks for; starting with ${describeEntry(use)}`) };
+}
+
+/** The entries that can be meant for this host. */
+const acceptedText = (band: ModelBand, host: HostId): string => band.filter((entry) => entry.model.startsWith('claude-') === (host === 'claude-code')).map(describeEntry).join(', ');
+
+export interface ModelArgs {
+  /** For the host, before the person's own. */
+  args: string[];
+  /** The person's own, without those that `args` replaces. */
+  userArgs: string[];
+  /** Variables to leave out of the session. */
+  dropEnv: string[];
+  notes: string[];
+}
+
+export interface ModelArgsOptions {
+  build: BuildJson;
+  host: HostId;
+  /** The config root, for settings the profile itself has. */
+  root: string;
+  cwd: string;
+  env: Env;
+  args: readonly string[];
+  /** What the launcher itself passes to Claude with --settings. */
+  launcherSettings?: Readonly<Record<string, unknown>>;
+}
+
+/** The host's arguments for the model and effort that chooseForLaunch() gives. Reads settings, writes nothing. */
+export async function modelArgs(options: ModelArgsOptions): Promise<ModelArgs> {
+  const unchanged: ModelArgs = { args: [], userArgs: [...options.args], dropEnv: [], notes: [] };
+  if (options.build.effectiveBand === undefined) return unchanged;
+  if (options.host === 'claude-code') return claudeArgsRunSubcommand(options.args) ? unchanged : claudeModelArgs(options, unchanged);
+  return codexArgsRunSubcommand(options.args) ? unchanged : codexModelArgs(options, unchanged);
+}
+
+/** Takes the named options out of `args`, up to a `--`. `names` maps each spelling to a key; short ones may have the value attached. */
+function takeOptions(args: readonly string[], names: Readonly<Record<string, string>>, keep: (key: string, value: string) => boolean = () => false): { rest: string[]; values: [string, string][] } {
+  const rest: string[] = [];
+  const values: [string, string][] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') return { rest: [...rest, ...args.slice(i)], values };
+    const name = Object.keys(names).find((n) => arg === n || (n.startsWith('--') ? arg.startsWith(`${n}=`) : arg.startsWith(n) && !arg.startsWith('--')));
+    const attached = name === undefined || arg === name ? undefined : arg.slice(name.length).replace(/^=/, '');
+    const value = attached ?? args[i + 1];
+    if (name === undefined || value === undefined) {
+      rest.push(arg);
+      continue;
+    }
+    if (attached === undefined) i++;
+    if (keep(names[name]!, value)) rest.push(...(attached === undefined ? [arg, value] : [arg]));
+    else values.push([names[name]!, value]);
+  }
+  return { rest, values };
+}
+
+const last = (values: readonly [string, string][], key: string): string | undefined => str(values.findLast(([k]) => k === key)?.[1]);
+
+/** `start` and the folders above it, up to the repository's root. Only `start` outside a repository. Nearest first. */
+async function projectFolders(start: string): Promise<string[]> {
+  const folders: string[] = [];
+  for (let dir = start; ; dir = dirname(dir)) {
+    folders.push(dir);
+    if (await stat(join(dir, '.git')).catch(() => undefined)) return folders;
+    if (dirname(dir) === dir) return [start];
+  }
+}
+
+/** A settings file that can't be used is left to the host to complain about. */
+async function readObj(file: string, parse: (text: string) => unknown): Promise<Obj | undefined> {
+  try {
+    const value = parse(await readFile(file, 'utf8'));
+    return isObj(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code
+// ---------------------------------------------------------------------------
+
+const EFFORT_ENV = 'CLAUDE_CODE_EFFORT_LEVEL';
+/** Values of the variable that leave the effort to the model. */
+const NO_EFFORT = new Set(['auto', 'unset']);
+
+async function claudeModelArgs(options: ModelArgsOptions, unchanged: ModelArgs): Promise<ModelArgs> {
+  const { build, cwd, env } = options;
+  const band = build.effectiveBand!;
+  const { rest, values } = takeOptions(options.args, { '--model': 'model', '--effort': 'effort', '--fallback-model': 'fallback' });
+  const settingsArg = takeOptions(rest, { '--settings': 'settings' });
+  const given = last(settingsArg.values, 'settings');
+  const own = given === undefined ? undefined : await readSettingsArg(given, cwd);
+  // From the strongest to the weakest.
+  const layers: { from: string; settings: Obj; explicit?: boolean }[] = own === undefined ? [] : [{ from: '--settings', settings: own, explicit: true }];
+  for (const dir of await projectFolders(cwd)) {
+    for (const name of ['settings.local.json', 'settings.json']) {
+      const file = join(dir, '.claude', name);
+      const settings = await readObj(file, JSON.parse);
+      if (settings) layers.push({ from: file, settings });
+    }
+  }
+  const envOf = (settings: Obj, name: string): string | undefined => (isObj(settings.env) ? str(settings.env[name]) : undefined);
+  const effortOf = (value: string | undefined): string | undefined => (value === undefined || NO_EFFORT.has(value) ? undefined : value);
+
+  const asks: ModelAsk[] = [
+    { from: '--model', model: last(values, 'model'), explicit: true },
+    { from: '--effort', effort: last(values, 'effort'), explicit: true },
+    ...layers.map(({ from, settings, explicit }) => ({ from, model: envOf(settings, 'ANTHROPIC_MODEL'), effort: effortOf(envOf(settings, EFFORT_ENV)), ...(explicit ? { explicit } : {}) })),
+    { from: 'ANTHROPIC_MODEL', model: str(env.ANTHROPIC_MODEL) },
+    { from: EFFORT_ENV, effort: effortOf(str(env[EFFORT_ENV])) },
+    ...layers.map(({ from, settings, explicit }) => ({
+      from,
+      model: str(settings.model),
+      effort: (model: string) => {
+        const entry = isObj(settings.modelSettings) ? settings.modelSettings[model] : undefined;
+        return (isObj(entry) ? str(entry.effortLevel) : undefined) ?? str(settings.effortLevel);
+      },
+      ...(explicit ? { explicit } : {}),
+    })),
+  ];
+  const chosen = chooseForLaunch(build, options.host, asks);
+  if (chosen === undefined) return unchanged;
+  const { use, notes } = chosen;
+
+  const all = [...layers, { from: 'the profile', settings: (await readObj(join(options.root, 'settings.json'), JSON.parse)) ?? {} }];
+  const overlay: Obj = {};
+  const strongest = all.map(({ settings }) => envOf(settings, EFFORT_ENV)).find((value) => value !== undefined);
+  if (strongest !== undefined && use.effort !== undefined && strongest !== use.effort) overlay.env = { ...(isObj(own?.env) ? own.env : {}), [EFFORT_ENV]: use.effort };
+
+  // What Claude turns to when the model is overloaded.
+  const accepted = (model: string): string | undefined => inBand({ model }, band)?.model;
+  const fallback: string[] = [];
+  for (const model of (last(values, 'fallback') ?? '').split(',').map((m) => m.trim()).filter(Boolean)) {
+    const known = accepted(model);
+    if (known === undefined) throw new Error(`"${build.profile}" doesn't accept ${model} (--fallback-model). It accepts ${acceptedText(band, options.host)}. Nothing was started.`);
+    fallback.push(known);
+  }
+  if (fallback.length === 0) {
+    const source = all.find(({ settings }) => settings.fallbackModel !== undefined);
+    const listed = [source?.settings.fallbackModel].flat().filter((m): m is string => typeof m === 'string');
+    const kept = listed.map(accepted).filter((m) => m !== undefined);
+    if (listed.length !== kept.length || listed.some((m, i) => m !== kept[i])) {
+      overlay.fallbackModel = kept;
+      const out = listed.filter((m) => accepted(m) === undefined);
+      if (out.length > 0) notes.push(`"${build.profile}" doesn't accept ${out.join(', ')}, which ${source!.from} sets as a fallback; left out`);
+    }
+  }
+
+  const args = ['--model', use.model, ...(use.effort === undefined ? [] : ['--effort', use.effort])];
+  if (fallback.length > 0) args.push('--fallback-model', fallback.join(','));
+  // Claude uses only the last --settings, so there is one that holds everything.
+  const combined = Object.keys(overlay).length > 0;
+  if (combined) args.push('--settings', JSON.stringify({ ...options.launcherSettings, ...own, ...overlay }));
+  return { args, userArgs: combined ? settingsArg.rest : rest, dropEnv: use.effort === undefined ? [] : [EFFORT_ENV], notes };
+}
+
+async function readSettingsArg(value: string, cwd: string): Promise<Obj | undefined> {
+  if (!value.startsWith('{')) return readObj(resolve(cwd, value), JSON.parse);
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isObj(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Codex
+// ---------------------------------------------------------------------------
+
+const CODEX_KEYS = ['model', 'model_reasoning_effort'];
+
+async function codexModelArgs(options: ModelArgsOptions, unchanged: ModelArgs): Promise<ModelArgs> {
+  const { build, cwd } = options;
+  const keyOf = (setting: string): string => setting.slice(0, Math.max(setting.indexOf('='), 0)).trim();
+  const { rest, values } = takeOptions(
+    options.args,
+    { '--model': 'model', '-m': 'model', '--effort': 'effort', '--config': 'config', '-c': 'config' },
+    (key, value) => key === 'config' && !CODEX_KEYS.includes(keyOf(value)),
+  );
+  const config = (key: string): string | undefined => {
+    const setting = values.findLast(([k, v]) => k === 'config' && keyOf(v) === key)?.[1];
+    return setting === undefined ? undefined : tomlValue(setting.slice(setting.indexOf('=') + 1));
+  };
+  const asks: ModelAsk[] = [
+    { from: '--model', model: last(values, 'model'), explicit: true },
+    { from: '--effort', effort: last(values, 'effort'), explicit: true },
+    { from: '-c model', model: config('model'), explicit: true },
+    { from: '-c model_reasoning_effort', effort: config('model_reasoning_effort'), explicit: true },
+  ];
+  const { values: places } = takeOptions(options.args, { '--cd': 'cd', '-C': 'cd', '--profile': 'profile', '-p': 'profile' });
+  const files = (await projectFolders(resolve(cwd, last(places, 'cd') ?? '.'))).map((dir) => join(dir, '.codex', 'config.toml'));
+  const profile = last(places, 'profile');
+  if (profile !== undefined && /^[\w.-]+$/.test(profile)) files.push(join(options.root, `${profile}.config.toml`));
+  for (const file of files) {
+    const settings = await readObj(file, parseToml);
+    if (settings) asks.push({ from: file, model: str(settings.model), effort: str(settings.model_reasoning_effort) });
+  }
+  const chosen = chooseForLaunch(build, options.host, asks);
+  if (chosen === undefined) return unchanged;
+  const { use, notes } = chosen;
+  const args = ['-c', `model=${JSON.stringify(use.model)}`, ...(use.effort === undefined ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(use.effort)}`])];
+  return { args, userArgs: rest, dropEnv: [], notes };
+}
+
+/** Codex takes a value that isn't TOML as plain text. */
+function tomlValue(text: string): string | undefined {
+  try {
+    return str(parseToml(`v = ${text}`).v);
+  } catch {
+    return str(text);
+  }
+}

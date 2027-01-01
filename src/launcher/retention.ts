@@ -47,6 +47,8 @@ export interface HistoryPreflightOptions {
 export interface HistoryPreflight {
   /** Args to put before the person's own. */
   args: string[];
+  /** What those args pass with --settings. */
+  settings?: { cleanupPeriodDays: number };
   notes: string[];
 }
 
@@ -179,5 +181,5 @@ export async function historyPreflight(options: HistoryPreflightOptions): Promis
     if (old && allowCleanup) notes.push(`${what}; this session may delete ${old === 1 ? 'it' : 'them'}.`);
     else if (old && options.ownHome) notes.push(`${what}. This session leaves ${old === 1 ? 'it' : 'them'} alone, but your normal Claude may delete ${old === 1 ? 'it' : 'them'}. To prevent that, raise cleanupPeriodDays in ${realFile}.`);
   }
-  return { args, notes };
+  return { args, settings: { cleanupPeriodDays: days }, notes };
 }

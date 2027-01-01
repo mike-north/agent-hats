@@ -14,14 +14,14 @@ import { HAT_ROOT_REF, segment } from '../content/paths.ts';
 import { readLayerItems } from '../content/items.ts';
 import { AS_BUILT, type AsBuilt, comparedPaths, comparedText, readAsBuilt } from '../core/as-built.ts';
 import { DEFAULT_CATALOG } from '../core/catalog.ts';
-import { chooseModel, describePick, outsideBand, pickedModel } from '../core/band.ts';
+import { inBand } from '../core/band.ts';
 import { compile } from '../core/compile.ts';
 import { readBuildJson } from '../core/freshness.ts';
 import { parseFrontmatter, splitFrontmatter } from '../core/frontmatter.ts';
 import { canonicalJson, sha256 } from '../core/hash.ts';
 import { findDefinitionFile, loadDefinitionModule, loadLayer, LOCAL_FILES } from '../core/load.ts';
 import { freePath, REPLACED_DIR } from '../core/write.ts';
-import type { BuildJson, HarnessCatalog, HostId } from '../types.ts';
+import type { BuildJson, HarnessCatalog, HostId, ModelBand } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 import { atomicWriteFollowingLinks, readTextIfExists } from '../sync/fsutil.ts';
 import { HAT_MCP_RECORD } from '../sync/hat-mcp.ts';
@@ -55,8 +55,6 @@ interface Group {
   isNew: boolean;
   /** Keep a copy of the root's files when part of it isn't kept. Default: when none of it is. */
   copyAside?: boolean;
-  /** One more line to show when it is kept. */
-  note?: string;
   /** For the settings file: the same group with the named changes left out, so one bad setting doesn't cost the rest. */
   parts?: { keys: string[]; without: (reasons: ReadonlyMap<string, string>) => Group };
 }
@@ -66,8 +64,7 @@ interface Ctx {
   profileDir: string;
   repoDir: string;
   asBuilt: AsBuilt;
-  band: BuildJson['effectiveBand'];
-  catalog: HarnessCatalog;
+  band: ModelBand | undefined;
   /** Layers of the last build, in wearing order. */
   layers: BuildJson['inputs']['layers'];
   /** Skills and the like that an earlier session added here. */
@@ -101,7 +98,6 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
     repoDir,
     asBuilt,
     band: build.effectiveBand,
-    catalog: options.catalog ?? DEFAULT_CATALOG,
     layers: build.inputs.layers,
     added: new Set((await readChanges(profileDir)).filter((e) => e.kept && e.action === 'added').map((e) => `${e.kind}:${e.in}`)),
     seen: new Map(),
@@ -123,7 +119,6 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
 
   const { kept, refused } = await settle(ctx, groups, { profile: options.profile, catalog: options.catalog ?? DEFAULT_CATALOG });
   const lines: string[] = [];
-  const notes: string[] = [];
   const entries: NewEntry[] = [];
   const done: string[] = [];
   const copies = new Map<string, string[]>();
@@ -144,7 +139,6 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
         for (const e of group.entries) if (e.reason !== undefined) copies.set(e.reason, aside);
       }
       entries.push(...group.entries);
-      if (group.note !== undefined) notes.push(group.note);
       done.push(...group.covers);
     } catch (error) {
       const reason = `couldn't write to ${profileDir} (${errorLine(error)})`;
@@ -166,7 +160,6 @@ export async function keepChanges(options: KeepOptions): Promise<{ lines: string
 
   const landed = entries.filter((e) => e.kept && e.in !== 'host');
   if (landed.length > 0) lines.unshift(`kept in profile "${options.profile}": ${describe(landed)} (in ${profileDir})`);
-  lines.push(...notes);
   for (const reason of new Set(entries.filter((e) => !e.kept).map((e) => e.reason))) {
     const where = copies.get(reason ?? '') ?? [];
     lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
@@ -202,8 +195,22 @@ function isModelPick(host: HostId, path: readonly string[]): boolean {
 }
 const CODEX_PICK = ['model', 'model_reasoning_effort'];
 
+const OUTSIDE_BAND = "the profile's model band doesn't accept it";
+
+/** Whether the profile accepts a model or effort that was picked. True for every other change. */
+function acceptsPick(host: HostId, change: SettingChange, after: Obj, band: ModelBand | undefined): boolean {
+  if (band === undefined || !isModelPick(host, change.path) || change.type !== 'set') return true;
+  const [top, second] = change.path as [string, string | undefined];
+  const { value } = change;
+  if (top === 'model') return typeof value === 'string' && inBand({ model: value }, band) !== undefined; // null leaves it to the host.
+  const model = top === 'modelSettings' ? second : after.model;
+  if (typeof model !== 'string') return false;
+  if (value === null) return band.some((entry) => entry.model === model && entry.effort === undefined);
+  return typeof value === 'string' && inBand({ model, effort: value }, band) !== undefined;
+}
+
 /** A pick as it is kept. */
-function pickChanges(host: HostId, changes: readonly SettingChange[], after: Obj): SettingChange[] {
+function pickChanges(host: HostId, changes: readonly SettingChange[], after: Obj, band: ModelBand | undefined): SettingChange[] {
   if (host === 'claude-code') {
     // Claude takes the key out for "Default", and for the effort "auto". That is a pick too, so it is written down as null.
     return changes.map((c) => (c.type === 'unset' && isModelPick(host, c.path) ? { path: c.path, type: 'set', value: null, had: true } : c));
@@ -211,7 +218,7 @@ function pickChanges(host: HostId, changes: readonly SettingChange[], after: Obj
   // Codex picks both at once. The one that stayed the same counts as picked too: a later band may have another.
   if (!changes.some((c) => c.type === 'set' && isModelPick(host, c.path))) return [...changes];
   const same = CODEX_PICK.filter((key) => after[key] !== undefined && !changes.some((c) => c.path[0] === key));
-  return [...changes, ...same.map((key): SettingChange => ({ path: [key], type: 'set', value: after[key], had: true }))];
+  return [...changes, ...same.map((key): SettingChange => ({ path: [key], type: 'set', value: after[key], had: true })).filter((c) => acceptsPick(host, c, after, band))];
 }
 
 /** Settings that aren't the session's to change: written by the launcher (nothing said), or decided elsewhere in the profile. */
@@ -263,8 +270,8 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
   }
 
   const items = new Map<string, { entry: NewEntry; changes: SettingChange[] }>();
-  for (const change of pickChanges(host, diffSettings(before, after), after)) {
-    const owner = settingOwner(host, change.path, before);
+  for (const change of pickChanges(host, diffSettings(before, after), after, ctx.band)) {
+    const owner = settingOwner(host, change.path, before) ?? (acceptsPick(host, change, after, ctx.band) ? undefined : { reason: OUTSIDE_BAND });
     if (owner && 'silent' in owner) continue;
     const entry = settingEntry(host, change, before);
     const key = canonicalJson([entry.kind, entry.name, entry.entry ?? null, owner?.reason ?? null]);
@@ -281,7 +288,6 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
       group.copyAside ||= copy;
     };
     let wrote = false;
-    let picked = false;
     for (const [key, { entry, changes }] of items) {
       const reason = reasons.get(key) ?? entry.reason;
       const gone = changes[0]!.type !== 'set' && entry.entry === undefined && valueAt(after, changes[0]!.path.slice(0, isTable(entry) ? 2 : undefined)) === undefined;
@@ -294,16 +300,9 @@ async function changedSettings(ctx: Ctx, host: HostId): Promise<Group | undefine
       } else if (changes.some((change) => editsTheirs(change, items, target))) refuse(named, 'it edits an entry one of the hats brings, and a profile can only add to those', true);
       else {
         for (const change of changes) applyChange(target, change);
-        picked ||= changes.some((change) => isModelPick(host, change.path));
         wrote = true;
         group.entries.push({ ...named, in: local });
       }
-    }
-    if (picked) {
-      const choice = chooseModel(ctx.band, ctx.catalog, host);
-      const pick = choice.ok ? pickedModel(host, target, choice.choice, ctx.band) : undefined;
-      const outside = pick === undefined ? undefined : outsideBand(pick, ctx.band);
-      if (pick !== undefined && outside !== undefined) group.note = `${describePick(pick)}, now the model for ${host} in profile "${basename(ctx.profileDir)}", ${outside}. It is kept anyway.`;
     }
     if (wrote) {
       const empty = Object.keys(target).length === 0;

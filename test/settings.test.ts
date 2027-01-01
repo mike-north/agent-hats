@@ -54,7 +54,7 @@ describe('mergeSettings', () => {
 describe('applyModel', () => {
   it('writes the band choice first and flags layers that set model keys themselves', () => {
     const settings: Record<string, unknown> = { other: 1, model: 'x', model_reasoning_effort: 'low' };
-    const { findings } = applyModel('codex', settings, { model: 'gpt-6.1-sol', effort: 'high' }, [
+    const findings = applyModel('codex', settings, { model: 'gpt-6.1-sol', effort: 'high' }, [
       { name: 'hat a', layer: 'a', settings: { model: 'x', model_reasoning_effort: 'low' } },
     ]);
     expect(Object.entries(settings)).toEqual([
@@ -67,27 +67,25 @@ describe('applyModel', () => {
 
   it('leaves effort out when the band entry has none', () => {
     const settings: Record<string, unknown> = { effortLevel: 'max' };
-    expect(applyModel('claude-code', settings, { model: 'claude-opus-5-5' }, []).env).toEqual({});
+    applyModel('claude-code', settings, { model: 'claude-opus-5-5' }, []);
     expect(settings).toEqual({ model: 'claude-opus-5-5' });
   });
 
   it('puts Claude effort under modelSettings, since user settings ignore a top-level effortLevel', () => {
     const settings: Record<string, unknown> = { modelSettings: { 'claude-haiku-5-5': { effortLevel: 'low' } } };
-    const { env, findings } = applyModel('claude-code', settings, { model: 'claude-opus-5-5', effort: 'high' }, [
+    const findings = applyModel('claude-code', settings, { model: 'claude-opus-5-5', effort: 'high' }, [
       { name: 'hat a', layer: 'a', settings: { effortLevel: 'low' } },
     ]);
     expect(settings).toEqual({
       model: 'claude-opus-5-5',
       modelSettings: { 'claude-haiku-5-5': { effortLevel: 'low' }, 'claude-opus-5-5': { effortLevel: 'high' } },
     });
-    expect(env).toEqual({});
     expect(findings.map((f) => f.path)).toEqual(['effortLevel']);
   });
 
-  it('sends max to the launcher as CLAUDE_CODE_EFFORT_LEVEL, since settings files refuse it', () => {
+  it('leaves max to the launcher, since settings files refuse it', () => {
     const settings: Record<string, unknown> = {};
-    const { env } = applyModel('claude-code', settings, { model: 'claude-opus-5-5', effort: 'max' }, []);
-    expect(env).toEqual({ CLAUDE_CODE_EFFORT_LEVEL: 'max' });
+    applyModel('claude-code', settings, { model: 'claude-opus-5-5', effort: 'max' }, []);
     expect(settings).toEqual({ model: 'claude-opus-5-5' });
   });
 });

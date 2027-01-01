@@ -36,7 +36,8 @@ also works.
    `_SESSION`, `_REAL_CLAUDE_DIR`, `_REAL_CODEX_HOME` (so a nested `hats run` finds the real homes).
    Claude gets `--plugin-dir` per `launch.pluginDirs`, then `launch.args`, then `--session-id <uuid>`
    unless your args pick a session or run a subcommand. Codex gets `launch.args`, then
-   `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
+   `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`. A profile with a model band
+   also gets a model and effort (below).
 7. **On exit.** Restore links, keep what the session changed in the profile (`src/keep/README.md`), write trust granted in this session back to the session home (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
    `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
@@ -45,6 +46,27 @@ also works.
 
 `hats resume` reruns the same profile and host in the recorded folder with `--resume <id>`
 (Claude) or `resume <id>` (Codex). It doesn't replay your old args or the bypass flag.
+
+## Holding a launch to the model band
+
+A profile can state the models and efforts it accepts (`modelBand`). Then every conversation, a resumed
+one too, starts on one of them (`model-band.ts`):
+
+- **Asked for on the command line** (`--model`, `--effort`, `--fallback-model`, `--settings`; Codex's
+  `-m`, `--effort`, `-c model=...`, `-c model_reasoning_effort=...`): used when accepted. Otherwise
+  nothing starts, and the line says what the profile accepts. These go after `--`.
+- **Asked for by the repo's settings or your environment:** used when accepted, as the host would.
+  Otherwise passed over, with a note.
+- **Else** the profile's own: what was last picked in a session, or the band's first entry the host offers.
+
+`opus` and the like stand for the band's model of that family. The result is passed as `--model` and
+`--effort`, or `-c` for Codex, which beat a repo's settings. Claude gets one `--settings` as well when
+settings hold an effort variable (`CLAUDE_CODE_EFFORT_LEVEL`) or fallback models outside the band; it
+includes your own `--settings`.
+
+Only the start is held. `/model` and `/effort` work as usual during a session. Not covered: subagents
+with a model of their own, managed settings, and sessions that a host's subcommand starts, such as
+`claude remote-control`.
 
 ## Where sessions are kept
 

@@ -28,6 +28,7 @@ import { carryCodexTrustIn, readTrust, writeBackCodexTrust } from '../sync/codex
 import { assertLinksNotInUse, createSessionHome, type HostHomes, homeOfSession, isLegacyIsolated, parseHome, realTrustFile, resolveSessionHome, sessionNamedByArgs, trustFileOf } from './home.ts';
 import { accountOutDir, accountStateDir, OVERRIDING_AUTH_ENV, remoteControlBlockers, signedInEmail } from './accounts.ts';
 import { ownSkillsOff } from './codex-skills.ts';
+import { modelArgs } from './model-band.ts';
 import { discoverCodexSession } from './codex-sessions.ts';
 import {
   type BookkeepingPolicy,
@@ -198,8 +199,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   return result.build;
 }
 
-function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, hostOnlyArgs: readonly string[]) {
-  const user = [...(options.args ?? [])];
+function hostArgs(options: RunOptions, status: Extract<HostBuildStatus, { status: 'built' }>, profileOut: string, sessionId: string, hostOnlyArgs: readonly string[], user: readonly string[]) {
   const launchArgs = [...(status.launch.args ?? [])];
   let hostSessionId: string | undefined;
   let source: SessionRecord['hostSessionIdSource'] = 'unknown';
@@ -345,6 +345,10 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   const profileOut = join(outDir, options.profile);
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const heldModel = (root: string, launcherSettings?: Readonly<Record<string, unknown>>) =>
+    modelArgs({ build: buildJson, host: options.host, root, cwd, env, args: options.args ?? [], ...(launcherSettings === undefined ? {} : { launcherSettings }) });
+  await heldModel(join(profileOut, HOST_ROOT_DIR[options.host])); // Before anything is written, because it can refuse the launch.
   const rootPath = join(profileOut, HOST_ROOT_DIR[options.host]);
   await mkdir(rootPath, { recursive: true });
   // The same real path every time: Claude keys its Keychain entry to the config folder.
@@ -372,8 +376,8 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   const notes = [...homeNotes, ...login.notes, ...describeLinkOutcomes(linkOutcomes)];
   // Printed now: the links have moved, so if something below stops the launch, the next one can't tell.
   if (home && !home.shared) for (const note of movedAwayNotes(linkOutcomes, options.host, real, home)) log(`hats: ${note}`);
-  const cwd = resolve(options.cwd ?? process.cwd());
   let hostOnlyArgs: string[] = [];
+  let launcherSettings: Readonly<Record<string, unknown>> | undefined;
   if (options.host === 'claude-code') {
     const history = await historyPreflight({
       root,
@@ -385,12 +389,16 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
       now: now(),
     });
     hostOnlyArgs = history.args;
+    launcherSettings = history.settings;
     notes.push(...history.notes);
   } else if (!home?.shared) {
     const skills = await ownSkillsOff({ userHome: real.home, root, cwd, resumedCwd: sessionNamedByArgs(records, 'codex', options.args ?? [])?.cwd, args: options.args ?? [], platform: options.platform ?? process.platform });
     hostOnlyArgs = skills.args;
     notes.push(...skills.notes);
   }
+
+  const model = await heldModel(root, launcherSettings);
+  notes.push(...model.notes);
 
   let trustFile: string | undefined;
   if (syncTrust) {
@@ -426,9 +434,9 @@ export async function prepareLaunch(options: RunOptions): Promise<PreparedLaunch
   }
 
   const id = randomUUID();
-  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, hostOnlyArgs);
+  const { args, hostSessionId, source } = hostArgs(options, status, profileOut, id, [...hostOnlyArgs, ...model.args], model.userArgs);
   const childEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key)) childEnv[key] = value;
+  for (const [key, value] of Object.entries(env)) if (value !== undefined && !SCRUBBED_ENV.includes(key) && !model.dropEnv.includes(key)) childEnv[key] = value;
   if (remoteControl) {
     const dropped = OVERRIDING_AUTH_ENV.filter((key) => childEnv[key]);
     for (const key of OVERRIDING_AUTH_ENV) delete childEnv[key];

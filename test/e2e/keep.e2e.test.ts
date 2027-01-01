@@ -68,21 +68,36 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       expect(theirs.includes('file-deferred-bug'), 'file-deferred-bug').toBe(false);
     }, 120_000);
 
-    it('starts with the model and effort that were picked, also after a rebuild', async () => {
+    it('starts with what was picked when the profile accepts it, and with that instead of what the repo asks for outside the band', async () => {
       // What /model saves, as seen with Claude Code 2.1.358 and Codex 0.180.0.
       const file = join(world.out, host === 'claude' ? 'p/.claude/settings.json' : 'p/.codex/config.toml');
       const text = await readFile(file, 'utf8');
       const [model, effort] = host === 'claude' ? ['claude-opus-5-5', 'high'] : ['gpt-6.1-astra', 'high'];
-      if (host === 'claude') await writeFile(file, JSON.stringify({ ...JSON.parse(text), model, modelSettings: { ...JSON.parse(text).modelSettings, [model]: { effortLevel: effort } } }));
+      await put('profiles/p/profile.json', JSON.stringify({ name: 'p', hats: ['base'], modelBand: [...BAND, { model, effort }] }));
+      expect(run(world, host, 'p', { steps: [] }, [], repo).code).toBe(0);
+      if (host === 'claude') await writeFile(file, JSON.stringify({ ...JSON.parse(text), model: 'opus', modelSettings: { ...JSON.parse(text).modelSettings, [model!]: { effortLevel: effort } } }));
       else await writeFile(file, text.replace(/^model = .*$/m, `model = "${model}"`).replace(/^model_reasoning_effort = .*$/m, `model_reasoning_effort = "${effort}"`));
+
+      await mkdir(join(world.work, '.claude'), { recursive: true });
+      await mkdir(join(world.work, '.codex'), { recursive: true });
+      await mkdir(join(world.home, '.codex'), { recursive: true });
+      await writeFile(join(world.home, '.codex/config.toml'), `[projects.${JSON.stringify(world.work)}]\ntrust_level = "trusted"\n`);
+      await writeFile(join(world.work, '.claude/settings.json'), '{"model":"claude-haiku-5-5","env":{"CLAUDE_CODE_EFFORT_LEVEL":"low"}}');
+      await writeFile(join(world.work, '.codex/config.toml'), 'model = "gpt-6-luna"\nmodel_reasoning_effort = "low"\n');
       await put('hats/base/instructions.md', 'The hats changed again.');
       const before = (await readLog(world)).length;
       const p = run(world, host, 'p', { steps: [] }, [], repo);
       expect(p.code, p.output).toBe(0);
-      expect(p.output).toContain("outside the profile's model band");
+      expect(p.output).toContain("doesn't accept");
       const main = (await readLog(world)).slice(before).find((entry) => JSON.stringify(entry).includes('The hats changed again'));
       expect(main?.model).toBe(model);
       expect(JSON.stringify(main?.body)).toMatch(new RegExp(`"effort":"${effort}"`));
+
+      const asked = (await readLog(world)).length;
+      const refused = run(world, host, 'p', { steps: [] }, [], repo, ['--model', host === 'claude' ? 'haiku' : 'gpt-6-luna']);
+      expect(refused.code).not.toBe(0);
+      expect(refused.output).toContain('Nothing was started');
+      expect((await readLog(world)).length).toBe(asked);
     }, 60_000);
   });
 }

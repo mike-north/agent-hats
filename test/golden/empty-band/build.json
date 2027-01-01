@@ -2,10 +2,10 @@
   "schema": 1,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "profile": "empty-band",
-  "inputsHash": "52659003c0f955b91aa63cd80d8ef6444c1612cba79b2619c691b9144dd5af1e",
+  "inputsHash": "d07b0a690fe91469785f1777132e84fc81c8bbe6863f59a400b5234b7ea2f76e",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -22,7 +22,7 @@
       {
         "kind": "profile",
         "name": "empty-band",
-        "hash": "c0318558cb3e9c52695a33b7dfe8f94f5be433ce4b9659716167bb59088fe8ae"
+        "hash": "f7f187dce52946be71abd9030c077e71f086b57daf576bb04548a86939d43684"
       }
     ],
     "marketplaces": {}
@@ -32,12 +32,12 @@
     "claude-code": {
       "status": "skipped",
       "reason": "empty-model-band",
-      "detail": "The profile's model band is empty after narrowing."
+      "detail": "The profile's model band is empty."
     },
     "codex": {
       "status": "skipped",
       "reason": "empty-model-band",
-      "detail": "The profile's model band is empty after narrowing."
+      "detail": "The profile's model band is empty."
     }
   },
   "permissionSources": {
@@ -48,7 +48,7 @@
     {
       "severity": "hard",
       "code": "empty-model-band",
-      "message": "No model in the profile's band survives the narrowing from opus-only, so nothing is built.",
+      "message": "The profile's model band is an empty list, so it accepts no model and nothing is built. Leave modelBand out to accept any.",
       "layer": "empty-band"
     }
   ]

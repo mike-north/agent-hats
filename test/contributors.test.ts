@@ -27,7 +27,7 @@ describe('build contributors', () => {
     const out = await tempDir();
     const result = await build({ repoDir: FIXTURE_REPO, outDir: out, profile: 'pm', catalog: await testCatalog(), contributors: [contributor] });
 
-    expect(seen.map((c) => [c.host, c.rootDir, c.model.model])).toEqual([
+    expect(seen.map((c) => [c.host, c.rootDir, c.model?.model])).toEqual([
       ['claude-code', '.claude', 'claude-sonnet-5-5'],
       ['codex', '.codex', 'gpt-6.1-sol'],
     ]);

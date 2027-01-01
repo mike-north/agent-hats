@@ -464,7 +464,6 @@ export async function resolveProfile(options: ResolveOptions): Promise<ResolveOu
   if (profileValue.keepCodingInstructions !== undefined && typeof profileValue.keepCodingInstructions !== 'boolean') {
     throw new HatsError('invalid-definition', `profile ${options.profile}: keepCodingInstructions must be true or false`, profileDir);
   }
-  if (!declaredBand) throw new HatsError('invalid-definition', `profile ${options.profile}: modelBand is required`, profileDir);
   const top = await loadLayer('profile', options.profileFrom ?? profileDir, profileValue);
 
   const repoConfig = await loadRepoConfig(repoDir);
@@ -511,7 +510,7 @@ export async function resolveProfile(options: ResolveOptions): Promise<ResolveOu
   const profile: ResolvedProfile = {
     name: top.name,
     layers,
-    declaredBand,
+    ...(declaredBand === undefined ? {} : { declaredBand }),
     keepCodingInstructions: profileValue.keepCodingInstructions !== false,
     inputsHash,
     repoDir,

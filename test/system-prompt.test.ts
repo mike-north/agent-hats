@@ -37,8 +37,8 @@ describe('system prompt', () => {
     const result = await compile({ repoDir: repo, outDir: await tempDir(), profile: 'security-reviewer', catalog: await testCatalog() });
     const style = result.changes.find((c) => c.path.endsWith('agent-hats-security-reviewer.md'));
     expect(style && style.type === 'write' && String(style.content)).toContain('keep-coding-instructions: false');
-    // max isn't accepted in settings files, so it travels as an env var for the launcher
-    expect(result.build.hosts['claude-code']).toMatchObject({ status: 'built', launch: { env: { CLAUDE_CODE_EFFORT_LEVEL: 'max' } } });
+    // max isn't accepted in settings files, so the launcher passes it
+    expect(result.build.hosts['claude-code']).toMatchObject({ status: 'built', model: { effort: 'max' } });
   });
 
   it('writes nothing and sets no key when no layer has a system prompt', async () => {

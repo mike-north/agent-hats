@@ -80,11 +80,11 @@ export async function main(argv: readonly string[]): Promise<number> {
 
 export function summarize(result: BuildResult, dryRun = false): string {
   const lines: string[] = [`${result.profile}${dryRun ? ' (dry run)' : ''} -> ${result.outDir}`];
-  lines.push(`  band: ${result.build.effectiveBand.map(describeEntry).join(', ') || '(empty)'}`);
+  lines.push(`  band: ${result.build.effectiveBand?.map(describeEntry).join(', ') ?? 'any model'}`);
   for (const host of HOST_IDS as readonly HostId[]) {
     const status = result.build.hosts[host];
     const root = HOST_ROOT_DIR[host];
-    if (status.status === 'built') lines.push(`  ${root}: built with ${describeEntry(status.model)} (${status.files.length} files)`);
+    if (status.status === 'built') lines.push(`  ${root}: built${status.model === undefined ? '' : ` with ${describeEntry(status.model)}`} (${status.files.length} files)`);
     else lines.push(`  ${root}: not built (${status.reason}). ${status.detail}`);
   }
   if (result.build.remoteControl) {

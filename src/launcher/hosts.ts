@@ -92,6 +92,17 @@ export function claudeArgsRunSubcommand(args: readonly string[]): boolean {
   return !options.some((a) => a === '--print' || /^-[A-Za-z]*p[A-Za-z]*$/.test(a)); // -p, or in a cluster such as -pd
 }
 
+/** Codex subcommands that start no conversation. Any other first word is a prompt or one that does. */
+const CODEX_SUBCOMMANDS = new Set([
+  'login', 'logout', 'mcp', 'plugin', 'completion', 'update', 'doctor', 'sandbox', 'debug', 'queue', 'archive', 'delete',
+  'migrate-rollouts', 'migrate-nfs-db', 'unarchive', 'features', 'help',
+]);
+
+/** True when the args run a Codex subcommand instead of starting a conversation. */
+export function codexArgsRunSubcommand(args: readonly string[]): boolean {
+  return args[0] !== undefined && CODEX_SUBCOMMANDS.has(args[0]);
+}
+
 /** True when the person's own args already choose a Claude session, or start none. */
 export function claudeArgsChooseSession(args: readonly string[]): boolean {
   if (args[0] !== undefined && CLAUDE_SUBCOMMANDS.has(args[0])) return true;

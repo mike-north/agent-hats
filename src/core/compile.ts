@@ -11,11 +11,12 @@ import type {
   HostBuildStatus,
   HostId,
   LaunchHints,
+  ModelBand,
   ModelChoice,
   ResolvedProfile,
 } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
-import { chooseModel, describeEntry, describePick, intersectBand, outsideBand, pickedModel } from './band.ts';
+import { acceptedBand, chooseModel, describeEntry, pickedModel } from './band.ts';
 import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
 import { composeInstructions } from './instructions.ts';
 import { applySystemPrompt } from './system-prompt.ts';
@@ -23,6 +24,7 @@ import { LOCAL_FILES, resolveProfile } from './load.ts';
 import { claudeRuleFiles, codexRuleFindings, ruleImportFindings } from './rules.ts';
 import {
   applyModel,
+  dropPickedDefaults,
   concatClaudePermissions,
   concatCodexRules,
   mergeSettings,
@@ -60,19 +62,18 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
   });
   const profileOutDir = join(resolve(options.outDir), profile.name);
   const findings: Finding[] = [...resolveFindings];
-  const effectiveBand = intersectBand(profile.declaredBand, profile.layers);
+  const band = acceptedBand(profile);
   const changes: FileChange[] = [];
   const hosts = {} as Record<HostId, HostBuildStatus>;
   const permissionSources: BuildJson['permissionSources'] = { 'claude-code': [], codex: [] };
   const marketplaces: Record<string, ExternalSource> = {};
 
   const profileError = findings.find((f) => f.severity === 'hard' && f.host === undefined);
-  if (!profileError && effectiveBand.length === 0) {
-    const narrowing = profile.layers.filter((l) => l.kind === 'hat' && l.modelBand).map((l) => l.name);
+  if (!profileError && band?.length === 0) {
     findings.push({
       severity: 'hard',
       code: 'empty-model-band',
-      message: `No model in the profile's band survives the narrowing from ${narrowing.join(', ') || 'its hats'}, so nothing is built.`,
+      message: `The profile's model band is an empty list, so it accepts no model and nothing is built. Leave modelBand out to accept any.`,
       layer: profile.name,
     });
   }
@@ -82,27 +83,24 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
       hosts[host] = { status: 'skipped', reason: 'profile-error', detail: profileError.message };
       continue;
     }
-    if (effectiveBand.length === 0) {
-      hosts[host] = { status: 'skipped', reason: 'empty-model-band', detail: "The profile's model band is empty after narrowing." };
+    if (band?.length === 0) {
+      hosts[host] = { status: 'skipped', reason: 'empty-model-band', detail: "The profile's model band is empty." };
       continue;
     }
-    const pick = chooseModel(effectiveBand, catalog, host);
-    if (!pick.ok) {
-      hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: pick.detail };
-      continue;
+    let model: { choice: ModelChoice; pick: ModelChoice; band: ModelBand } | undefined;
+    if (band !== undefined) {
+      const chosen = chooseModel(band, catalog, host);
+      if (!chosen.ok) {
+        hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: chosen.detail };
+        continue;
+      }
+      const { pick, refused } = pickedModel(host, profile.layers.at(-1)?.sessionSettings?.[host], chosen.choice, band);
+      model = { choice: chosen.choice, pick, band };
+      const found = (code: string, message: string) => findings.push({ severity: 'soft', code, message: `${message} It is in ${LOCAL_FILES[host].settings}.`, host, layer: profile.name });
+      if (describeEntry(pick) !== describeEntry(chosen.choice)) found('model-picked-in-session', `${describeEntry(pick)} was picked in a session and is used instead of ${describeEntry(chosen.choice)}.`);
+      if (refused.length > 0) found('picked-model-not-accepted', `${refused.join(' and ')} was picked in a session, but the profile's model band doesn't accept it, so ${describeEntry(pick)} is used.`);
     }
-    const model = pickedModel(host, profile.layers.at(-1)?.sessionSettings?.[host], pick.choice, effectiveBand);
-    if (describeEntry(model) !== describeEntry(pick.choice)) {
-      const outside = outsideBand(model, effectiveBand);
-      findings.push({
-        severity: 'soft',
-        code: 'model-picked-in-session',
-        message: `${describePick(model)} was picked in a session and is used instead of the band's ${describeEntry(pick.choice)}${outside === undefined ? '' : `. It ${outside}`}. It is in ${LOCAL_FILES[host].settings}.`,
-        host,
-        layer: profile.name,
-      });
-    }
-    const built = await buildHost(host, profile, { choice: pick.choice, pick: model }, profileOutDir, options.contributors ?? []);
+    const built = await buildHost(host, profile, model, profileOutDir, options.contributors ?? []);
     findings.push(...built.findings);
     const hard = built.findings.find((f) => f.severity === 'hard');
     if (hard) {
@@ -126,7 +124,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     hosts[host] = {
       status: 'built',
       root: HOST_ROOT_DIR[host],
-      model,
+      ...(model === undefined ? {} : { model: model.pick }),
       files: built.changes.filter((c) => c.type === 'write').map((c) => c.path).sort(),
       launch: built.launch,
     };
@@ -152,7 +150,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
       layers: profile.layers.map((l) => ({ kind: l.kind, name: l.name, hash: l.hash })),
       marketplaces: Object.fromEntries(Object.entries(marketplaces).sort(([a], [b]) => a.localeCompare(b))),
     },
-    effectiveBand,
+    ...(band === undefined ? {} : { effectiveBand: band }),
     hosts,
     ...(remoteControl.length ? { remoteControl } : {}),
     permissionSources,
@@ -178,7 +176,7 @@ interface HostBuild {
 async function buildHost(
   host: HostId,
   profile: ResolvedProfile,
-  model: { choice: ModelChoice; pick: ModelChoice },
+  model: { choice: ModelChoice; pick: ModelChoice; band: ModelBand } | undefined,
   profileOutDir: string,
   contributors: readonly BuildContributor[],
 ): Promise<HostBuild> {
@@ -193,7 +191,7 @@ async function buildHost(
   for (const contributor of contributors) {
     let result: ContributorResult;
     try {
-      result = await contributor.contribute({ host, profile, model: model.pick, profileOutDir, rootDir });
+      result = await contributor.contribute({ host, profile, ...(model === undefined ? {} : { model: model.pick }), profileOutDir, rootDir });
     } catch (error) {
       findings.push({
         severity: 'hard',
@@ -226,9 +224,8 @@ async function buildHost(
   findings.push(...merged.findings);
   const settings = merged.settings;
   if (host === 'codex') findings.push(...dropStranded(profile, settings));
-  const applied = applyModel(host, settings, model.choice, settingsSources, model.pick);
-  findings.push(...applied.findings);
-  Object.assign(launch.env, applied.env);
+  if (model === undefined) dropPickedDefaults(settings);
+  else findings.push(...applyModel(host, settings, model.choice, settingsSources, model.pick, model.band));
   const prompt = applySystemPrompt(host, profile, settings, settingsSources);
   findings.push(...prompt.findings);
   if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });

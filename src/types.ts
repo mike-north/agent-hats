@@ -50,8 +50,7 @@ export type Effort = string;
 
 /**
  * One acceptable (model, effort) pair. `effort` omitted means "the host's default
- * effort for this model". In a hat's narrowing band, an entry without `effort`
- * accepts that model at any effort.
+ * effort for this model", and accepts that model at any effort.
  */
 export interface ModelBandEntry {
   model: string;
@@ -155,7 +154,10 @@ export interface LayerContent {
   instructions?: InstructionsInput;
   settings?: SettingsFragments;
   permissions?: PermissionFragments;
-  /** A narrowing band: the profile's band is intersected with it. */
+  /**
+   * The models and efforts to accept, in preference order. The band of the layer nearest to the session
+   * counts: the profile's, else the last hat's that has one. Without any, every model is accepted.
+   */
   modelBand?: ModelBand;
   /**
    * Text added to the host's system prompt (Claude: a custom output style in the root;
@@ -188,8 +190,6 @@ export interface ProfileDefinition extends LayerContent {
   description?: string;
   /** Ordered hat names. Convention: `baseline` first. */
   hats: readonly string[];
-  /** The profile's own band, in preference order. Required. */
-  modelBand: ModelBand;
   /**
    * Claude only: keep Claude Code's built-in software engineering instructions alongside the
    * profile's system prompt (output style `keep-coding-instructions`). Default true.
@@ -275,8 +275,8 @@ export interface ResolvedProfile {
   name: string;
   /** Hats in wearing order, then the profile's top layer last. */
   layers: readonly LoadedLayer[];
-  /** The profile's own declared band (before intersection). */
-  declaredBand: ModelBand;
+  /** The profile's own band, when it states one. */
+  declaredBand?: ModelBand;
   /** From ProfileDefinition.keepCodingInstructions; absent means true. */
   keepCodingInstructions?: boolean;
   /** sha256 over: compiler version, catalog hash, every layer hash in order. */
@@ -332,8 +332,8 @@ export interface ModelChoice {
 export interface ContributorContext {
   host: HostId;
   profile: ResolvedProfile;
-  /** The band entry chosen for this host, or what a session picked instead. */
-  model: ModelChoice;
+  /** The band entry chosen for this host, or what a session picked instead. Absent when the profile accepts any model. */
+  model?: ModelChoice;
   /** Absolute path of out/<profile>/ (may not exist yet; do not write directly). */
   profileOutDir: string;
   /** '.claude' or '.codex'. FileChange paths for this host start with it. */
@@ -381,8 +381,8 @@ export interface BuildContributor {
 // ---------------------------------------------------------------------------
 
 export type SkipReason =
-  | 'no-acceptable-model' // the host offers no model in the profile's (intersected) band
-  | 'empty-model-band' // the intersected band is empty (whole profile)
+  | 'no-acceptable-model' // the host offers no model in the profile's band
+  | 'empty-model-band' // the band is an empty list (whole profile)
   | 'hard-finding' // a hard finding for this host (e.g. missing plugin)
   | 'profile-error'; // a hard finding with no host (whole profile)
 
@@ -390,7 +390,8 @@ export type HostBuildStatus =
   | {
       status: 'built';
       root: '.claude' | '.codex';
-      model: ModelChoice;
+      /** What a session starts with. Absent when the profile accepts any model; then the settings or the host decide. */
+      model?: ModelChoice;
       /** Files the compiler owns inside out/<profile>/, sorted. Anything else in the root is left alone. */
       files: readonly string[];
       launch: LaunchHints;
@@ -414,8 +415,8 @@ export interface BuildJson {
     /** Marketplaces the contributors read, by name. Not part of inputsHash; checked by checkFreshness. */
     marketplaces: Readonly<Record<string, ExternalSource>>;
   };
-  /** The band after intersecting every layer's narrowing band. */
-  effectiveBand: ModelBand;
+  /** The models and efforts the profile accepts. Absent: any. The launcher holds a session to it. */
+  effectiveBand?: ModelBand;
   hosts: Readonly<Record<HostId, HostBuildStatus>>;
   /** The layers that need Remote Control (LayerContent.remoteControl). Absent when none does. */
   remoteControl?: readonly string[];

@@ -2,10 +2,10 @@
   "schema": 1,
   "compiler": {
     "name": "agent-hats",
-    "version": "0.0.1"
+    "version": "0.0.2"
   },
   "profile": "code-reviewer",
-  "inputsHash": "9f236625356854477e0eed09224663694c9cb0ef84caf511ee24a702179db715",
+  "inputsHash": "dbddb51f80969ca6abca57390b0ff35b4c9c1d395961ced9f279b474180d6849",
   "inputs": {
     "catalog": "10fe483e9234d7f3746553194869edf08339abcd6f8c39bb1a94d24b5b0b9b31",
     "layers": [
@@ -28,6 +28,10 @@
     "marketplaces": {}
   },
   "effectiveBand": [
+    {
+      "model": "claude-sonnet-5-5",
+      "effort": "high"
+    },
     {
       "model": "claude-opus-5-5",
       "effort": "high"

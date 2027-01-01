@@ -28,11 +28,13 @@ is one value: a session's replaces the hats'. An MCP server or plugin is kept as
 What a session set on a server, provider or marketplace that the hats later drop or change so that it no
 longer works is left out of the build and reported (`session-setting-unused`).
 
-A model or effort picked with `/model` or `/effort` is used instead of the band's from then on, also
-outside the band: one line says so when that happens, and each build reports it
-(`model-picked-in-session`). Picking Claude's "Default", or the effort "auto", is written down as `null`.
-Take the lines out of the `settings.*.local.*` file to go back to the band. Claude doesn't save the
-effort `max`, or a pick for one session only, so those end with the session.
+A model or effort picked with `/model` or `/effort` is kept when the profile's model band accepts it,
+and is then what the profile starts with (`model-picked-in-session` in each build). Claude saves names
+such as `opus`; that becomes the band's own model of the family. One the band doesn't accept isn't kept,
+and neither is Claude's "Default", which could be any model. If the band changes later and no longer
+accepts a kept pick, the build passes it over (`picked-model-not-accepted`). A profile without a band
+keeps every pick; there, "Default" and the effort "auto" are written down as `null`. Claude doesn't save
+the effort `max`, or a pick for one session only, so those end with the session.
 
 The profile is compiled with the changes on a copy before they land, using marketplaces as last
 fetched. A new file that would stop the build stays in the root, where the host deals with it as it
@@ -60,6 +62,7 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 - **Removing what a hat brings**, or what you wrote in the profile by hand: a skill, a permission, a
   setting. Hats only add. Turning something off is a setting of its own, so that is kept.
 - **Editing a hat's instructions, rules file or hook in place.** A profile's version would load beside it.
+- **A model or effort the profile's model band doesn't accept.**
 - **The setting the profile's system prompt uses.**
 - **`cleanupPeriodDays`**, which the launcher sets so that no session deletes shared history. Nothing is said.
 - **A setting that would stop the profile from building.**

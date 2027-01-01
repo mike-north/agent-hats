@@ -84,7 +84,7 @@ describe('hats run --host claude', () => {
       return 0;
     };
 
-    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--model', 'x'], spawnHost });
+    const code = await runProfile({ ...options(w), profile: 'code-reviewer', host: 'claude-code', home: 'shared', args: ['--verbose'], spawnHost });
     expect(code).toBe(0);
     expect(w.logs.some((l) => l.includes('rebuilding'))).toBe(true);
 
@@ -96,7 +96,8 @@ describe('hats run --host claude', () => {
     expect(seen?.env.AGENT_HATS_REAL_CLAUDE_DIR).toBe(join(w.home, '.claude'));
     const sessionIdAt = seen?.args.indexOf('--session-id') ?? -1;
     expect(sessionIdAt).toBeGreaterThanOrEqual(0);
-    expect(seen?.args.slice(-2)).toEqual(['--model', 'x']);
+    expect(seen?.args.at(-1)).toBe('--verbose');
+    expect(seen?.args.join(' ')).toContain('--model claude-opus-5-5 --effort high');
 
     // Bookkeeping lives in the real home.
     expect(await readlink(join(root, 'projects'))).toBe(join(w.home, '.claude', 'projects'));
@@ -287,7 +288,7 @@ describe('hats run --host claude', () => {
     };
     const argv = ['run', 'code-reviewer', '--host', 'claude', '--repo', w.repo, '--out', w.out, '--catalog', FIXTURE_CATALOG];
     const seams = { env: w.env, cwd: w.work, contributors: [], log: (l: string) => w.logs.push(l), spawnHost };
-    expect(await launcherMain([...argv, '--', '--settings', '{"model":"x"}'], seams)).toBe(EXIT_HISTORY_AT_RISK);
+    expect(await launcherMain([...argv, '--', '--settings', '{"theme":"dark"}'], seams)).toBe(EXIT_HISTORY_AT_RISK);
     expect(started).toBe(false);
     expect(w.logs.join('\n')).toContain('"cleanupPeriodDays": 36500');
     expect(await launcherMain([...argv, '--', '--settings', `{"cleanupPeriodDays":${KEEP_ALL_DAYS}}`], seams)).toBe(0);
@@ -318,6 +319,11 @@ describe('hats run --host claude', () => {
     // On resume Claude takes a subcommand's name as the next prompt.
     expect(await period(['resume', '--catalog', FIXTURE_CATALOG, '--', 'doctor'])).toBe(KEEP_ALL_DAYS);
     expect(await period([...run, '--', 'mcp', 'list'])).toBeUndefined();
+    // A repo's effort variable takes a --settings of ours too. Claude reads only the last one.
+    await mkdir(join(w.work, '.claude'), { recursive: true });
+    await writeFile(join(w.work, '.claude/settings.json'), '{"env":{"CLAUDE_CODE_EFFORT_LEVEL":"low"}}');
+    expect(await period(run)).toBe(KEEP_ALL_DAYS);
+    expect(JSON.parse(args[args.lastIndexOf('--settings') + 1]!)).toEqual({ cleanupPeriodDays: KEEP_ALL_DAYS, env: { CLAUDE_CODE_EFFORT_LEVEL: 'high' } });
     // This -p is npx's. The extra period does no harm, but a session id would name a session that never starts.
     await period([...run, '--', 'mcp', 'add', 'web', 'npx', '-p', 'pkg']);
     expect(args).not.toContain('--session-id');
