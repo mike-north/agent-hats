@@ -8,7 +8,9 @@ export type Obj = Record<string, unknown>;
 export type SettingChange = { path: string[] } & (
   | { type: 'set'; value: unknown; had: boolean }
   | { type: 'unset' }
-  | { type: 'add' | 'drop'; entry: unknown }
+  | { type: 'add'; entry: unknown }
+  /** `emptied`: the list is still there with nothing in it, which for a list of what is allowed isn't the same as no list. */
+  | { type: 'drop'; entry: unknown; emptied: boolean }
 );
 
 export function isObj(value: unknown): value is Obj {
@@ -32,7 +34,8 @@ export function diffSettings(before: Obj, after: Obj, prefix: string[] = []): Se
       const dropped = minus(was ?? [], is ?? []);
       if (is !== undefined && is.length === 0 && was === undefined) changes.push({ path, type: 'set', value: [], had: false });
       for (const entry of added) changes.push({ path, type: 'add', entry });
-      for (const entry of dropped) changes.push({ path, type: 'drop', entry });
+      for (const entry of dropped) changes.push({ path, type: 'drop', entry, emptied: is !== undefined && is.length === 0 });
+      if (is === undefined && was !== undefined && was.length === 0) changes.push({ path, type: 'unset' });
     } else if (is === undefined) changes.push({ path, type: 'unset' });
     else if (was === undefined || canonicalJson(was) !== canonicalJson(is)) changes.push({ path, type: 'set', value: is, had: was !== undefined });
   }
@@ -92,7 +95,7 @@ export function applyChange(target: Obj, change: SettingChange): boolean {
       const at = Array.isArray(now) ? now.findIndex((entry) => canonicalJson(entry) === canonicalJson(change.entry)) : -1;
       if (at < 0) return false;
       const rest = (now as unknown[]).filter((_, i) => i !== at);
-      if (rest.length > 0) parent[key] = rest;
+      if (rest.length > 0 || change.emptied) parent[key] = rest;
       else delete parent[key];
     }
     // No empty tables left behind.

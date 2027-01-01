@@ -23,13 +23,13 @@ export async function build(options: CompileOptions & { dryRun?: boolean }): Pro
 export async function buildLocked(options: CompileOptions): Promise<BuildResult> {
   const profileOutDir = join(resolve(options.outDir), options.profile);
   const keep = () => keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir, ...(options.catalog === undefined ? {} : { catalog: options.catalog }) });
-  const kept = await keep();
+  const kept = (await keep()).lines;
   let result = await compile(options);
   // A session may still be open and save something while this compiles.
   for (let i = 0; i < 3; i++) {
-    const more = (await keep()).filter((line) => !kept.includes(line));
-    if (more.length === 0) break;
-    kept.push(...more);
+    const more = await keep();
+    kept.push(...more.lines.filter((line) => !kept.includes(line)));
+    if (!more.landed) break;
     result = await compile(options);
   }
   const written = await writeBuild(result);

@@ -6,9 +6,9 @@
  * Nothing here asks a question or stops a launch. What can't be kept is named in one line, and an edited
  * file is copied to out/<profile>/replaced/ before a build can overwrite it.
  */
-import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { HAT_ROOT_REF, segment } from '../content/paths.ts';
 import { readLayerItems } from '../content/items.ts';
@@ -82,12 +82,12 @@ export async function canCompare(profileOutDir: string): Promise<boolean> {
   return (await readAsBuilt(profileOutDir)) !== undefined;
 }
 
-/** For a caller that holds the profile's lock (core/lock.ts). Returns lines to show. Throws only when files can't be read or the comparison can't be saved; then no build should replace the root. */
-export async function keepChanges(options: KeepOptions): Promise<string[]> {
+/** For a caller that holds the profile's lock (core/lock.ts). `lines` are to be shown; `landed` says whether the profile now has something its last compile didn't. Throws only when files can't be read or the comparison can't be saved; then no build should replace the root. */
+export async function keepChanges(options: KeepOptions): Promise<{ lines: string[]; landed: boolean }> {
   const out = options.profileOutDir;
   const asBuilt = await readAsBuilt(out);
   const build = await readBuildJson(out).catch(() => undefined);
-  if (asBuilt === undefined || build === undefined) return [];
+  if (asBuilt === undefined || build === undefined) return { lines: [], landed: false };
   const { repoDir } = options;
   const profileDir = join(repoDir, 'profiles', options.profile);
   const ctx: Ctx = {
@@ -112,7 +112,7 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
     if (settings) groups.push(settings);
   }
   const servers = await ownMcpServers(ctx);
-  if (groups.length === 0 && servers.entries.length === 0) return [];
+  if (groups.length === 0 && servers.entries.length === 0) return { lines: [], landed: false };
 
   const { kept, refused } = await settle(ctx, groups, { profile: options.profile, catalog: options.catalog ?? DEFAULT_CATALOG });
   const lines: string[] = [];
@@ -161,7 +161,7 @@ export async function keepChanges(options: KeepOptions): Promise<string[]> {
     const where = copies.get(reason ?? '') ?? [];
     lines.push(`not kept past the next rebuild of "${options.profile}": ${describe(entries.filter((e) => !e.kept && e.reason === reason))}: ${reason?.replace(/\.$/, '')}${where.length > 0 ? `. Your version is in ${where.join(', ')}` : ''}`);
   }
-  return lines;
+  return { lines, landed: landed.length > 0 };
 }
 
 /** Names, never values: a permission rule or a server can hold a secret. */
@@ -688,9 +688,10 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
   const scratch = await mkdtemp(join(tmpdir(), 'agent-hats-keep-'));
   try {
     const copy = join(scratch, basename(ctx.profileDir));
-    // Links as written: made absolute, they would lead out of the copy.
-    await cp(ctx.profileDir, copy, { recursive: true, verbatimSymlinks: true, filter: (from) => from === ctx.profileDir || !isIgnored(basename(from)) });
+    const from = await realpath(ctx.profileDir);
+    await cp(from, copy, { recursive: true, verbatimSymlinks: true, filter: (path) => path === from || !isIgnored(basename(path)) });
     await makeWritable(copy);
+    await relink(from, ctx.profileDir, copy);
     const definition = await findDefinitionFile(ctx.profileDir, 'profile');
     const value = definition === undefined ? undefined : await loadDefinitionModule(definition);
     // The hats and contributors count too: a setting can be fine by itself and not with what a hat brings.
@@ -776,6 +777,20 @@ async function settle(ctx: Ctx, groups: readonly Group[], options: { profile: st
 async function makeWritable(dir: string): Promise<void> {
   await chmod(dir, 0o700);
   for (const entry of await readdir(dir, { withFileTypes: true })) if (entry.isDirectory()) await makeWritable(join(dir, entry.name));
+}
+
+/** Makes the copy's links lead where the folder's own do: into the copy for what was copied, else to the same place as before. */
+async function relink(from: string, named: string, copy: string, rel = ''): Promise<void> {
+  for (const entry of await readdir(join(copy, rel), { withFileTypes: true })) {
+    const at = join(rel, entry.name);
+    if (entry.isDirectory()) await relink(from, named, copy, at);
+    if (!entry.isSymbolicLink()) continue;
+    const target = resolve(join(from, rel), await readlink(join(copy, at)));
+    const base = [from, resolve(named)].find((dir) => target === dir || target.startsWith(dir + sep));
+    const inside = base === undefined ? undefined : join(copy, relative(base, target));
+    await rm(join(copy, at));
+    await symlink(inside !== undefined && (await lstat(inside).catch(() => undefined)) ? inside : target, join(copy, at));
+  }
 }
 
 /** A file the profile has under the same path with other content. */

@@ -272,7 +272,10 @@ async function buildHost(
   return { changes: [...byPath.values()], findings, launch: hints, permissionSources, sources };
 }
 
-/** What a Codex table needs one of. Codex refuses its whole config, or a command, over one without. */
+/**
+ * What a Codex table needs one of. Codex refuses its whole config, or a command, over one without.
+ * `amazon-bedrock` is the only built-in provider that Codex (0.180.0) lets a config adjust, and it takes no name.
+ */
 const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['command', 'url'], model_providers: ['name'], marketplaces: ['source'] };
 
 /**
@@ -288,7 +291,7 @@ function dropStranded(profile: ResolvedProfile, settings: Record<string, unknown
     const kept = { ...all };
     for (const name of Object.keys(set)) {
       const entry = kept[name];
-      if (!isObject(entry) || needed.some((key) => entry[key] !== undefined)) continue;
+      if (!isObject(entry) || (table === 'model_providers' && name === 'amazon-bedrock') || needed.some((key) => entry[key] !== undefined)) continue;
       delete kept[name];
       findings.push({ severity: 'soft', code: 'session-setting-unused', message: `A session changed ${table}.${name}, which no hat brings to Codex any more, so that change is left out.`, host: 'codex', layer: profile.name, path: `${table}.${name}` });
     }

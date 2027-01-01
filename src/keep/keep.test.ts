@@ -1,4 +1,4 @@
-import { access, chmod, cp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
@@ -305,6 +305,7 @@ describe('cases that lost or broke something once', () => {
     await put(join(repo, 'profiles/pm/skills/b/SKILL.md'), skill('b', 'b'));
     await put(join(repo, 'profiles/pm/skills/b/docs/r.md'), 'r');
     await symlink('docs/r.md', join(repo, 'profiles/pm/skills/b/ref.md'));
+    await symlink(join(repo, 'profiles/pm/skills/b/docs/r.md'), join(repo, 'profiles/pm/skills/b/abs.md'));
     expect((await buildOne()).failed).toBe(false);
     await put(join(out, 'pm/.claude/skills/n/SKILL.md'), '---\nname: n\ndescription: Use when: the user asks\n---\nx\n');
     await put(join(out, 'pm/.claude/skills/ok/SKILL.md'), skill('ok', 'x'));
@@ -322,6 +323,49 @@ describe('cases that lost or broke something once', () => {
     await deny('evil', 'evil2');
     await buildOne();
     expect(JSON.parse(await inOut('pm/.claude/settings.json')).deniedMcpServers.map((s: any) => s.serverName)).toEqual(['evil', 'evil2', 'mine']);
+  });
+
+  it('sees a linked file that leads out of the profile when it tries a change out', async () => {
+    await put(join(repo, 'shared/subagents.json'), JSON.stringify({ types: { reviewer: { 'claude-code': { deny: ['Bash'] } } } }));
+    await symlink('../../shared/subagents.json', join(repo, 'profiles/pm/subagents.json'));
+    const contributors = await defaultContributors({ offline: true });
+    const all = () => build({ repoDir: repo, outDir: out, profile: 'pm', contributors });
+    expect((await all()).failed).toBe(false);
+    await editJson('pm/.claude/settings.json', (s) => (s.disableAllHooks = true));
+    expect((await all()).failed).toBe(false);
+    expect((await entry('disableAllHooks'))?.kept).toBe(false);
+  });
+
+  it('keeps a list that a session emptied, and drops it when the session removes it', async () => {
+    await editJson('pm/.claude/settings.json', (s) => (s.allowedMcpServers = [{ serverName: 'x' }]));
+    await buildOne();
+    await editJson('pm/.claude/settings.json', (s) => (s.allowedMcpServers = []));
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).allowedMcpServers).toEqual([]);
+    await editJson('pm/.claude/settings.json', (s) => delete s.allowedMcpServers);
+    await buildOne();
+    expect(JSON.parse(await inOut('pm/.claude/settings.json'))).not.toHaveProperty('allowedMcpServers');
+  });
+
+  it("keeps an adjustment of Codex's built-in Bedrock provider, which has no name", async () => {
+    const config = join(out, 'pm/.codex/config.toml');
+    await put(config, `${await inOut('pm/.codex/config.toml')}\n[model_providers.amazon-bedrock.aws]\nregion = "eu-west-1"\n`);
+    await buildOne();
+    expect((await codex()).model_providers['amazon-bedrock']).toEqual({ aws: { region: 'eu-west-1' } });
+  });
+
+  it('builds with a second approval saved while the first was compiled', async () => {
+    const approve = (rule: string) => editJson('pm/.claude/settings.json', (s) => s.permissions.allow.push(rule));
+    await approve('Bash(one)');
+    const content = createContentContributor();
+    let late = true;
+    const contributor: typeof content = { ...content, contribute: async (ctx) => {
+      if (late) await approve('Bash(two)');
+      late = false;
+      return content.contribute(ctx);
+    } };
+    await build({ repoDir: repo, outDir: out, profile: 'pm', contributors: [contributor] });
+    expect(JSON.parse(await inOut('pm/.claude/settings.json')).permissions.allow).toEqual(expect.arrayContaining(['Bash(one)', 'Bash(two)']));
   });
 
   it("doesn't bring back approvals whose file was deleted", async () => {
@@ -368,7 +412,7 @@ describe('cases that lost or broke something once', () => {
   it('writes the files that can hold secrets readable only by their owner', async () => {
     await put(join(out, 'pm/.codex/rules/default.rules'), 'x\n');
     await buildOne();
-    for (const file of ['.claude/settings.json', '.codex/config.toml', '.codex/rules/default.rules', 'as-built.json']) expect((await stat(join(out, 'pm', file))).mode & 0o077, file).toBe(0);
+    for (const file of ['.claude/settings.json', '.codex/config.toml', '.codex/rules/default.rules', 'as-built.json', 'build.json']) expect((await stat(join(out, 'pm', file))).mode & 0o077, file).toBe(0);
   });
 
   it('keeps an edit to a skill whose folder also holds a link', async () => {

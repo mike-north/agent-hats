@@ -232,7 +232,7 @@ export async function fillSeat(options: { seat: BlindSeat; build: BuildJson; bui
   await mkdir(profileOut, { recursive: true });
   // A blind subject isn't steered from elsewhere, and may run on a key you passed by name.
   const { remoteControl: _, ...seatBuild } = build;
-  await writeFile(join(profileOut, 'build.json'), `${JSON.stringify(seatBuild, null, 2)}\n`);
+  await writeFile(join(profileOut, 'build.json'), `${JSON.stringify(seatBuild, null, 2)}\n`, { mode: 0o600 });
 
   const status = build.hosts[host];
   if (!status || status.status !== 'built') return notes; // runProfile explains the missing build

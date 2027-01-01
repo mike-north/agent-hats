@@ -167,7 +167,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   // Before the freshness check: what it keeps goes into the profile, so the profile is then newer than its build.
   let said: string[] = [];
   try {
-    said = await keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir: profileOut, catalog });
+    said = (await keepChanges({ repoDir: resolve(options.repoDir), profile: options.profile, profileOutDir: profileOut, catalog })).lines;
     for (const line of said) log(`hats: ${line}`);
   } catch (error) {
     log(`hats: couldn't compare this build with what was changed in it (${(error as Error).message}), so it is used as it is, without a rebuild.`);
@@ -192,7 +192,7 @@ async function freshBuildLocked(options: RunOptions, outDir: string, log: (line:
   const result = await buildLocked({ repoDir: options.repoDir, profile: options.profile, outDir, catalog, contributors });
   for (const line of result.kept ?? []) if (!said.includes(line)) log(`hats: ${line}`);
   for (const f of result.build.findings) {
-    if (f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
+    if (f.code === 'session-setting-unused' || f.code === 'your-file-replaced' || f.code === 'root-set-aside' || f.code === 'edited-file-copied') log(`hats: ${f.message}`);
     if (f.severity === 'hard') log(`hats: error [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }
   return result.build;
@@ -500,7 +500,7 @@ export async function finishLaunch(prepared: PreparedLaunch, exitCode: number | 
     try {
       const { repoDir, profile } = prepared.record;
       const catalog = options.catalog ? await loadCatalog(resolve(options.catalog)) : DEFAULT_CATALOG;
-      notes.push(...(await withProfileLock(repoDir, profile, () => keepChanges({ repoDir, profile, profileOutDir: dirname(prepared.root), now: now(), catalog }))));
+      notes.push(...(await withProfileLock(repoDir, profile, () => keepChanges({ repoDir, profile, profileOutDir: dirname(prepared.root), now: now(), catalog }))).lines);
     } catch (error) {
       notes.push(`couldn't keep what the session changed yet; the next launch tries again: ${(error as Error).message}`);
     }

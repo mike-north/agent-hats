@@ -163,7 +163,7 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
   }
 
   const build = findings.length === 0 ? result.build : { ...result.build, findings: [...result.build.findings, ...findings] };
-  await atomicWrite(join(out, BUILD_JSON), renderBuildJson(build));
+  await atomicWrite(join(out, BUILD_JSON), renderBuildJson(build), 0o600); // It lists permission rules, which can hold a secret.
   await atomicWrite(join(out, AS_BUILT), `${JSON.stringify(asBuiltNow(applied, asBuilt), null, 2)}\n`, 0o600);
   applied.push({ type: 'write', path: BUILD_JSON, content: renderBuildJson(build) });
   return { ...result, build, changes: applied };
