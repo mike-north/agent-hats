@@ -15,8 +15,8 @@ import { HOST_FILES, HOST_ROOT_DIR } from '../types.ts';
 import { HatsError } from './errors.ts';
 import { parseFrontmatter, splitFrontmatter } from './frontmatter.ts';
 
-/** Reads every `.md` file under `<layer dir>/rules/`, sorted by path. Other files are ignored, as Claude Code does. */
-export async function loadRules(layerDir: string, where: string): Promise<RuleFile[]> {
+/** Reads every `.md` file under `<layer dir>/rules/`, sorted by path; `templates` has the text of those that are templates. Other files are ignored, as Claude Code does. */
+export async function loadRules(layerDir: string, where: string, templates: ReadonlyMap<string, string> = new Map()): Promise<RuleFile[]> {
   const rules: RuleFile[] = [];
   // Links aren't part of the layer's hash, so a change behind one would go unnoticed.
   const refuseLink = (path: string): never => {
@@ -34,13 +34,16 @@ export async function loadRules(layerDir: string, where: string): Promise<RuleFi
       const path = `${rel}/${entry.name}`;
       if (entry.isSymbolicLink()) refuseLink(path);
       if (entry.isDirectory()) await walk(path);
-      else if (entry.isFile() && entry.name.endsWith('.md')) {
-        const content = await readFile(join(layerDir, path), 'utf8');
-        const parsed = parseRule(content, `${where}: ${path}`);
-        const { lost: imports, rules: importsRules } = await relativeImports(parsed.body, join(layerDir, 'rules'), dirname(join(layerDir, path)));
-        rules.push({ path: path.slice('rules/'.length), content, ...parsed, ...(imports.length > 0 ? { imports } : {}), ...(importsRules.length > 0 ? { importsRules } : {}) });
+      else if (entry.isFile() && /\.md(\.tmpl)?$/.test(entry.name)) {
+        await add(path.replace(/\.tmpl$/, ''));
       }
     }
+  }
+  async function add(path: string): Promise<void> {
+    const content = templates.get(path) ?? (await readFile(join(layerDir, path), 'utf8'));
+    const parsed = parseRule(content, `${where}: ${path}`);
+    const { lost: imports, rules: importsRules } = await relativeImports(parsed.body, join(layerDir, 'rules'), dirname(join(layerDir, path)), templates);
+    rules.push({ path: path.slice('rules/'.length), content, ...parsed, ...(imports.length > 0 ? { imports } : {}), ...(importsRules.length > 0 ? { importsRules } : {}) });
   }
   await walk('rules');
   return rules.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -50,7 +53,7 @@ export async function loadRules(layerDir: string, where: string): Promise<RuleFi
  * `@file` imports that name a real file beside the rule. Checking the file exists rules out
  * @mentions and package names. Another rule of the same layer is copied too, so it isn't lost.
  */
-async function relativeImports(body: string, rulesDir: string, dir: string): Promise<{ lost: string[]; rules: string[] }> {
+async function relativeImports(body: string, rulesDir: string, dir: string, templates: ReadonlyMap<string, string>): Promise<{ lost: string[]; rules: string[] }> {
   const found: string[] = [];
   const rules: string[] = [];
   for (const [, target] of body.matchAll(/(?:^|\s)@([^\s`~/][^\s`]*)/g)) {
@@ -60,7 +63,7 @@ async function relativeImports(body: string, rulesDir: string, dir: string): Pro
       rules.push(relative(rulesDir, full).split(sep).join('/'));
       continue;
     }
-    if (path !== '' && (await access(full).then(() => true, () => false))) found.push(path);
+    if (path !== '' && !templates.has(relative(dirname(rulesDir), full).split(sep).join('/')) && (await access(full).then(() => true, () => false))) found.push(path);
   }
   return { lost: [...new Set(found)], rules: [...new Set(rules)] };
 }

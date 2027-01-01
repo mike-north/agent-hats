@@ -203,6 +203,8 @@ export interface OmitInput {
   plugins?: readonly string[];
   marketplaces?: readonly string[];
   rules?: readonly string[];
+  /** Names of layers whose instructions to leave out. */
+  instructions?: readonly string[];
   /** Rules as they are written. */
   permissions?: { 'claude-code'?: ClaudePermissions; codex?: readonly string[] };
   /** Paths of keys, such as `['env', 'NAME']`. */
@@ -301,8 +303,12 @@ export interface LoadedLayer {
   codexSessionRules?: string;
   /** Settings that came from a session, per host. `settings` has them merged in already. */
   sessionSettings?: Readonly<Partial<Record<HostId, Readonly<Record<string, unknown>>>>>;
+  /** What sessions added to CLAUDE.md or AGENTS.md. It comes after the layer's instructions and isn't a version of its own. */
+  addedInstructions?: Readonly<Partial<Record<HostId, string>>>;
   /** What it leaves out of the layers below it: the definition's `omit`, then omit.local.json. */
   omits?: readonly OmitInput[];
+  /** Its template files, compiled, by the path each stands for. */
+  templates?: ReadonlyMap<string, string>;
   /** Set only when the layer needs Remote Control. */
   remoteControl?: true;
   keepCodingInstructions?: boolean;

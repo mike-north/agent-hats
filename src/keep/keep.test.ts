@@ -42,7 +42,8 @@ beforeEach(async () => {
   await put(join(repo, 'layers/base/skills/review/notes.txt'), 'notes');
   await put(join(repo, 'layers/base/agents/helper.md'), agent('helper', 'base helper'));
   await put(join(repo, 'layers/base/rules/style.md'), 'Base rule.');
-  for (const name of ['pm', 'dev']) await put(join(repo, `layers/${name}/layer.json`), JSON.stringify({ name, hat: true, layers: ['base'], modelBand: BAND, instructions: `You are ${name}.` }));
+  for (const name of ['pm', 'dev']) await put(join(repo, `layers/${name}/layer.json`), JSON.stringify({ name, hat: true, layers: ['base'], modelBand: BAND }));
+  for (const name of ['pm', 'dev']) await put(join(repo, `layers/${name}/instructions.md.tmpl`), `{{ include base/instructions.md }}\n\nYou are ${name}.`);
   await buildOne();
 });
 
@@ -252,6 +253,55 @@ it("never writes over what a person put in the hat since the build", async () =>
     expect(await inRepo(`layers/pm/${path}`)).toContain('by hand');
     expect(await inOut(`pm/replaced/.claude/${path}`)).toContain('from session');
   }
+});
+
+it("keeps text added to CLAUDE.md beside a hat's instructions template, and takes no edit of another compiled file", async () => {
+  await put(join(repo, 'layers/pm/instructions.claude-code.md.tmpl'), 'Mine.\n{{ include base/instructions.md }}\n');
+  await put(join(repo, 'layers/pm/agents/scout.md.tmpl'), agent('scout', '{{ include base/instructions.md }}'));
+  await buildOne();
+  await writeFile(join(out, 'pm/.claude/CLAUDE.md'), `${await inOut('pm/.claude/CLAUDE.md')}\nAdded {{ include x }}.\n`);
+  await writeFile(join(out, 'pm/.claude/agents/scout.md'), agent('scout', 'edited'));
+  for (let i = 0; i < 2; i++) {
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.claude-code.md.tmpl')).toBe('Mine.\n{{ include base/instructions.md }}\n');
+    expect(await inRepo('layers/pm/instructions.added.md')).toBe('Added {{ include x }}.\n');
+    expect((await inOut('pm/.claude/CLAUDE.md')).trimEnd()).toMatch(/Mine\.\nBase text\.\n\nAdded \{\{ include x \}\}\.$/);
+  }
+  expect(await inOut('pm/.claude/agents/scout.md')).toContain('Base text.');
+  expect(await inOut('pm/replaced/.claude/agents/scout.md')).toContain('edited');
+});
+
+describe('text added to CLAUDE.md and AGENTS.md', () => {
+  const add = async (path: string, more: string) => writeFile(join(out, path), `${(await inOut(path)).trimEnd()}\n\n${more}\n`);
+
+  it('goes in one file for both hosts, and can be edited and taken out again', async () => {
+    await rm(join(repo, 'layers/pm/instructions.md.tmpl'));
+    await buildOne();
+    await add('pm/.claude/CLAUDE.md', 'From Claude.');
+    await add('pm/.codex/AGENTS.md', 'From Codex.');
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.added.md')).toBe('From Claude.\n\nFrom Codex.\n');
+    for (const path of ['pm/.claude/CLAUDE.md', 'pm/.codex/AGENTS.md']) expect(await inOut(path)).toMatch(/Base text\.[^]*From Claude\.\n\nFrom Codex\.\n$/);
+    await writeFile(join(out, 'pm/.codex/AGENTS.md'), (await inOut('pm/.codex/AGENTS.md')).replace('From Claude.', 'Better.'));
+    await buildOne();
+    expect(await inOut('pm/.claude/CLAUDE.md')).toMatch(/Better\.\n\nFrom Codex\.\n$/);
+    await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace('Better.\n\nFrom Codex.\n', ''));
+    await buildOne();
+    expect(await exists(join(repo, 'layers/pm/instructions.added.md'))).toBe(false);
+    expect(await inOut('pm/.codex/AGENTS.md')).not.toContain('From Codex.');
+  });
+
+  it("leaves the hat's own file to edits of its text", async () => {
+    await put(join(repo, 'layers/pm/instructions.claude-code.md'), 'Own line.\n');
+    await buildOne();
+    await add('pm/.claude/CLAUDE.md', 'Added.');
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.claude-code.md')).toBe('Own line.\n');
+    await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace('Own line.', 'Own line, edited.'));
+    await buildOne();
+    expect(await inRepo('layers/pm/instructions.claude-code.md')).toBe('Own line, edited.\n');
+    expect(await inRepo('layers/pm/instructions.added.md')).toBe('Added.\n');
+  });
 });
 
 describe('what a session cannot change in the hat', () => {

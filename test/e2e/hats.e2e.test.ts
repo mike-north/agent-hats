@@ -59,7 +59,7 @@ for (const { host, bin, models } of HOSTS) {
       expect(main, 'no scripted request reached the stub').toBeDefined();
       const body = JSON.stringify(main!.body);
       expect([main!.model, effortOf(main!)]).toEqual(models['code-reviewer']);
-      for (const text of ['## Layer: baseline', '## Layer: code-review', '## Hat: code-reviewer', 'You are the code reviewer for this repo', 'Label every review finding as fixed-in-PR']) expect(body).toContain(text);
+      for (const text of ['Write in plain sentences', 'Review the diff with the review-checklist skill', '## Hat: code-reviewer', 'You are the code reviewer for this repo', 'Label every review finding as fixed-in-PR']) expect(body).toContain(text);
       for (const skill of ['review-kit:review-checklist', 'bug-handoff:file-deferred-bug', 'pr-summary:summarize-pr']) expect(body).toContain(skill);
       const outputs = allOutputs(log);
       expect(outputs).toContain('main-ran');
@@ -80,7 +80,7 @@ for (const { host, bin, models } of HOSTS) {
       expect(main).toBeDefined();
       const body = JSON.stringify(main!.body);
       expect([main!.model, effortOf(main!)]).toEqual(models.pm);
-      for (const text of ['## Layer: avoid-coding', '## Hat: pm', 'You are the product manager for this repo']) expect(body).toContain(text);
+      for (const text of ['runtime source or tests', '## Hat: pm', 'You are the product manager for this repo']) expect(body).toContain(text);
       for (const skill of ['write-spec', 'bug-handoff:file-deferred-bug']) expect(body).toContain(skill);
       expect(body).not.toContain('product-sense:write-spec');
       expect(body).not.toContain('review-kit:review-checklist');

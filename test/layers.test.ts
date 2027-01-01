@@ -76,11 +76,10 @@ describe('a hat built on another hat', () => {
   it('names only itself as the hat in the instructions', async () => {
     const repo = await repoOf({
       pm: { hat: true, modelBand: BAND, instructions: 'You are pm.' },
-      lead: { hat: true, layers: ['pm'], modelBand: BAND, instructions: 'You are lead.' },
+      lead: { hat: true, layers: ['pm'], modelBand: BAND },
     });
-    const text = fileOf(await compiled(repo, 'lead'), '.claude/CLAUDE.md');
-    expect(text).toContain('## Layer: pm\n\nYou are pm.');
-    expect(text).toContain('## Hat: lead\n\nYou are lead.');
+    expect(fileOf(await compiled(repo, 'lead'), '.claude/CLAUDE.md')).toContain('## Layer: pm\n\nYou are pm.');
+    expect(fileOf(await compiled(repo, 'pm'), '.claude/CLAUDE.md')).toContain('## Hat: pm\n\nYou are pm.');
   });
 
   it('gets what sessions kept in the lower hat, approvals included, and the lower hat gets nothing back', async () => {

@@ -34,7 +34,7 @@ Sibling modules plug into a build as a `BuildContributor` (see `src/types.ts`); 
 
 ## Layer folder conventions
 
-Core reads `instructions.md`, `instructions.<host>.md`, `system-prompt.md`, `system-prompt.<host>.md`,
+Core reads `instructions.md`, `instructions.<host>.md`, `instructions.added.md`, `system-prompt.md`, `system-prompt.<host>.md`,
 `settings.claude-code.json`, `settings.codex.toml`, `permissions.claude-code.json`, `rules.codex.rules`,
 `rules/**/*.md` and `subagents.json` (carried raw on `LoadedLayer.subagents` for the subagent guard). src/content/ reads
 `skills/`, `agents/`, `commands/`, `hooks/`, `scripts/` and `.mcp.json`; src/plugins/ reads `plugins/<name>/`. Every file in the folder counts
@@ -42,6 +42,7 @@ toward the layer's hash, except `.gitignore` and `changes.local.json`. Core also
 changed: `settings.claude-code.local.json`, `settings.codex.local.toml` and `rules.codex.local.rules`, each last in its kind,
 and `omit.local.json`. `src/core/omit.ts` applies omits: core to what a `LoadedLayer` holds, and a contributor asks
 `ctx.hat.omits` about what it reads from the layer's folder itself.
+`src/core/templates.ts` compiles `*.md.tmpl` files when a layer is loaded; `LoadedLayer.templates` has the results.
 
 ## Contributors
 

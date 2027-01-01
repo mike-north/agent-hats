@@ -24,8 +24,9 @@ describe('resolveHat', () => {
     const { hat } = await resolveHat({ repoDir: FIXTURE_REPO, hat: 'pm', catalog: await testCatalog() });
     const pm = hat.layers.find((l) => l.name === 'product-manager')!;
     expect(pm.plugins).toEqual([{ plugin: 'linear-triage', marketplace: 'example-plugins', raw: 'linear-triage@example-plugins' }]);
-    expect(pm.instructions.shared).toContain('Shape problems');
-    expect(pm.instructions['claude-code']).toContain('linear-triage skill');
+    // The hat's own template includes them.
+    expect(hat.layers.at(-1)!.instructions.shared).toContain('Shape problems');
+    expect(hat.layers.at(-1)!.instructions['claude-code']).toContain('linear-triage skill');
     expect(pm.settings.codex).toEqual({ features: { web_search: true } });
     // permission lists are pulled out of settings.json fragments; other permission keys stay
     expect(pm.permissions['claude-code'].allow).toEqual(['WebFetch(domain:linear.app)']);
@@ -130,7 +131,8 @@ describe('loadLayer validation', () => {
   it('turns a broken layer into a hard finding naming it', async () => {
     const repo = await copyFixtureRepo();
     await writeFile(join(repo, 'layers', 'avoid-coding', 'layer.json'), '{ not json');
-    const { findings } = await resolveHat({ repoDir: repo, hat: 'pm', catalog: await testCatalog() });
+    await writeFile(join(repo, 'layers', 'code-reviewer', 'layer.json'), JSON.stringify({ name: 'code-reviewer', hat: true, layers: ['baseline', 'avoid-coding'] }));
+    const { findings } = await resolveHat({ repoDir: repo, hat: 'code-reviewer', catalog: await testCatalog() });
     expect(findings).toEqual([expect.objectContaining({ severity: 'hard', code: 'definition-unreadable', layer: 'avoid-coding' })]);
   });
 
