@@ -15,11 +15,11 @@ import type {
   ResolvedProfile,
 } from '../types.ts';
 import { HOST_FILES, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
-import { chooseModel, intersectBand } from './band.ts';
+import { chooseModel, describeEntry, describePick, intersectBand, outsideBand, pickedModel } from './band.ts';
 import { catalogHash, DEFAULT_CATALOG } from './catalog.ts';
 import { composeInstructions } from './instructions.ts';
 import { applySystemPrompt } from './system-prompt.ts';
-import { resolveProfile } from './load.ts';
+import { LOCAL_FILES, resolveProfile } from './load.ts';
 import { claudeRuleFiles, codexRuleFindings, ruleImportFindings } from './rules.ts';
 import {
   applyModel,
@@ -91,7 +91,18 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
       hosts[host] = { status: 'skipped', reason: 'no-acceptable-model', detail: pick.detail };
       continue;
     }
-    const built = await buildHost(host, profile, pick.choice, profileOutDir, options.contributors ?? []);
+    const model = pickedModel(host, profile.layers.at(-1)?.sessionSettings?.[host], pick.choice, effectiveBand);
+    if (describeEntry(model) !== describeEntry(pick.choice)) {
+      const outside = outsideBand(model, effectiveBand);
+      findings.push({
+        severity: 'soft',
+        code: 'model-picked-in-session',
+        message: `${describePick(model)} was picked in a session and is used instead of the band's ${describeEntry(pick.choice)}${outside === undefined ? '' : `. It ${outside}`}. It is in ${LOCAL_FILES[host].settings}.`,
+        host,
+        layer: profile.name,
+      });
+    }
+    const built = await buildHost(host, profile, { choice: pick.choice, pick: model }, profileOutDir, options.contributors ?? []);
     findings.push(...built.findings);
     const hard = built.findings.find((f) => f.severity === 'hard');
     if (hard) {
@@ -115,7 +126,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     hosts[host] = {
       status: 'built',
       root: HOST_ROOT_DIR[host],
-      model: pick.choice,
+      model,
       files: built.changes.filter((c) => c.type === 'write').map((c) => c.path).sort(),
       launch: built.launch,
     };
@@ -167,7 +178,7 @@ interface HostBuild {
 async function buildHost(
   host: HostId,
   profile: ResolvedProfile,
-  choice: ModelChoice,
+  model: { choice: ModelChoice; pick: ModelChoice },
   profileOutDir: string,
   contributors: readonly BuildContributor[],
 ): Promise<HostBuild> {
@@ -182,7 +193,7 @@ async function buildHost(
   for (const contributor of contributors) {
     let result: ContributorResult;
     try {
-      result = await contributor.contribute({ host, profile, model: choice, profileOutDir, rootDir });
+      result = await contributor.contribute({ host, profile, model: model.pick, profileOutDir, rootDir });
     } catch (error) {
       findings.push({
         severity: 'hard',
@@ -215,9 +226,9 @@ async function buildHost(
   findings.push(...merged.findings);
   const settings = merged.settings;
   if (host === 'codex') findings.push(...dropStranded(profile, settings));
-  const model = applyModel(host, settings, choice, settingsSources);
-  findings.push(...model.findings);
-  Object.assign(launch.env, model.env);
+  const applied = applyModel(host, settings, model.choice, settingsSources, model.pick);
+  findings.push(...applied.findings);
+  Object.assign(launch.env, applied.env);
   const prompt = applySystemPrompt(host, profile, settings, settingsSources);
   findings.push(...prompt.findings);
   if (prompt.file) changes.push({ type: 'write', path: prompt.file.path, content: prompt.file.content });

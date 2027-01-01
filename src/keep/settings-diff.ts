@@ -59,10 +59,14 @@ export function valueAt(settings: Obj, path: readonly string[]): unknown {
   return at;
 }
 
+/** An empty list was taken out, but the target's has entries by now, from a session in another output folder. They stay. */
+const isOthersList = (change: SettingChange, now: unknown): boolean => change.type === 'unset' && isEntryList(change.path) && Array.isArray(now) && now.length > 0;
+
 /** Whether `target` has what a change takes away. True for a change that takes nothing away. */
 export function canApply(target: Obj, change: SettingChange): boolean {
   if (change.type === 'set' || change.type === 'add') return true;
   const now = valueAt(target, change.path);
+  if (isOthersList(change, now)) return true;
   return change.type === 'unset' ? now !== undefined : Array.isArray(now) && now.some((entry) => canonicalJson(entry) === canonicalJson(change.entry));
 }
 
@@ -90,6 +94,7 @@ export function applyChange(target: Obj, change: SettingChange): boolean {
   } else {
     if (change.type === 'unset') {
       if (now === undefined) return false;
+      if (isOthersList(change, now)) return true;
       delete parent[key];
     } else {
       const at = Array.isArray(now) ? now.findIndex((entry) => canonicalJson(entry) === canonicalJson(change.entry)) : -1;

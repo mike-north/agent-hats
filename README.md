@@ -115,11 +115,13 @@ session and before each build. `hats build` does too.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
   `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
   adds them, and `.env` files, to a `.gitignore` in that folder.
+- So does a model or effort you pick with `/model`, even one outside the profile's model band;
+  `hats run` says so when it is.
 - `changes.local.json` lists what was changed, where it landed and which hats it could move to.
 
 **Not kept past the next rebuild:** removing something a hat brings (hats only add; turning a plugin
-off does work), editing a hat's instructions or rules in place, and the model and effort, which the
-model band decides. `hats run` says so, and an edited file is copied to `out/<profile>/replaced/` first.
+off does work), and editing a hat's instructions or rules in place. `hats run` says so, and an edited
+file is copied to `out/<profile>/replaced/` first.
 Details: `src/keep/README.md`.
 
 ## Run
