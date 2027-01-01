@@ -143,9 +143,10 @@ async function buildLayerPlugins(layer: LoadedLayer): Promise<readonly Projected
 export async function planPlugins(
   layers: readonly LoadedLayer[],
   layerPlugins: (layer: LoadedLayer) => Promise<readonly ProjectedPlugin[]>,
-  omits?: Omits,
+  left?: { omits: Omits | undefined; host: HostId },
 ): Promise<{ plan: PlannedPlugin[]; findings: Finding[] }> {
   const byName = new Map<string, PlannedPlugin>();
+  const leftOut = (layer: LoadedLayer, id: string): boolean => left?.omits?.dropsFor(left.host, layer.name, 'plugins', id) === true;
   const findings: Finding[] = [];
   const add = (next: PlannedPlugin): void => {
     const previous = byName.get(next.plugin);
@@ -166,14 +167,15 @@ export async function planPlugins(
   };
   for (const layer of layers) {
     for (const ref of layer.plugins) {
+      if (leftOut(layer, `${ref.plugin}@${ref.marketplace}`)) continue;
       add({ plugin: ref.plugin, marketplace: ref.marketplace, layer: layer.name, kind: 'marketplace', ref });
     }
     for (const built of await layerPlugins(layer)) {
-      if (omits?.dropsPlugin(layer.name, `${built.name}@${EMBEDDED_MARKETPLACE}`)) continue;
+      if (leftOut(layer, `${built.name}@${EMBEDDED_MARKETPLACE}`)) continue;
       add({ plugin: built.name, marketplace: EMBEDDED_MARKETPLACE, layer: layer.name, kind: 'embedded', built });
     }
   }
-  omits?.looked('plugins');
+  if (left) left.omits?.looked('plugins', left.host);
   return { plan: [...byName.values()], findings };
 }
 
@@ -186,7 +188,7 @@ async function contributePlugins(
   const { host } = ctx;
   // Every marketplace read for this host, for build.json inputs.marketplaces and checkFreshness().
   const sources = new Map<string, ExternalSource>();
-  const { plan, findings: planFindings } = await planPlugins(ctx.hat.layers, layerPlugins, ctx.hat.omits);
+  const { plan, findings: planFindings } = await planPlugins(ctx.hat.layers, layerPlugins, { omits: ctx.hat.omits, host });
   const findings: Finding[] = planFindings.map((f) => ({ ...f, host }));
   const changes: FileChange[] = [];
   const lock: PluginsLock = { schema: 1, host, plugins: [] };

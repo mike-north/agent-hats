@@ -226,6 +226,23 @@ it("keeps a new rules file beside a layer's of the same path", async () => {
   expect(await inOut('pm/.claude/rules/agent-hats/02-pm/style-2.md')).toBe('My style.');
 });
 
+it('keeps an edit of a skill that a nearer layer has too but another omits, and names the real folder in an error', async () => {
+  await put(join(repo, 'layers/side/layer.json'), JSON.stringify({ name: 'side' }));
+  await put(join(repo, 'layers/side/skills/review/SKILL.md'), skill('review', 'side review'));
+  await put(join(repo, 'layers/side/rules/style.md'), 'Side rule.');
+  await put(join(repo, 'layers/mid/layer.json'), JSON.stringify({ name: 'mid', layers: ['side'], omit: { skills: ['review'] } }));
+  await put(join(repo, 'layers/pm/layer.json'), JSON.stringify({ name: 'pm', hat: true, layers: ['base', 'mid'], modelBand: BAND }));
+  await buildOne();
+  const built = join(out, 'pm/.claude/skills/review/SKILL.md');
+  await writeFile(built, (await readFile(built, 'utf8')).replace('base review', 'my review'));
+  await buildOne();
+  expect(await inRepo('layers/pm/skills/review/SKILL.md')).toContain('my review');
+
+  await writeFile(built, (await readFile(built, 'utf8')).replace('my review', 'mine again'));
+  await put(join(repo, 'layers/pm/omit.local.json'), '{');
+  await expect(buildOne()).rejects.toThrow(join(repo, 'layers/pm/omit.local.json'));
+});
+
 describe('what a session cannot change in the hat', () => {
   it('comes back on a rebuild, is said and recorded, and an edited file is copied first', async () => {
     await editJson('pm/.claude/settings.json', (s) => {

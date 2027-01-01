@@ -302,7 +302,8 @@ const NEEDED: Readonly<Record<string, readonly string[]>> = { mcp_servers: ['com
 
 /**
  * A session can turn off or adjust a layer's MCP server. When the layer later drops the server, only what the
- * session set is left, which Codex can't use. The same goes for the other tables in NEEDED.
+ * session set is left, which Codex can't use. The same goes for the other tables in NEEDED, and for
+ * what a layer wrote about a server that is omitted.
  */
 function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Finding[] {
   const findings: Finding[] = [];
@@ -320,6 +321,17 @@ function dropStranded(hat: ResolvedHat, settings: Record<string, unknown>): Find
       if (Object.keys(kept).length > 0) settings[table] = kept;
       else delete settings[table];
     }
+  }
+  for (const [table, needed] of Object.entries(NEEDED)) {
+    const all = settings[table];
+    if (!isObject(all)) continue;
+    const kept = Object.fromEntries(Object.entries(all).filter(([name, entry]) => !isObject(entry) || needed.some((key) => entry[key] !== undefined) || hat.omits?.cut(table, name) !== true));
+    for (const name of Object.keys(all)) {
+      if (Object.hasOwn(kept, name)) continue;
+      findings.push({ severity: 'soft', code: 'omitted-settings-unused', message: `${table}.${name} is omitted, so what is still set for it is left out too.`, host: 'codex', path: `${table}.${name}` });
+    }
+    if (Object.keys(kept).length > 0) settings[table] = kept;
+    else delete settings[table];
   }
   return findings;
 }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,13 +13,14 @@ const BAND = [{ model: 'claude-opus-5-5', effort: 'high' }, { model: 'gpt-6.1-so
 const skill = (name: string, body = name) => `---\nname: ${name}\ndescription: d\n---\n${body}\n`;
 const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
 
-async function build(layers: Record<string, object>, files: Record<string, string>, hat = 'pm'): Promise<BuildResult> {
+async function build(layers: Record<string, object>, files: Record<string, string>, hat = 'pm', links: Record<string, string> = {}): Promise<BuildResult> {
   const repoDir = await mkdtemp(join(tmpdir(), 'hats-omit-'));
   const all = { ...files, ...Object.fromEntries(Object.entries(layers).map(([name, rest]) => [`layers/${name}/layer.json`, JSON.stringify({ name, ...rest })])) };
   for (const [path, content] of Object.entries(all)) {
     await mkdir(dirname(join(repoDir, path)), { recursive: true });
     await writeFile(join(repoDir, path), content);
   }
+  for (const [path, target] of Object.entries(links)) await symlink(target, join(repoDir, path));
   return compile({ repoDir, hat, outDir: join(repoDir, 'out'), catalog: await testCatalog(), contributors: [createContentContributor(), createPluginsContributor()] });
 }
 const files = (r: BuildResult): string[] => r.changes.flatMap((c) => (c.type === 'write' ? [c.path] : []));
@@ -117,6 +118,52 @@ describe('omit', () => {
     expect(files(all)).not.toContain('.claude/skills/review/SKILL.md');
   });
 
+  it("says so when a layer beside it brings its own of what it omits", async () => {
+    const r = await build(
+      { base: {}, mid: { layers: ['base'], omit: { skills: ['review'], rules: ['style.md'], permissions: { 'claude-code': { allow: ['Read'] } }, settings: { 'claude-code': [['theme']] } } }, side: {}, pm: pm({}, { layers: ['mid', 'side'] }) },
+      { ...BASE, 'layers/side/skills/review/SKILL.md': skill('review', 'side'), 'layers/side/rules/style.md': 'Side.', 'layers/side/settings.claude-code.json': JSON.stringify({ theme: 'light', permissions: { allow: ['Read'] } }) },
+    );
+    expect(text(r, '.claude/skills/review/SKILL.md')).toContain('side');
+    expect(notes(r, 'omit').map((f) => f.code)).toEqual(Array(4).fill('omit-still-there'));
+  });
+
+  it('leaves out what every path omits, each in its own words', async () => {
+    const hooks = (command: string) => ({ 'claude-code': [{ at: ['hooks', 'Stop'], value: hook(command) }] });
+    const r = await build({
+      base: {},
+      mid: { layers: ['base'], omit: { skills: ['folder'], plugins: ['x@market'], settings: { 'claude-code': [['env']] }, entries: hooks('${LAYER_ROOT}/scripts/a.sh') } },
+      mid2: { layers: ['base'], omit: { skills: ['OTHER-name'], marketplaces: ['market'], settings: { 'claude-code': [['env', 'A']] }, entries: hooks('${CLAUDE_CONFIG_DIR}/agent-hats/content/base/scripts/a.sh') } },
+      pm: pm({}, { layers: ['mid', 'mid2'] }),
+    }, BASE);
+    const claude = JSON.parse(text(r, '.claude/settings.json'));
+    expect(claude.env).toEqual({ B: '2' });
+    expect(claude.enabledPlugins).toEqual({ 'y@other': true });
+    expect(claude.hooks.Stop.map((h: ReturnType<typeof hook>) => h.hooks[0]!.command).sort()).toEqual(['b', 'c']);
+    expect(files(r).filter((p) => p.includes('other-name') || p.includes('skills/folder'))).toEqual([]);
+    // mid's env stays for B, and base's marketplace for mid.
+    expect(notes(r, 'omit').map((f) => [f.code, f.layer])).toEqual(expect.arrayContaining([['omit-still-there', 'mid']]));
+  });
+
+  it('takes a settings path for what comes from other files too, for that host alone', async () => {
+    const r = await build({ base: {}, pm: pm({ settings: { 'claude-code': [['hooks', 'Stop'], ['permissions', 'allow'], ['env'], ['env', 'A']], codex: [['mcp_servers', 'docs'], ['plugins', 'notes@agent-hats'], ['agents', 'scout']] }, entries: { 'claude-code': [{ at: ['permissions', 'deny'], value: 'Bash(rm:*)' }] } }) }, BASE);
+    const claude = JSON.parse(text(r, '.claude/settings.json'));
+    expect(claude.hooks).toBeUndefined();
+    expect(claude.env).toBeUndefined();
+    expect([...(claude.permissions?.allow ?? []), ...(claude.permissions?.deny ?? [])]).toEqual([]);
+    expect(text(r, '.claude/agent-hats/mcp-servers.json')).toContain('docs');
+    expect(files(r)).toContain('.claude/agents/scout.md');
+    expect(text(r, '.codex/config.toml')).not.toMatch(/docs|notes/);
+    expect(text(r, '.codex/config.toml')).toContain('a.sh');
+    expect(files(r).filter((p) => p.startsWith('.codex/agents/') || /^\.codex\/.*notes/.test(p))).toEqual([]);
+    expect(notes(r, 'omit')).toEqual([]);
+  });
+
+  it("leaves no half of an omitted server in Codex's config", async () => {
+    const r = await build({ base: {}, pm: pm({ mcpServers: ['docs'] }) }, { ...BASE, 'layers/pm/settings.codex.toml': '[mcp_servers.docs]\nenabled = false\n' });
+    expect(text(r, '.codex/config.toml')).not.toContain('docs');
+    expect(notes(r, 'omitted-settings-unused')).toHaveLength(1);
+  });
+
   it('notes what matches nothing, and does not fail', async () => {
     const r = await build({ base: {}, pm: pm({ skills: ['gone'], rules: ['gone.md'], settings: { codex: [['gone']] } }) }, BASE);
     expect(r.build.findings.filter((f) => f.severity === 'hard')).toEqual([]);
@@ -127,12 +174,13 @@ describe('omit', () => {
     const local = (content: string) => build({ base: {}, pm: pm({ skills: ['plan'] }) }, { ...BASE, 'layers/pm/omit.local.json': content });
     const r = await local(JSON.stringify({ skills: ['review'] }));
     expect(files(r).filter((p) => /skills\/(plan|review)\//.test(p))).toEqual([]);
-    for (const bad of ['{ secret', '{"skill":["x"]}', '{"skills":"x"}', '{"permissions":{"claude-code":{"allowed":[]}}}', '{"settings":{"claude-code":["theme"]}}', '{"entries":{"codex":[{"at":["hooks"]}]}}', '[]']) {
+    for (const bad of ['{ secret', '{"skill":["x"]}', '{"permissions":{"claude-code":{"Bash(curl secret)":[]}}}', '{"skills":"x"}', '{"permissions":{"claude-code":{"allowed":[]}}}', '{"settings":{"claude-code":["theme"]}}', '{"entries":{"codex":[{"at":["hooks"]}]}}', '[]']) {
       const error: Error = await local(bad).then(() => new Error('built'), (e: Error) => e);
       expect(error.message, bad).toContain('omit.local.json');
       expect(error.message).not.toContain('secret');
     }
     await expect(build({ base: {}, pm: pm({}) }, { ...BASE, 'layers/pm/omit.local.json/x': '' })).rejects.toThrow('omit.local.json');
+    for (const target of ['/nowhere', '/dev/null']) await expect(build({ base: {}, pm: pm({}) }, BASE, 'pm', { 'layers/pm/omit.local.json': target })).rejects.toThrow(/omit\.local\.json.*link/);
   });
 });
 
@@ -154,4 +202,5 @@ it('splits Codex rules into statements without losing text', () => {
   const parts = splitCodexRules(source);
   expect(parts.map((p) => p.text).join('')).toBe(source);
   expect(parts.filter((p) => p.rule)).toHaveLength(4);
+  expect(splitCodexRules('def f():\n  prefix_rule(pattern=["ls"])\n\n  f2()\nf()\n').filter((p) => p.rule).map((p) => p.text)).toEqual(['def f():\n  prefix_rule(pattern=["ls"])\n\n  f2()', 'f()']);
 });

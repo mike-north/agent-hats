@@ -84,16 +84,19 @@ export default defineLayer({
 | `marketplaces` | the marketplace; its plugins go with it |
 | `rules` | the file's path under `rules/` |
 | `permissions` | `claude-code`: `allow`, `ask` and `deny` lists; `codex`: a list; each rule as it is written |
-| `settings` | for each host, a list of key paths |
+| `settings` | for each host, a list of key paths; everything under one goes, from any file of a layer |
 | `entries` | for each host, one entry of a list: `{ at: ['hooks', 'Stop'], value: <the entry as written> }` |
 
+- Names of items count for both hosts. For one host only, use the item's place in that host's settings:
+  `settings: { codex: [['mcp_servers', 'docs']] }`, `agents` or `plugins` there, or `mcpServers` or
+  `enabledPlugins` for Claude Code.
 - It takes the item out of every layer below the one that has the `omit`, never out of that layer itself
   or the ones that build on it.
-- If the hat also gets the item from a layer that isn't below the `omit`, it stays, and the build says
+- If the hat also gets the item from a layer that isn't below the `omit`, that layer's own included, it stays, and the build says
   so. An `omit` in the hat itself covers everything.
 - One that matches nothing gets a soft `omit-unused` finding. An unknown key stops the build.
-- `omit.local.json` in the layer's folder has the same form and adds to `omit`. If it can't be read, the
-  build stops, because what it leaves out would come back.
+- `omit.local.json` in the layer's folder has the same form and adds to `omit`. If it can't be read or is a
+  link, the build stops, because what it leaves out would come back.
 
 To replace something, give the layer its own under the same name: a skill, subagent, command or MCP
 server, or a rules file at the same path. The later layer's is used whole.
