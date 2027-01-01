@@ -90,6 +90,7 @@ export function summarize(result: BuildResult, dryRun = false): string {
   if (result.build.remoteControl) {
     lines.push(`  Remote Control: needed by ${result.build.remoteControl.join(', ')}, so it takes a separate Claude sign-in for each profile, account and machine`);
   }
+  for (const line of result.kept ?? []) lines.push(`  ${line}`);
   for (const f of result.build.findings) {
     lines.push(`  ${f.severity === 'hard' ? 'error' : 'note'} [${f.code}]${f.host ? ` ${f.host}` : ''}: ${f.message}`);
   }

@@ -35,7 +35,7 @@ export const HOST_ROOT_ENV: Readonly<Record<HostId, 'CLAUDE_CONFIG_DIR' | 'CODEX
 /** Fixed file names the compiler writes inside each root. */
 export const HOST_FILES = {
   'claude-code': { instructions: 'CLAUDE.md', settings: 'settings.json', outputStylesDir: 'output-styles', rulesDir: 'rules/agent-hats' },
-  codex: { instructions: 'AGENTS.md', settings: 'config.toml', rules: 'rules/agent-hats.rules' },
+  codex: { instructions: 'AGENTS.md', settings: 'config.toml', rules: 'rules/agent-hats.rules', sessionRules: 'rules/default.rules' },
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -263,6 +263,8 @@ export interface LoadedLayer {
   subagents?: unknown;
   /** Rules files, sorted by path. Optional so hand-built layers stay valid. */
   rules?: readonly RuleFile[];
+  /** Profile only: the approvals Codex saved in rules/default.rules, put back there as they were. */
+  codexSessionRules?: string;
   /** Set only when the layer needs Remote Control. */
   remoteControl?: true;
 }
@@ -434,4 +436,8 @@ export interface BuildResult {
   changes: readonly FileChange[];
   /** True when any hard finding exists. */
   failed: boolean;
+  /** The hats repo it was built from. */
+  repoDir?: string;
+  /** What build() first kept from the roots it replaced (src/keep/), as lines to show. */
+  kept?: readonly string[];
 }

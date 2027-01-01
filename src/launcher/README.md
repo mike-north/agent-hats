@@ -11,7 +11,7 @@ also works.
 
 ## What a launch does
 
-1. **Freshness.** `checkFreshness`; when the hats changed, `build()` with the default contributors.
+1. **Freshness.** What was changed in the root since its build is kept in the profile first (`src/keep/README.md`). Then `checkFreshness`; when the hats changed, `build()` with the default contributors.
    If the repo can't be read but a build exists, it uses the build and says so. `--no-rebuild`
    skips the check.
 2. **Missing build.** No root for the host: one line from `build.json` and exit code 3, e.g.
@@ -37,7 +37,7 @@ also works.
    Claude gets `--plugin-dir` per `launch.pluginDirs`, then `launch.args`, then `--session-id <uuid>`
    unless your args pick a session or run a subcommand. Codex gets `launch.args`, then
    `--dangerously-bypass-hook-trust` only with `--codex-bypass-hook-trust`.
-7. **On exit.** Restore links, write trust granted in this session back to the session home (trust key only, false -> true only), find
+7. **On exit.** Restore links, keep what the session changed in the profile (`src/keep/README.md`), write trust granted in this session back to the session home (trust key only, false -> true only), find
    the Codex session id (rollout whose `session_meta` cwd and time match), save the record to
    `$XDG_STATE_HOME/agent-hats/sessions/<id>.json`. A config file that can't be parsed, read or
    written by then costs a note; `hats run` still returns the host's exit code. For Claude, print what else changed in the

@@ -100,6 +100,28 @@ node src/cli.ts build [profile ...] --repo <hats repo> [--out <dir>] [--catalog 
 Output, per profile: `out/<profile>/.claude/{CLAUDE.md,settings.json,rules/agent-hats/,skills/,agents/,commands/}`,
 `out/<profile>/.codex/{AGENTS.md,config.toml,rules/agent-hats.rules,skills/,agents/}` and `out/<profile>/build.json`.
 
+## Changes you make while wearing a profile
+
+Add a skill, install a plugin, save an approval or change a setting in Claude Code or Codex as you
+always do. It works right away, and agent-hats keeps it in the profile you are wearing: the next build
+has it, and no hat and no other profile does. Nothing asks you about it.
+
+`hats run` finds these changes by comparing the config root with what the last build wrote, after the
+session and before each build. `hats build` does too.
+
+- Skills, subagents, commands, rules files and text added to CLAUDE.md or AGENTS.md go into the
+  profile's folder, beside what you wrote there. Editing a hat's skill, subagent or command gives the
+  profile a version of its own.
+- Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
+  `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
+  adds them to a `.gitignore` in that folder.
+- `changes.local.json` lists what was changed, where it landed and which hats it could move to.
+
+**Not kept past the next rebuild:** removing something a hat brings (hats only add; turning a plugin
+off does work), editing a hat's instructions or rules in place, and the model and effort, which the
+model band decides. `hats run` says so, and an edited file is copied to `out/<profile>/replaced/` first.
+Details: `src/keep/README.md`.
+
 ## Run
 
 ```
@@ -202,7 +224,7 @@ A compiled root is Claude's user scope and Codex's user layer, so:
 - Codex: a trusted project's `.codex/` layer can override root values the same way. Replacing
   Codex's built-in instructions (`model_instructions_file`) is possible but not used.
 - Managed (enterprise) settings win over everything, by design.
-- Rebuilds only touch files the compiler wrote (listed in `build.json`). A file of yours at a path a
+- Rebuilds only touch files the compiler wrote (listed in `build.json`) or that were kept in the profile. A file of yours at a path a
   hat needs is moved to `out/<profile>/replaced/`, with a soft finding; anything else in a root,
   like the launcher's bookkeeping links, stays. A host that is no longer built loses its folder; what no build wrote in
   it is moved there too. Nothing moves back by itself.

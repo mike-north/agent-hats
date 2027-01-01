@@ -18,6 +18,7 @@ describe('golden builds of the fixture repo', () => {
       const out = await tempDir();
       const result = await build({ repoDir: FIXTURE_REPO, outDir: out, profile, catalog: await testCatalog() });
       const tree = await readTree(join(out, profile));
+      delete tree['as-built.json']; // Holds the repo's path.
       const goldenDir = join(GOLDEN_DIR, profile);
       if (UPDATE) {
         await rm(goldenDir, { recursive: true, force: true });

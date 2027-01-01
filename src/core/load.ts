@@ -191,6 +191,15 @@ function splitClaudeSettings(
   return out;
 }
 
+/**
+ * What sessions on a profile changed in the host's settings (src/keep/). Kept apart from the files people
+ * write, and out of git. They come last, so they win over the rest of the profile.
+ */
+export const LOCAL_FILES = {
+  'claude-code': { settings: 'settings.claude-code.local.json' },
+  codex: { settings: 'settings.codex.local.toml', rules: 'rules.codex.local.rules' },
+} as const;
+
 const LAYER_KEYS = new Set(['name', 'description', 'plugins', 'instructions', 'settings', 'permissions', 'modelBand', 'systemPrompt', 'subagents', 'remoteControl']);
 const PROFILE_KEYS = new Set([...LAYER_KEYS, 'hats', 'keepCodingInstructions']);
 
@@ -285,6 +294,12 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     claudeSettings = layerMerge(claudeSettings, splitClaudeSettings(parsed, claudePermissions, `${where}: settings.claude-code.json`));
   }
 
+  const claudeLocal = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES['claude-code'].settings)) : undefined;
+  if (claudeLocal !== undefined) {
+    const at = `${where}: ${LOCAL_FILES['claude-code'].settings}`;
+    claudeSettings = layerMerge(claudeSettings, splitClaudeSettings(parseJsonObject(claudeLocal, at), claudePermissions, at));
+  }
+
   let codexSettings: Record<string, unknown> = {};
   const inlineCodex = settingsIn?.codex;
   if (typeof inlineCodex === 'string') codexSettings = parseTomlText(inlineCodex, `${where}: settings.codex`);
@@ -294,6 +309,9 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
   }
   const codexFile = await readOptional(join(dir, 'settings.codex.toml'));
   if (codexFile !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexFile, `${where}: settings.codex.toml`));
+
+  const codexLocal = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES.codex.settings)) : undefined;
+  if (codexLocal !== undefined) codexSettings = layerMerge(codexSettings, parseTomlText(codexLocal, `${where}: ${LOCAL_FILES.codex.settings}`));
 
   const inlineRules = permissionsIn?.codex;
   if (inlineRules !== undefined && typeof inlineRules !== 'string') {
@@ -312,6 +330,8 @@ export async function loadLayer(kind: 'hat' | 'profile', dir: string, value: unk
     permissions: { 'claude-code': claudePermissions, codex: codexRules },
     systemPrompt,
   };
+  const sessionRules = kind === 'profile' ? await readOptional(join(dir, LOCAL_FILES.codex.rules)) : undefined;
+  if (sessionRules !== undefined) layer.codexSessionRules = sessionRules;
   const rules = await loadRules(dir, where);
   if (rules.length > 0) layer.rules = rules;
   if (subagents !== undefined) layer.subagents = subagents;

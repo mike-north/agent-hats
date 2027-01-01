@@ -1,6 +1,8 @@
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import type { BuildJson, BuildResult, FileChange, Finding, HostId } from '../types.ts';
+import { AS_BUILT, type AsBuilt, comparedText, readAsBuilt } from './as-built.ts';
+import { sha256 } from './hash.ts';
 import { BUILD_JSON, HOST_IDS, HOST_ROOT_DIR } from '../types.ts';
 
 async function readPreviousBuild(profileOutDir: string): Promise<BuildJson | undefined> {
@@ -39,11 +41,16 @@ async function inTheWay(rootAbs: string, abs: string): Promise<string | undefine
   return undefined;
 }
 
-/** Moves `abs` to out/<profile>/replaced/, never over an earlier one. Returns the new path, relative to `out`. */
-async function setAside(out: string, abs: string): Promise<string> {
-  const base = join(REPLACED_DIR, relative(out, abs));
+/** `base`, or `base.2` and so on when something is there already. Relative to `out`. */
+export async function freePath(out: string, base: string): Promise<string> {
   let to = base;
   for (let n = 2; (await lstat(join(out, to)).catch(() => undefined)) !== undefined; n++) to = `${base}.${n}`;
+  return to;
+}
+
+/** Moves `abs` to out/<profile>/replaced/, never over an earlier one. Returns the new path, relative to `out`. */
+async function setAside(out: string, abs: string): Promise<string> {
+  const to = await freePath(out, join(REPLACED_DIR, relative(out, abs)));
   await mkdir(dirname(join(out, to)), { recursive: true });
   await rename(abs, join(out, to));
   return to.split(sep).join('/');
@@ -84,6 +91,13 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
   const out = result.outDir;
   await mkdir(out, { recursive: true });
   const previous = await readPreviousBuild(out);
+  // Gone while files change: with half of them written, the next comparison would take ours for yours.
+  const asBuilt = await readAsBuilt(out);
+  await rm(join(out, AS_BUILT), { force: true });
+  const before = (host: HostId): readonly string[] => {
+    const kept = Object.keys(asBuilt?.files ?? {}).filter((path) => path.startsWith(`${HOST_ROOT_DIR[host]}/`));
+    return [...new Set([...previousFiles(previous, host), ...kept])];
+  };
   const applied: FileChange[] = [];
   const findings: Finding[] = [];
 
@@ -92,7 +106,7 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
     const rootAbs = join(out, HOST_ROOT_DIR[host]);
     const built = status.status === 'built';
     const now = new Set(built ? status.files : []);
-    for (const old of previousFiles(previous, host)) {
+    for (const old of before(host)) {
       if (now.has(old) || !old.startsWith(`${HOST_ROOT_DIR[host]}/`)) continue;
       const abs = join(out, ...old.split('/'));
       const found = await inTheWay(rootAbs, abs);
@@ -113,7 +127,7 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
     } else await rm(rootAbs, { recursive: true, force: true });
   }
 
-  const ours = new Set(HOST_IDS.flatMap((host) => previousFiles(previous, host)));
+  const ours = new Set(HOST_IDS.flatMap(before));
   for (const change of result.changes) {
     const abs = join(out, ...change.path.split('/'));
     const host = HOST_IDS.find((id) => change.path.startsWith(`${HOST_ROOT_DIR[id]}/`));
@@ -133,8 +147,23 @@ export async function writeBuild(result: BuildResult): Promise<BuildResult> {
 
   const build = findings.length === 0 ? result.build : { ...result.build, findings: [...result.build.findings, ...findings] };
   await atomicWrite(join(out, BUILD_JSON), renderBuildJson(build));
+  if (result.repoDir !== undefined) {
+    await atomicWrite(join(out, AS_BUILT), `${JSON.stringify(asBuiltNow(result.repoDir, applied, asBuilt), null, 2)}\n`, 0o600);
+  }
   applied.push({ type: 'write', path: BUILD_JSON, content: renderBuildJson(build) });
   return { ...result, build, changes: applied };
+}
+
+function asBuiltNow(repoDir: string, applied: readonly FileChange[], last: AsBuilt | undefined): AsBuilt {
+  const compared = new Set(HOST_IDS.flatMap((host) => Object.values(comparedText(host))));
+  const files: Record<string, string> = {};
+  const text: Record<string, string> = {};
+  for (const change of applied) {
+    if (change.type !== 'write' || change.path === BUILD_JSON) continue;
+    files[change.path] = sha256(change.content);
+    if (compared.has(change.path)) text[change.path] = typeof change.content === 'string' ? change.content : new TextDecoder().decode(change.content);
+  }
+  return { schema: 1, repoDir, files, text, ...(last?.mcpServers === undefined ? {} : { mcpServers: last.mcpServers }) };
 }
 
 function previousFiles(previous: BuildJson | undefined, host: HostId): readonly string[] {

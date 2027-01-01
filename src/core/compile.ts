@@ -150,6 +150,7 @@ export async function compile(options: CompileOptions): Promise<BuildResult> {
     build,
     changes,
     failed: findings.some((f) => f.severity === 'hard'),
+    repoDir: profile.repoDir,
   };
 }
 
@@ -237,6 +238,8 @@ async function buildHost(
     ]);
     permissionSources = rules.provenance;
     if (rules.text) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.rules), content: rules.text });
+    const session = profile.layers.at(-1)?.codexSessionRules;
+    if (session !== undefined) changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.sessionRules), content: session });
     changes.push({ type: 'write', path: posix.join(rootDir, HOST_FILES.codex.settings), content: renderCodexConfig(profile, settings) });
   }
 

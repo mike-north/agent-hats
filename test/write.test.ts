@@ -106,6 +106,6 @@ describe('writeBuild', () => {
     const out = await tempDir();
     const result = await build({ repoDir: await copyFixtureRepo(), outDir: out, profile: 'broken', catalog: await testCatalog() });
     expect(result.failed).toBe(true);
-    expect(Object.keys(await readTree(join(out, 'broken')))).toEqual(['build.json']);
+    expect(Object.keys(await readTree(join(out, 'broken')))).toEqual(['as-built.json', 'build.json']);
   });
 });
