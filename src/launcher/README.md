@@ -27,7 +27,8 @@ also works.
 5. **The layers' MCP servers** (Claude). Written into the hat's `.claude.json`, where Claude keeps a
    user's own, so a project's server of the same name still wins. `hat-mcp-servers.json` beside that
    file records which ones came from layers. One the layers drop is removed unless it was changed since.
-   A server you saved there under the same name is kept in that record and put back when the layers drop
+   One you save there yourself goes in the hat after the session (`src/keep/README.md`), so the next build
+   brings it. If one of the same name couldn't, it is kept in that record and put back when the layers drop
    theirs, with a note each time. Claude started on the
    root without `hats run` doesn't get later changes to them.
 6. **Start the host** with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to the root's real path (same
@@ -237,14 +238,14 @@ status line.
   by kind, for example:
 
   ```
-  hats: changed in this hat's .claude.json while the session ran (this run copied none of it to your layers or your own config):
+  hats: changed in this hat's .claude.json while the session ran (MCP servers for all folders are kept in the hat; nothing else here was copied to your layers or your own config):
   hats:   configuration: MCP server "github" added for all folders
   hats:   configuration: leftArrowOpensAgents set to false
   hats:   approval: allowedTools: 2 entries added in /work/app
   ```
 
   It is a report only: the file stays as Claude left it, and nothing is written to your layers or
-  your own config beyond the trust grants above. State (counters, tips, caches, last-session
+  your own config beyond the trust grants above and the MCP servers that `src/keep/` puts in the hat. State (counters, tips, caches, last-session
   numbers) is not printed, so an ordinary session prints nothing. A key it doesn't know is named as
   not recognized. Values are never printed, apart from true/false for the documented global config
   keys: a changed MCP server shows which fields differ (`env`, `headers`, ...), and lists whose

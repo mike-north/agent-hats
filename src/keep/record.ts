@@ -28,6 +28,8 @@ export interface ChangeEntry {
   kept: boolean;
   /** Where it landed, relative to the hat's folder, or "host" when it stays in the host's own state. */
   in?: string;
+  /** Set when only this host gets it, because nothing converts it for the other yet. */
+  only?: HostId;
   /** The layer whose version this one stands in for. */
   replaces?: string;
   reason?: string;

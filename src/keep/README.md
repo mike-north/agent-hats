@@ -18,7 +18,8 @@ launcher's freshness check and before every build. What differs goes into the ha
 | an edit to one of those that a layer brought | the same, as the hat's own version |
 | text added to CLAUDE.md or AGENTS.md | `instructions.added.md`, which both hosts get |
 | an edit of the hat's own text for one host | `instructions.claude-code.md`, `instructions.codex.md` |
-| `settings.json`: settings, permissions, hooks, plugins, marketplaces | `settings.claude-code.local.json` |
+| Claude's MCP servers (`claude mcp add --scope user`) and hooks | `settings.local.json`, which both hosts get |
+| `settings.json`: settings, permissions, plugins, marketplaces | `settings.claude-code.local.json` |
 | `config.toml`: settings, MCP servers, plugins, marketplaces | `settings.codex.local.toml` |
 | Codex's `rules/default.rules` | `rules.codex.local.rules`, put back under its own name |
 | any of these removed, when a layer brought it | `omit.local.json` |
@@ -28,6 +29,17 @@ sandbox lists, allowed and denied MCP servers, writable folders, tool lists, `sk
 compared entry by entry, and add to what the layers bring, now and later. Any other list, such as a server's arguments,
 is one value: a session's replaces the layers'. An MCP server or plugin is kept as a whole or not at all.
 An edited hook takes the original's place: the original is omitted and the edited one added.
+
+`settings.local.json` holds `mcpServers` as in `.mcp.json` and `hooks` as in `hooks/hooks.json`, and adds to those files.
+A server there takes the place of one of the same name. These stay with Claude Code alone:
+
+- a server or hook that names a `CLAUDE_...` variable, and one in a form agent-hats doesn't accept
+- a hook with `if`, `once`, `args` or `shell`, which Codex ignores, so it would run when it shouldn't
+- an edit of a hook that Codex didn't have
+
+A server that stays is still in `.claude.json` and works there. Nothing converts what is added in Codex to a form
+both hosts can have, so that stays with Codex. The record says so for each (`only`).
+
 What a session set on a server, provider or marketplace that the layers later drop or change so that it no
 longer works is left out of the build and reported (`session-setting-unused`).
 
@@ -61,19 +73,21 @@ keep it.
 
 - What a layer brings is written to `omit.local.json`, in the form `omit` has in a definition. Skills, subagents,
   commands, rules files, MCP servers, plugins and marketplaces are omitted by name, so on both hosts.
-  Settings, permissions and hooks are omitted for the host they were removed in.
+  Settings and permissions are omitted for the host they were removed in, and so is a hook removed in Codex. One removed
+  in Claude Code goes from both.
 - What the hat itself has is taken out of its folder: files move to `out/<hat>/replaced/hat/`, and
   `settings.claude-code.json`, `permissions.claude-code.json` and `.mcp.json` are copied there before they are
   edited. One written there again since the build isn't what the session removed, so it stays, and that is said.
 - An omit that matches nothing in the layers isn't written.
-- `claude mcp remove` takes a layer's server out of the hat's `.claude.json`, which counts the same.
+- `claude mcp remove` takes a server out of the hat's `.claude.json`, which counts the same.
 
 These don't count as removals:
 
 - a file that can't be read, which stops the build or launch with the error
-- a settings file that is missing, broken, ends in the middle of a line, or has nothing left of several things the
-  build wrote. What was added to it is kept. The next launch rebuilds the hat, and with `--no-rebuild` it refuses to
-  start when the file is missing
+- a settings file that is missing, broken, ends in the middle of a line, or has nothing left as the build wrote
+  it. A host leaves an empty list or table where it takes out the last thing, so that isn't such a file. If it was a
+  single thing that doesn't protect anything, such as a theme, it does count as removed. What was added to the file is
+  kept. The next launch rebuilds the hat, and with `--no-rebuild` it refuses to start
 - one of two equal entries in a list
 - a permission rule in a form Claude Code doesn't accept, such as `WebFetch(https://x.com/*)`. Claude takes it out
   whenever it saves settings. This is said once for each rule
@@ -81,13 +95,13 @@ These don't count as removals:
 - a server missing from a `.claude.json` that is broken, was reset, or was restored from an older backup. The launcher
   puts `agentHatsServers` in the file, which says which servers it put there last
 
-Not told apart from a removal: a settings file cut short exactly at the end of a line, one that was reset and then given
-another value for something the build had set, one that held a single thing, and a whole root put back from an older copy.
+Not told apart from a removal: a settings file cut short exactly at the end of a line, and a whole root put back from an
+older copy.
 
 ## The record
 
 `changes.local.json` has one entry for each thing that differs: what it is, whether it was added,
-changed or removed, whether it is kept, the file it landed in, the layer whose version it replaces, and
+changed or removed, whether it is kept, the file it landed in, whether only one host gets it, the layer whose version it replaces, and
 the layers the hat was made of. It is there so that moving a change to one of those layers can be
 offered later. Nothing reads it yet.
 
@@ -97,7 +111,7 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 
 - **Editing a layer's instructions in place.**
 - **Removing what the hat's definition sets, what the build adds, or what is in one of the hat's own files in another
-  form**: a template, TOML, YAML, `hooks/hooks.json` or a linked file. Take it out there.
+  form**: a template, TOML, YAML, a hook with `${LAYER_ROOT}` or a linked file. Take it out there.
 - **Removing the hat's model**, when it has a model band.
 - **A model or effort the hat's model band doesn't accept.**
 - **The setting the hat's system prompt uses.**
@@ -110,8 +124,7 @@ These hold until the next rebuild. Each is said once and recorded with `kept: fa
 
 Builds never touch these, so they last, but only in that output folder:
 
-- Claude's MCP servers from `claude mcp add --scope user`. They are in the hat's `.claude.json`, can
-  hold secrets, and are recorded but not copied. Another account of the hat doesn't get them.
+- Claude's MCP servers that can't go in the hat (above). Another account of the hat doesn't get them.
 - A plugin's downloaded files. In a new output folder, or on another account, the hat's settings name
   the plugin but the host has to download it again. With Claude Code 2.1.358, a `-p` session didn't, and
   `claude plugin install` asked for the marketplace to be added first.

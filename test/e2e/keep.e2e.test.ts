@@ -72,6 +72,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
       await put('layers/base/.mcp.json', JSON.stringify({ mcpServers: { 'layer-one': { command: 'true' }, 'layer-two': { command: 'true' } } }));
       command('mcp', 'list');
       command('mcp', 'remove', ...(host === 'claude' ? ['--scope', 'user'] : []), 'layer-one');
+      if (host === 'claude') command('mcp', 'add', '--scope', 'user', 'mine', '--', 'true');
       command('plugin', host === 'claude' ? 'uninstall' : 'remove', 'bug-handoff@hats-examples');
       await put('layers/base/instructions.md', 'The layers changed once more.');
       command('mcp', 'list');
@@ -81,6 +82,7 @@ for (const { host, bin } of [{ host: 'claude' as const, bin: CLAUDE }, { host: '
         const text = await readFile(join(world.out, file), 'utf8');
         expect(text.includes('layer-two'), file).toBe(true);
         expect(text.includes('layer-one'), file).toBe(false);
+        expect(text.includes('mine'), file).toBe(host === 'claude');
       }
       const before = (await readLog(world)).length;
       expect(run(world, host, 'p', { steps: [] }, [], repo).code).toBe(0);

@@ -68,11 +68,11 @@ export async function syncHatMcpServers(options: { serversFile: string; hatFile:
     const hash = digest(server);
     const old = applied.get(name);
     let displaced: Pick<Applied, 'displaced'> = old !== undefined && 'displaced' in old ? { displaced: old.displaced } : {};
-    if (next.has(name) && !old?.hashes.includes(digest(next.get(name)))) {
+    // The same one is the session's, kept in the hat since.
+    const theirs = next.has(name) ? digest(next.get(name)) : undefined;
+    if (theirs !== undefined && theirs !== hash && !old?.hashes.includes(theirs)) {
       displaced = { displaced: next.get(name) };
-      if (digest(next.get(name)) !== hash) {
-        notes.push(`the layers' MCP server "${name}" is used instead of the one saved in this hat's .claude.json, which comes back when no layer brings "${name}"`);
-      }
+      notes.push(`the layers' MCP server "${name}" is used instead of the one saved in this hat's .claude.json, which comes back when no layer brings "${name}"`);
     }
     record.set(name, { hashes: [hash], ...displaced });
     underWay.set(name, { hashes: [...(old?.hashes ?? []), hash], ...displaced });

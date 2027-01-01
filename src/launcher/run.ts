@@ -157,8 +157,8 @@ function missingBuildMessage(hat: string, host: HostId, build: BuildJson | undef
 export async function freshBuild(options: RunOptions, outDir: string, log: (line: string) => void): Promise<BuildJson | undefined> {
   if (options.rebuild === 'never') {
     const existing = await readBuildJson(join(outDir, options.hat));
-    if (existing && !(await hasSettings(join(outDir, options.hat), existing, [options.host]))) {
-      throw new MissingBuildError(`The settings file is missing from the build of hat "${options.hat}" in ${outDir}, so a session would start without what its layers set. Launch it once without --no-rebuild.`);
+    if (existing && (!(await hasSettings(join(outDir, options.hat), existing, [options.host])) || (await readAsBuilt(join(outDir, options.hat)))?.reset)) {
+      throw new MissingBuildError(`A settings file is missing from the build of hat "${options.hat}" in ${outDir}, or was reset, so a session would start without what its layers set. Launch it once without --no-rebuild.`);
     }
     return existing;
   }
@@ -616,7 +616,7 @@ async function watchClaudeJson(prepared: PreparedLaunch): Promise<() => Promise<
       }
       const lines = describeClaudeJsonChanges(diffClaudeJson(before, after, real));
       if (!lines.length) return [];
-      return [`changed in this hat's .claude.json while the session ran (this run copied none of it to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
+      return [`changed in this hat's .claude.json while the session ran (MCP servers for all folders are kept in the hat; nothing else here was copied to your layers or your own config):`, ...lines.map((l) => `  ${l}`)];
     } catch {
       return failed;
     }

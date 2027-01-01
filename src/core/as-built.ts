@@ -15,8 +15,8 @@ export interface AsBuilt {
   files: Record<string, string>;
   /** Full text of the files that are compared piece by piece. */
   text: Record<string, string>;
-  /** Claude: servers the session's own .claude.json had, by name, as a hash. */
-  mcpServers?: Record<string, string>;
+  /** Claude: servers of .claude.json that no build brought, by name, as a hash, when they were last compared. */
+  ownServers?: Record<string, string>;
   /** A settings file was found reset, so it lacks what the layers set until the next build. */
   reset?: true;
 }

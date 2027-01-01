@@ -23,6 +23,7 @@ layers/<name>/skills/, agents/, commands/, hooks/claude.yaml or hooks/hooks.json
                                the layer's own content, loaded like your user-level configuration
 layers/<name>/plugins/<plugin>/  whole plugins that are part of the layer, each under its own name
 layers/<name>/**/*.md.tmpl       a template for the file without `.tmpl`, which can include text of other layers
+layers/<name>/settings.local.json  MCP servers and hooks added in Claude Code sessions, for both hosts
 layers/<name>/omit.local.json    more to leave out of the layers below, in the form of `omit`
 ```
 
@@ -233,6 +234,8 @@ session and before each build. `hats build` does too.
 - Skills, subagents, commands, rules files and text added to CLAUDE.md or AGENTS.md go into the
   hat's folder, beside what you wrote there. Added text goes to both hosts. Editing a layer's skill, subagent, command or rules file gives the
   hat a version of its own.
+- MCP servers (`claude mcp add --scope user`) and hooks you add in Claude Code go into `settings.local.json` there, and
+  Codex gets them at its next launch. What you add in Codex stays with Codex for now.
 - Settings, plugins, approvals and Codex's MCP servers go into `settings.claude-code.local.json`,
   `settings.codex.local.toml` and `rules.codex.local.rules` there. They can hold secrets, so agent-hats
   adds them, and `.env` files, to a `.gitignore` in that folder.
