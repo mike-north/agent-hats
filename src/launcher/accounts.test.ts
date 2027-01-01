@@ -256,6 +256,15 @@ describe('hats run --account', () => {
     expect(w.logs.join('\n')).toContain('ran on account work; resuming on personal sends the whole conversation');
   });
 
+  it.each([[true, 'work'], [false, undefined]])('keeps the account of a session that moves to another hat only if that hat uses accounts (%s)', async (uses, account) => {
+    const w = await world({ accounts: ['work', 'personal'], default: 'personal' });
+    await writeFile(join(w.repo, 'layers', 'baseline', 'layer.ts'), `export default { name: 'baseline', remoteControl: ${uses} };`);
+    await w.hats([...RUN, '--account', 'work']);
+    expect(await w.hats(['resume', '--hat', 'pm'])).toBe(0);
+    expect((await listSessions(w.state))[0]).toMatchObject({ hat: 'pm' });
+    expect((await listSessions(w.state))[0]?.account).toBe(account);
+  });
+
   it('keeps a session from before accounts on its own login', async () => {
     const w = await world({ accounts: ['work'] });
     await w.hats(RUN);

@@ -160,6 +160,8 @@ describe('a hat built on another hat', () => {
     await writeFile(join(repo, 'layers/lead/settings.claude-code.json'), efforts({ effortLevel: 'medium' }));
     expect(await sonnet('own')).toEqual({ effortLevel: 'medium' });
     expect(await sonnet('lead')).toEqual({ effortLevel: 'medium' });
+    await writeFile(join(repo, 'layers/lead/settings.claude-code.local.json'), JSON.stringify({ model: 'claude-sonnet-5-5' }));
+    expect(await sonnet('lead')).toEqual({ effortLevel: 'medium' }); // The same once a session picks that model.
     expect(await sonnet('top')).toEqual({ other: 1 });
   });
 

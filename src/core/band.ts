@@ -26,6 +26,11 @@ export function sessionPick(hat: Pick<ResolvedHat, 'layers'>, host: HostId): { s
     const session = layer.sessionSettings?.[host] ?? {};
     if (session.model !== undefined) [settings.model, modelFrom] = [session.model, layer];
     if (session.model_reasoning_effort !== undefined) [settings.model_reasoning_effort, effortFrom] = [session.model_reasoning_effort, layer];
+    // One written in this layer is nearer than a pick in a lower hat.
+    const written = layer.settings[host].modelSettings;
+    for (const [name, entry] of Object.entries(isObj(written) ? written : {})) {
+      if (isObj(entry) && entry.effortLevel !== undefined && isObj(efforts[name])) delete (efforts[name] as Record<string, unknown>).effortLevel;
+    }
     if (!isObj(session.modelSettings)) continue;
     for (const [name, entry] of Object.entries(session.modelSettings)) {
       if (isObj(entry) && entry.effortLevel !== undefined) effortsFrom.set(name, layer);
