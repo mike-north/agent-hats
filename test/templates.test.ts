@@ -175,6 +175,8 @@ describe('instructions of its own', () => {
     }
     const example = 'Write:\n\n```\n@AGENTS.md\n```';
     expect(text(await build({ 'layers/pm/CLAUDE.md': `${example}\n\n@AGENTS.md\n` }), '.claude/CLAUDE.md')).toBe(`@AGENTS.md\n\n## Hat: pm\n\n${example}\n`);
+    const inline = '```npm test``` runs them.\n\n@AGENTS.md\n\n```\n@AGENTS.md\n```'.replaceAll('\n', '\r\n');
+    expect(text(await build({ 'layers/pm/CLAUDE.md': inline }), '.claude/CLAUDE.md').match(/@AGENTS/g)).toHaveLength(2);
     const copied = await build({ 'layers/base/CLAUDE.md': GUIDE, 'layers/pm/CLAUDE.md.tmpl': '{{ include base/CLAUDE.md#Style }}' });
     expect(text(copied, '.claude/CLAUDE.md')).toContain('Be brief.');
   });
@@ -186,6 +188,11 @@ describe('instructions of its own', () => {
     }).catch((e) => e);
     expect(failed).toMatchObject({ code: 'old-instructions' });
     for (const line of ['base/instructions.md to AGENTS.md', 'base/instructions.added.md to AGENTS.added.md', 'mid/instructions.md.tmpl to AGENTS.md.tmpl', 'mid/instructions.claude-code.md to CLAUDE.md', 'pm/instructions.codex.md.tmpl to AGENTS.codex.md.tmpl']) expect(failed.message).toContain(line);
+    // A shared layer's folder can be a link. A folder that is no layer can have any files.
+    const elsewhere = await mkdtemp(join(tmpdir(), 'hats-elsewhere-'));
+    for (const [file, content] of [['layer.json', '{"name":"linked"}'], ['instructions.md', 'x']] as const) await writeFile(join(elsewhere, file), content);
+    await expect(build({}, { pm: { layers: ['mid', 'linked'] }, links: { 'layers/linked': elsewhere } })).rejects.toThrow('linked/instructions.md to AGENTS.md');
+    expect(hard(await build({ 'layers/notes/instructions.md': 'x' }))).toEqual([]);
     await expect(build({ 'layers/pm/AGENTS.md.tmpl': '{{ include base/instructions.md }}' })).rejects.toThrow('is called AGENTS.md now');
   });
 

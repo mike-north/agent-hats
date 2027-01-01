@@ -317,6 +317,11 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await add('pm/.claude/CLAUDE.md', 'Other.');
     await buildOne();
     expect(await inRepo('layers/pm/AGENTS.added.md')).toBe('Use pnpm\n\nOnly here.\n\nSame.\n\nOther.\n');
+    await add('pm/.claude/CLAUDE.md', 'Twice.');
+    await add('pm/.codex/AGENTS.md', 'Twice.');
+    await add('pm/.claude/AGENTS.md', 'Once.');
+    await buildOne();
+    expect(await inRepo('layers/pm/AGENTS.added.md')).toMatch(/Other\.\n\nOnce\.\n\nTwice\.\n$/);
   });
 
   it('leaves the root and what a session changed there alone while a layer below has an old file name', async () => {
@@ -373,6 +378,11 @@ describe('text added to CLAUDE.md and AGENTS.md', () => {
     await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace(/AGENTS\n$/, 'Agents rule\n'));
     await buildOne();
     expect(await inRepo('layers/pm/CLAUDE.md')).toBe('@AGENTS.md\n\nAgents rule\n');
+    await put(join(repo, 'layers/pm/CLAUDE.md'), 'AGENTS\n\n@AGENTS.md\n');
+    await buildOne();
+    await writeFile(join(out, 'pm/.claude/CLAUDE.md'), (await inOut('pm/.claude/CLAUDE.md')).replace(/AGENTS\n$/, 'Agents rule\n'));
+    await buildOne();
+    expect(await inRepo('layers/pm/CLAUDE.md')).toBe('Agents rule\n\n@AGENTS.md\n');
     expect(await exists(join(repo, 'layers/pm/AGENTS.added.md'))).toBe(false);
   });
 

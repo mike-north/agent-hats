@@ -643,7 +643,7 @@ async function changedInstructions(ctx: Ctx, host: HostId, path: string): Promis
   const added = await read(ADDED_INSTRUCTIONS);
   const source = hosts === undefined ? '' : await read(hosts);
   const own = isClaudeMd ? withoutImport(source) : source;
-  const at = source.lastIndexOf(own);
+  const at = lastWholeLines(source, own);
   // What sessions added is in AGENTS.md, which CLAUDE.md only imports. Before 0.0.7 it was in CLAUDE.md, at the end.
   const edited = own === '' || at < 0 ? undefined : ((isClaudeMd ? editedPart(was, is, own, '') : undefined) ?? editedPart(was, is, own, added));
   const file = edited === undefined ? ADDED_INSTRUCTIONS : hosts!;
@@ -672,15 +672,24 @@ async function joinAdded(ctx: Ctx, groups: readonly Group[]): Promise<Group[]> {
     return theirs !== '' && startsWith(ours, theirs) ? from : [to, ours].filter(Boolean).join('\n\n');
   };
   let joined = first;
+  const taken = new Set([textOf(first)]);
   const refused: Group[] = [];
   for (const group of others) {
     const [a, b] = [textOf(joined), textOf(group)];
-    const both = a === b ? a : onlyAdds(b) ? more(a, b) : onlyAdds(a) ? more(b, a) : undefined;
+    const both = taken.has(b) ? a : onlyAdds(b) ? more(a, b) : onlyAdds(a) ? more(b, a) : undefined;
     // Two different edits of the same text. The first is kept, and the other is said to be refused.
     if (both === undefined) refused.push({ ...group, writes: new Map(), entries: group.entries.map((e) => ({ ...e, kept: false, reason: 'the same text was edited in another file' })) });
-    else joined = { entries: [...joined.entries, ...group.entries], writes: new Map([[ADDED_INSTRUCTIONS, both === '' ? null : { content: bytes(`${both}\n`) }]]), covers: [...joined.covers, ...group.covers], isNew: joined.isNew && group.isNew };
+    else taken.add(b);
+    if (both !== undefined) joined = { entries: [...joined.entries, ...group.entries], writes: new Map([[ADDED_INSTRUCTIONS, both === '' ? null : { content: bytes(`${both}\n`) }]]), covers: [...joined.covers, ...group.covers], isNew: joined.isNew && group.isNew };
   }
   return [...groups.filter((g) => g !== first && !others.includes(g)), joined, ...refused];
+}
+
+/** Where `part` last stands in `text` as whole lines, or -1. */
+function lastWholeLines(text: string, part: string): number {
+  let at = text.lastIndexOf(part);
+  while (at > 0 && !(text[at - 1] === '\n' && /^\r?(\n|$)/.test(text.slice(at + part.length)))) at = text.lastIndexOf(part, at - 1);
+  return at === 0 && !/^\r?(\n|$)/.test(text.slice(part.length)) ? -1 : at;
 }
 
 /** The hat's own text for a host after an edit of it, when all that is around it is as it was. */

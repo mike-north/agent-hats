@@ -25,7 +25,7 @@ export function withoutImport(text: string): string {
   return text
     .split('\n')
     .filter((line) => {
-      const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      const mark = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/.exec(line.trimEnd());
       if (fence === '') fence = mark?.[1] ?? '';
       else if (mark?.[1]!.startsWith(fence) && mark[2]!.trim() === '') fence = '';
       return fence !== '' || !/^@(\.\/)?AGENTS\.md\s*$/.test(line);

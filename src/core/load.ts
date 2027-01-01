@@ -240,6 +240,9 @@ export async function loadLayer(kind: 'layer' | 'hat', dir: string, value: unkno
     throw new HatsError('invalid-definition', `${where}: description must be a string`, dir);
   }
 
+  // resolveHat has checked the whole repo already; this is for other callers.
+  const old = await oldInstructions(dir);
+  if (old.length > 0) throw new HatsError('old-instructions', `${where}: instruction files have new names; rename ${old.join(', ')}`, dir);
   const plugins = checkStringArray(value.plugins, `${where}: plugins`).map((raw) => parsePluginRef(raw, where));
 
   const compiled = await templates.compile({ name: folderName, dir });
@@ -496,17 +499,24 @@ const OLD_TO_NEW =
   'defineHat and defineProfile are now defineLayer, and a hat you launch has hat: true and lists what it builds on in layers, not hats. ' +
   "In a layer's files, ${HAT_ROOT} is now ${LAYER_ROOT}.";
 
+/** The renames a layer's folder needs, such as `layers/base/instructions.md to AGENTS.md`. */
+async function oldInstructions(dir: string, prefix = ''): Promise<string[]> {
+  const entries = new Set(await readdir(dir).catch(() => []));
+  return Object.entries(OLD_INSTRUCTION_FILES).flatMap(([from, to]) =>
+    ['', TEMPLATE_SUFFIX].filter((end) => entries.has(from + end)).map((end) => `${prefix}${from}${end} to ${to}${end}`),
+  );
+}
+
 /**
  * Instruction files were named by what was in them, and are now named by what they build. Looks at the whole repo, so
  * that one message has every file and no hat is taken apart because a layer below it can't be used.
  */
 async function refuseOldInstructions(repoDir: string): Promise<void> {
   const old: string[] = [];
-  for (const name of await listDirs(join(repoDir, 'layers'))) {
-    const entries = new Set(await readdir(join(repoDir, 'layers', name)));
-    for (const [from, to] of Object.entries(OLD_INSTRUCTION_FILES)) {
-      for (const end of ['', TEMPLATE_SUFFIX]) if (entries.has(from + end)) old.push(`layers/${name}/${from}${end} to ${to}${end}`);
-    }
+  // A layer's folder can be a link.
+  for (const name of (await readdir(join(repoDir, 'layers')).catch(() => [])).sort()) {
+    const dir = join(repoDir, 'layers', name);
+    if (await findDefinitionFile(dir, 'layer').catch(() => dir)) old.push(...(await oldInstructions(dir, `layers/${name}/`)));
   }
   if (old.length === 0) return;
   const oneHost = old.some((line) => /\/instructions\.(claude-code|codex)\.md/.test(line))
