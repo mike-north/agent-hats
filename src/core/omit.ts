@@ -15,7 +15,7 @@ import { canonicalJson } from './hash.ts';
 
 export const OMIT_FILE = 'omit.local.json';
 
-const NAMED = ['skills', 'agents', 'commands', 'mcpServers', 'plugins', 'marketplaces', 'rules'] as const;
+const NAMED = ['skills', 'agents', 'commands', 'mcpServers', 'plugins', 'marketplaces', 'rules', 'instructions'] as const;
 export type NamedKind = (typeof NAMED)[number];
 const WHAT: Readonly<Record<NamedKind, string>> = {
   skills: 'skill',
@@ -25,6 +25,7 @@ const WHAT: Readonly<Record<NamedKind, string>> = {
   plugins: 'plugin',
   marketplaces: 'marketplace',
   rules: 'rules file',
+  instructions: 'instructions of',
 };
 const LISTS = ['allow', 'ask', 'deny'] as const;
 
@@ -156,7 +157,7 @@ export class Omits {
       return top === 'hooks' || kind === 'mcpServers' || kind === 'agents' ? `content:${host}` : kind === 'plugins' ? `plugins:${host}` : undefined;
     };
     for (const kind of NAMED) {
-      for (const name of omit[kind] ?? []) add(nameKey(kind, name), `${WHAT[kind]} ${name}`, kind === 'rules' ? undefined : kind === 'plugins' || kind === 'marketplaces' ? 'plugins' : 'content');
+      for (const name of omit[kind] ?? []) add(nameKey(kind, name), `${WHAT[kind]} ${name}`, kind === 'rules' || kind === 'instructions' ? undefined : kind === 'plugins' || kind === 'marketplaces' ? 'plugins' : 'content');
     }
     for (const list of LISTS) for (const rule of omit.permissions?.['claude-code']?.[list] ?? []) add(permissionKey(list, rule), `a Claude Code ${list} rule`);
     for (const rule of omit.permissions?.codex ?? []) add(`codex-rule:${codexRuleKey(rule)}`, 'a Codex rule');
@@ -171,9 +172,9 @@ export class Omits {
   }
 
   /** Whether the hat still gets something from a layer: reached without going through one that omits it. */
-  #reaches(layer: string, omits: readonly Omit[]): boolean {
+  #reaches(layer: string, omits: readonly { by: string }[], from = [this.#hat]): boolean {
     const seen = new Set<string>();
-    const next = [this.#hat];
+    const next = [...from];
     while (next.length > 0) {
       const name = next.pop()!;
       if (name === layer) return true;
@@ -269,6 +270,51 @@ export class Omits {
       return at.length > 0 && drops() ? undefined : value;
     };
     return (walk(settings, [], []) ?? {}) as Obj;
+  }
+
+  /**
+   * Instructions go one step further than omits: a layer that has its own for a host takes the place of those
+   * of every layer below it there, and its template includes the parts it wants. `layers` is changed and returned.
+   */
+  instructions(layers: LoadedLayer[], included: ReadonlySet<string>): { layers: LoadedLayer[]; findings: Finding[] } {
+    const has = (layer: LoadedLayer, host: HostId): boolean => `${layer.instructions.shared}${layer.instructions[host]}`.trim() !== '';
+    const result = [...layers];
+    const replaced = new Map<string, Set<string>>();
+    for (const host of HOST_IDS) {
+      const owners = layers.filter((layer) => has(layer, host)).map((layer) => ({ by: layer.name }));
+      for (const [i, layer] of layers.entries()) {
+        const added = layer.addedInstructions?.[host];
+        if (!has(layer, host) && added === undefined) continue;
+        const omitted = this.drops(layer.name, 'instructions', layer.name);
+        if (!omitted && this.#reaches(layer.name, owners)) continue;
+        const now = result[i]!;
+        // Each host has its own copy from here on, since another host may still show it.
+        const text = { shared: '', 'claude-code': '', codex: '' };
+        for (const other of HOST_IDS) text[other] = other === host ? '' : [now.instructions.shared, now.instructions[other]].filter((t) => t.trim() !== '').join('\n\n');
+        result[i] = { ...now, instructions: text, addedInstructions: { ...now.addedInstructions, [host]: '' } };
+        if (omitted) continue;
+
+        const files = [['instructions.md', layer.instructions.shared], [`instructions.${host}.md`, layer.instructions[host]], ['instructions.added.md', added ?? '']] as const;
+        for (const { by } of owners) {
+          // The nearest that replaces it says so, if its own text is still there to read.
+          if (!this.#below.get(by)?.includes(layer.name) || !this.#reaches(by, owners) || !this.#reaches(layer.name, owners, [...(this.#lists.get(by) ?? [])])) continue;
+          for (const [file, content] of files) {
+            if (content.trim() === '' || ['instructions.md', `instructions.${host}.md`].some((own) => included.has(`${by}/${own} ${layer.name}/${file}`))) continue;
+            replaced.set(by, (replaced.get(by) ?? new Set()).add(`${layer.name}/${file}`));
+          }
+        }
+      }
+    }
+    /** Where sessions put added text before it had a file of its own. */
+    const onlyForHost = (by: string): string =>
+      layers.find((l) => l.name === by)!.instructions.shared.trim() === '' ? ` If sessions wrote the text in ${by}'s instructions.<host>.md, rename that file to instructions.added.md, which replaces nothing.` : '';
+    const findings = [...replaced].map(([by, files]): Finding => ({
+      severity: 'soft',
+      code: 'instructions-replaced',
+      message: `${by} has instructions of its own, so these don't apply: ${[...files].sort().join(', ')}. To keep them, include them in ${by}'s instructions.md.tmpl, or instructions.<host>.md.tmpl for what one host gets, such as {{ include ${[...files].sort()[0]} }}.${onlyForHost(by)}`,
+      layer: by,
+    }));
+    return { layers: result, findings };
   }
 
   #codexRules(layer: string, text: string): string {
